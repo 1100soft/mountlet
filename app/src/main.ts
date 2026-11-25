@@ -1,6 +1,6 @@
 import "./style.css";
 import { bindLicenseKeyPaste } from "./license_key_paste.ts";
-import { authenticationFieldChanged, defaultOAuthClient, OAUTH_REMOTE_TYPES } from "./remote_auth.ts";
+import { authenticationFieldChanged, defaultOAuthClient, describeRemoteFailure, OAUTH_REMOTE_TYPES } from "./remote_auth.ts";
 import { completeStartupSmoke, exportConfigBundle, importConfigBundle, markCrashReported, pullConfigSync, pushConfigSync, startupSmokeEnabled, submitBugReport, unreportedCrash } from "./backend.ts";
 import { changedOfflineRemotes } from "./backend.ts";
 import { refreshNativeTrayMenu } from "./backend.ts";
@@ -11,7 +11,7 @@ import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { activateLicense, clipboardText, deactivateLicenseDevice, oauthClientAvailability, licenseDefaultDeviceLabel, licenseDevices, licenseStatus, refreshLicense, type LicenseStatus } from "./backend.ts";
 import { openAddRemoteDialog } from "./add_remote_dialog.ts";
 import { openGoogleAccountDialog } from "./google_account_dialog.ts";
-import { ensureGooglePair, reconcileGoogleRemotes, listenGoogleService, requestGoogleService } from "./backend.ts";
+import { ensureGooglePair, reconcileGoogleRemotes, listenBrowserAuthStarted, listenGoogleService, listenRemoteAttention, requestGoogleService } from "./backend.ts";
 import { googleCards, isGoogle, sameRemoteCard } from "./google_remotes.ts";
 import { resolveStartupLicense } from "./license_startup.ts";
 import { checkRemoteSettingsForm } from "./remote_dialog_smoke.ts";
@@ -49,6 +49,8 @@ let browserLoading = false;
 let outwardDragEntries: FileEntry[] = [];
 let outwardDragStarted = false;
 let browserError = "";
+let browserNeedsSignIn = false;
+let browserAuthWaiting = 0;
 let nativeLayoutTimer = 0;
 let modalMinHeight = 0;
 let focusRefreshTimer = 0;
@@ -862,9 +864,12 @@ async function refreshRemoteStatus(): Promise<void> {
 }
 
 async function setAllMounted(mounted: boolean): Promise<void> {
-  for (const remote of remotes) {
-    if (remote.mounted !== mounted) await changeRemoteMount(remote.id);
+  const pending: string[] = [];
+  for (const remote of [...remotes]) {
+    if (remote.mounted !== mounted && await changeRemoteMount(remote.id, false)) pending.push(remote.name);
   }
+  if (pending.length === 1) showToast(`${pending[0]} needs to be signed in.`);
+  else if (pending.length > 1) showToast(`${pending.length} remotes need to be signed in.`);
 }
 
 async function removeAllOffline(): Promise<void> {
@@ -877,6 +882,47 @@ async function clearAllCache(): Promise<void> {
   if (!await confirmOwned("Clear cache?", "Remove all temporary resolved cache while preserving files saved for offline use?", "Clear")) return;
   await clearResolvedCache();
   await refreshFolder();
+}
+
+function clearBrowserProblem(): void {
+  browserError = "";
+  browserNeedsSignIn = false;
+}
+
+function setBrowserProblem(error: unknown): void {
+  const failure = describeRemoteFailure(error);
+  if (failure.silent) { clearBrowserProblem(); return; }
+  browserError = failure.message;
+  browserNeedsSignIn = failure.signIn;
+}
+
+function fillBrowserStatus(status: HTMLElement): void {
+  status.classList.toggle("error", Boolean(browserError));
+  const text = browserError || (browserLoading ? "Checking cloud changes…" : snapshot ? `${snapshot.entries.length} items` : "Select a remote");
+  status.replaceChildren(element("span", "browser-status-text", text));
+  if (!(browserNeedsSignIn && browserError && selectedRemote)) return;
+  const remoteId = selectedRemote;
+  const button = element("button", "browser-status-action", "Sign in");
+  button.type = "button";
+  button.addEventListener("click", () => void (async () => {
+    if (!await signInToRemote(remoteId)) return;
+    remoteErrors.delete(remoteId);
+    clearBrowserProblem();
+    renderRemoteList();
+    await refreshFolder();
+  })());
+  status.append(button);
+}
+
+function showBrowserAuthNotice(): void {
+  if (document.querySelector(".browser-auth-notice")) return;
+  const notice = element("div", "browser-auth-notice", "A browser window was opened to sign in. Finish there, then return here.");
+  notice.setAttribute("role", "status");
+  document.body.append(notice);
+}
+
+function hideBrowserAuthNotice(): void {
+  document.querySelector(".browser-auth-notice")?.remove();
 }
 
 function showToast(message: string): void {
@@ -926,8 +972,12 @@ async function runRemoteConfigWizard(remoteId: string, localAuth?: boolean): Pro
   let state = "";
   let result = "";
   for (let count = 0; count < 64; count += 1) {
-    const step = await configWizardStep(remoteId, state, result, localAuth);
-    if (step.error) throw new Error(step.error);
+    browserAuthWaiting += 1;
+    const step = await configWizardStep(remoteId, state, result, localAuth).finally(() => { browserAuthWaiting -= 1; hideBrowserAuthNotice(); });
+    if (step.error) {
+      const failure = describeRemoteFailure(step.error);
+      if (!failure.silent) throw new Error(failure.message);
+    }
     if (!step.state) return true;
     state = step.state;
     const option = step.option;
@@ -1170,13 +1220,22 @@ function remoteCard(representative: Remote): HTMLElement {
   return card;
 }
 
-async function changeRemoteMount(remoteId: string): Promise<void> {
-  if (licenseLocked()) { void showLicense(); return; }
-  if (pendingMounts.has(remoteId)) return;
+async function signInToRemote(remoteId: string): Promise<boolean> {
+  if (pendingReauthentication.has(remoteId)) return false;
+  pendingReauthentication.add(remoteId);
+  try { return await runRemoteConfigWizard(remoteId, true); }
+  catch (error) { await showError("Sign in", error); return false; }
+  finally { pendingReauthentication.delete(remoteId); }
+}
+
+async function changeRemoteMount(remoteId: string, interactive = true): Promise<boolean> {
+  if (licenseLocked()) { void showLicense(); return false; }
+  if (pendingMounts.has(remoteId)) return false;
   pendingMounts.add(remoteId);
   remoteErrors.delete(remoteId);
   renderRemoteList();
   let retryAfterAuthentication = false;
+  let needsSignIn = false;
   try {
     const mounted = await toggleRemoteMount(remoteId);
     remotes = remotes.map(remote => remote.id === remoteId ? { ...remote, mounted } : remote);
@@ -1184,22 +1243,21 @@ async function changeRemoteMount(remoteId: string): Promise<void> {
     void refreshNativeTrayMenu();
     if (selectedRemote === remoteId) renderBrowserOnly();
   } catch (error) {
-    const detail = String(error);
-    remoteErrors.set(remoteId, detail);
-    const authenticationFailure = /invalid global session|missing x-apple-webauth-token|unauthori[sz]ed|invalid.?grant|token.*(expired|invalid)|authentication|login required|2fa|verification code/i.test(detail);
+    const failure = describeRemoteFailure(error);
     const remote = remotes.find(candidate => candidate.id === remoteId);
-    if (authenticationFailure && remote && !pendingReauthentication.has(remoteId)
-      && await confirmOwned("Reauthentication required", `${remote.name} (${remote.providerLabel}) needs to be authenticated again. Start authentication now?`, "Authenticate")) {
-      pendingReauthentication.add(remoteId);
-      try { retryAfterAuthentication = await runRemoteConfigWizard(remoteId); }
-      catch (authError) { await showError("Reauthenticate remote", authError); }
-      finally { pendingReauthentication.delete(remoteId); }
-    } else if (!authenticationFailure) await showError("Mount remote", error);
+    if (!failure.silent) remoteErrors.set(remoteId, failure.message);
+    if (failure.signIn) {
+      needsSignIn = true;
+      if (interactive && remote && await confirmOwned("Sign in required", `${remote.name} (${remote.providerLabel}) needs to be signed in.`, "Sign in")) {
+        retryAfterAuthentication = await signInToRemote(remoteId);
+      }
+    } else if (interactive && !failure.silent) await showError("Mount remote", failure.message);
   } finally {
     pendingMounts.delete(remoteId);
     renderRemoteList();
   }
-  if (retryAfterAuthentication) void changeRemoteMount(remoteId);
+  if (retryAfterAuthentication) return changeRemoteMount(remoteId, interactive);
+  return needsSignIn;
 }
 
 const REMOTE_AUTH_FIELDS: Record<string, readonly string[]> = {
@@ -1605,7 +1663,7 @@ async function revealSearchResult(result: SearchEntry, focusBrowser: boolean): P
   await persistBrowserFolder(result.remoteId, result.parentPath, result.path, 0);
   snapshot = folderSnapshots.get(`${result.remoteId}:${result.parentPath}`) ?? null;
   browserLoading = !snapshot;
-  browserError = "";
+  clearBrowserProblem();
   renderRemoteList();
   if (!snapshot) await loadSnapshot();
   if (generation !== globalPreviewGeneration) return;
@@ -2024,7 +2082,7 @@ function renderBrowserPane(): HTMLElement {
   const openMounted = actionIcon("▰", "Open mounted folder");
   openMounted.addEventListener("click", async () => {
     try { await openMountedFolder(selectedRemote, currentPath); }
-    catch (error) { browserError = String(error); renderBrowserOnly(); }
+    catch (error) { setBrowserProblem(error); renderBrowserOnly(); }
   });
   pathbar.append(up, home, element("span", "path-text", currentPath || "Remote root"), refresh, openMounted);
   pane.append(pathbar);
@@ -2105,8 +2163,9 @@ function renderBrowserPane(): HTMLElement {
     if (!payload) return;
     event.preventDefault(); void dropRemoteEntries(payload, currentPath, !event.ctrlKey);
   });
-  const statusText = browserError || (browserLoading ? "Checking cloud changes…" : snapshot ? `${snapshot.entries.length} items` : "Select a remote");
-  pane.append(viewport, element("div", `browser-status${browserError ? " error" : ""}`, statusText));
+  const status = element("div", `browser-status${browserError ? " error" : ""}`);
+  fillBrowserStatus(status);
+  pane.append(viewport, status);
   queueMicrotask(() => {
     fileList = new VirtualFileList(viewport);
     updateVisibleEntries(true);
@@ -2209,7 +2268,7 @@ async function openEntry(entry: FileEntry): Promise<void> {
     return;
   }
   browserLoading = true;
-  browserError = "";
+  clearBrowserProblem();
   renderBrowserOnly();
   try {
     await openRemoteEntry(entry.remoteId, entry.path);
@@ -2218,12 +2277,12 @@ async function openEntry(entry: FileEntry): Promise<void> {
       folderSnapshots.set(`${snapshot.remoteId}:${snapshot.path}`, snapshot);
     }
   }
-  catch (error) { browserError = String(error); }
+  catch (error) { setBrowserProblem(error); }
   finally { browserLoading = false; renderBrowserOnly(); }
 }
 
 async function mutateFolder(operation: () => Promise<void>): Promise<void> {
-  browserError = "";
+  clearBrowserProblem();
   try {
     await operation();
     await invalidateFolder(selectedRemote, currentPath);
@@ -2231,7 +2290,7 @@ async function mutateFolder(operation: () => Promise<void>): Promise<void> {
     await loadSnapshot();
     renderBrowserOnly();
   } catch (error) {
-    browserError = String(error);
+    setBrowserProblem(error);
     renderBrowserOnly();
   }
 }
@@ -2325,7 +2384,7 @@ async function navigate(path: string): Promise<void> {
   if (path === parentPath(previousPath) && previousPath) await persistBrowserFolder(selectedRemote, path, previousPath, 0);
   else await persistBrowserPath(selectedRemote, currentPath);
   snapshot = folderSnapshots.get(`${selectedRemote}:${currentPath}`) ?? null;
-  browserError = "";
+  clearBrowserProblem();
   browserLoading = !snapshot;
   applyBrowserFolderView({ keepFocus, reveal: true });
   await loadSnapshot();
@@ -2342,7 +2401,7 @@ async function refreshFolder(): Promise<void> {
   folderSnapshots.delete(`${selectedRemote}:${currentPath}`);
   await invalidateFolder(selectedRemote, currentPath);
   browserLoading = true;
-  browserError = "";
+  clearBrowserProblem();
   applyBrowserFolderView({ keepFocus, reveal: false });
   await loadSnapshot();
   applyBrowserFolderView({ keepFocus, reveal: true });
@@ -2354,7 +2413,7 @@ async function refreshFolder(): Promise<void> {
 async function loadSnapshot(): Promise<void> {
   const generation = ++requestGeneration;
   browserLoading = true;
-  browserError = "";
+  clearBrowserProblem();
   try {
     const result = await listFolder(selectedRemote, currentPath);
     if (generation !== requestGeneration || result.remoteId !== selectedRemote || result.path !== currentPath) return;
@@ -2362,7 +2421,7 @@ async function loadSnapshot(): Promise<void> {
     folderSnapshots.set(`${result.remoteId}:${result.path}`, result);
     if (!isBrowserWindow) queueRemoteMetadataReconcile(result, generation);
   } catch (error) {
-    if (generation === requestGeneration) browserError = String(error);
+    if (generation === requestGeneration) setBrowserProblem(error);
   } finally {
     if (generation === requestGeneration) browserLoading = false;
   }
@@ -2407,7 +2466,7 @@ async function displayRemote(remoteId: string, generation: number): Promise<void
   const selectedPath = currentPath;
   snapshot = folderSnapshots.get(`${remoteId}:${currentPath}`) ?? null;
   browserLoading = !snapshot;
-  browserError = "";
+  clearBrowserProblem();
   if (fileFilter.trim()) {
     remoteSearchLoading = true;
     remoteSearchResults = [];
@@ -2448,11 +2507,8 @@ function applyBrowserFolderView(options: { keepFocus?: boolean; reveal?: boolean
   pane.querySelectorAll<HTMLButtonElement>("[data-browser-nav]").forEach(button => {
     if (button.dataset.browserNav === "up" || button.dataset.browserNav === "root") button.disabled = !currentPath;
   });
-  const status = pane.querySelector(".browser-status");
-  if (status) {
-    status.textContent = browserError || (browserLoading ? "Checking cloud changes…" : snapshot ? `${snapshot.entries.length} items` : "Select a remote");
-    status.classList.toggle("error", Boolean(browserError));
-  }
+  const status = pane.querySelector<HTMLElement>(".browser-status");
+  if (status) fillBrowserStatus(status);
   if (fileList) {
     updateVisibleEntries(options.reveal ?? true);
     renderRemoteSearchResults();
@@ -2918,6 +2974,18 @@ async function start(): Promise<void> {
       return;
     }
   }
+  await listenBrowserAuthStarted(() => { if (browserAuthWaiting > 0) showBrowserAuthNotice(); });
+  await listenRemoteAttention(attention => {
+    const failure = describeRemoteFailure(attention.message);
+    if (failure.silent) return;
+    remoteErrors.set(attention.remoteId, failure.message);
+    if (attention.remoteId === selectedRemote) {
+      browserError = failure.message;
+      browserNeedsSignIn = failure.signIn;
+      if (isBrowserWindow || preferences.mode === "single") applyBrowserFolderView({ keepFocus: fileListHasFocus(), reveal: false });
+    }
+    renderRemoteList();
+  });
   await listenFolderUpdated(async (remoteId, path) => {
     const refreshed = await listFolder(remoteId, path);
     folderSnapshots.set(`${remoteId}:${path}`, refreshed);
@@ -3019,7 +3087,7 @@ async function start(): Promise<void> {
       currentPath = state.path || rememberedFolderPath(state.remoteId);
       snapshot = folderSnapshots.get(`${selectedRemote}:${currentPath}`) ?? null;
       browserLoading = !snapshot;
-      browserError = "";
+      clearBrowserProblem();
       applyBrowserFolderView({ reveal: true, keepFocus: focus });
       if (fileFilter.trim()) {
         remoteSearchLoading = true;
@@ -3076,7 +3144,7 @@ async function startRemoteBrowsing(): Promise<void> {
     scheduleSearch("remote");
   }
   if (!isBrowserWindow) window.setTimeout(async () => {
-    for (const remoteId of await autoMountRemoteIds()) await changeRemoteMount(remoteId);
+    for (const remoteId of await autoMountRemoteIds()) await changeRemoteMount(remoteId, false);
   }, Math.max(0, (completeSettings?.autoMountDelay ?? 2) * 1000));
   if (!isBrowserWindow) {
     window.clearTimeout(noticePollTimer);

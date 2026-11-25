@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -5443,7 +5443,8 @@ async fn list_folder(
                     )
                 })
                 .await;
-                let refreshed = if let Ok(Ok(listed)) = listed {
+                let refreshed = match listed {
+                    Ok(Ok(listed)) => {
                     let refreshed_file_bytes: u64 = listed
                         .iter()
                         .filter(|entry| !entry.is_dir)
@@ -5470,8 +5471,24 @@ async fn list_folder(
                         let _ = app.emit("remote-usage-dirty", request_copy.remote_id.clone());
                     }
                     true
-                } else {
-                    false
+                    }
+                    Ok(Err(error)) => {
+                        if error != "Folder listing was superseded" {
+                            append_rclone_log(&state_handle, &error);
+                            let message = rclone_user_message(&error);
+                            if !message.is_empty() {
+                                let _ = app.emit(
+                                    "remote-attention",
+                                    serde_json::json!({
+                                        "remoteId": request_copy.remote_id,
+                                        "message": message,
+                                    }),
+                                );
+                            }
+                        }
+                        false
+                    }
+                    Err(_) => false,
                 };
                 if !refreshed {
                     if let Ok(mut pending) = state_handle.folder_refreshes.lock() {
@@ -7261,7 +7278,8 @@ async fn toggle_mount(
             let pid = {
                 let output = command.output().map_err(|error| error.to_string())?;
                 if !output.status.success() {
-                    return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+                    let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                    return Err(detail);
                 }
                 0
             };
@@ -7288,7 +7306,12 @@ async fn toggle_mount(
         }
         Err(error) => {
             append_rclone_log(&state, &error);
-            Err(error)
+            let message = rclone_user_message(&error);
+            Err(if message.is_empty() {
+                "The remote could not be mounted.".into()
+            } else {
+                message
+            })
         }
     }
 }
@@ -7356,6 +7379,7 @@ fn parse_wizard_step(output: &str) -> Result<ConfigWizardStep, String> {
 #[tauri::command]
 async fn config_wizard_step(
     request: ConfigWizardRequest,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<ConfigWizardStep, String> {
     if !state
@@ -7372,8 +7396,9 @@ async fn config_wizard_step(
         .rclone_config
         .clone()
         .ok_or("rclone configuration is unavailable")?;
+    let app_for_wizard = app.clone();
     let output = tauri::async_runtime::spawn_blocking(move || {
-        config_wizard_output(&rclone, &config, request)
+        config_wizard_output(&rclone, &config, request, Some(app_for_wizard))
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -7388,19 +7413,202 @@ async fn config_wizard_step(
     .join("\n");
     if !output.status.success() {
         append_rclone_log(&state, &combined);
-        return Err(if combined.trim().is_empty() {
+        let message = rclone_user_message(&combined);
+        return Err(if message.is_empty() {
             "Remote configuration failed".into()
         } else {
-            combined
+            message
         });
     }
-    parse_wizard_step(&combined)
+    parse_wizard_step(&combined).map_err(|error| {
+        let message = rclone_user_message(&error);
+        if message.is_empty() {
+            "Remote configuration failed".into()
+        } else {
+            message
+        }
+    })
+}
+
+fn browser_auth_line(line: &str) -> bool {
+    let text = line.to_ascii_lowercase();
+    text.contains("waiting for code")
+        || text.contains("if your browser doesn't open")
+        || text.contains("if your browser does not open")
+        || text.contains("log in and authorize rclone")
+}
+
+fn rclone_timestamp_at(text: &str, index: usize) -> bool {
+    let Some(rest) = text.get(index..) else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    bytes.len() >= 19
+        && bytes[4] == b'/'
+        && bytes[7] == b'/'
+        && bytes[10] == b' '
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && bytes[11..13].iter().all(u8::is_ascii_digit)
+        && bytes[14..16].iter().all(u8::is_ascii_digit)
+        && bytes[17..19].iter().all(u8::is_ascii_digit)
+}
+
+fn rclone_records(raw: &str) -> Vec<&str> {
+    let mut records = Vec::new();
+    for line in raw.split(['\n', '\r']) {
+        let mut start = 0;
+        for (index, _) in line.char_indices().skip(1) {
+            if rclone_timestamp_at(line, index) {
+                let record = line[start..index].trim();
+                if !record.is_empty() {
+                    records.push(record);
+                }
+                start = index;
+            }
+        }
+        let record = line[start..].trim();
+        if !record.is_empty() {
+            records.push(record);
+        }
+    }
+    records
+}
+
+fn record_needs_sign_in(record: &str) -> bool {
+    let text = record.to_ascii_lowercase();
+    text.contains("empty token")
+        || text.contains("rclone config reconnect")
+        || text.contains("needs to be signed in")
+        || text.contains("invalid_grant")
+        || text.contains("unauthorized")
+        || text.contains("unauthorised")
+        || text.contains("login required")
+        || text.contains("token expired")
+        || text.contains("token invalid")
+}
+
+fn record_is_noise(record: &str) -> bool {
+    let text = record.to_ascii_lowercase();
+    let body = text
+        .trim_start_matches(|character: char| character.is_ascii_digit() || " /:-".contains(character));
+    body.starts_with("notice:")
+        || body.starts_with("info:")
+        || body.starts_with("debug:")
+        || text.contains("client_id, which is being retired")
+        || text.contains("making-your-own-client-id")
+        || text.contains("shared google photos client")
+        || text.contains("shared google drive client")
+}
+
+fn rclone_user_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "The remote could not be opened.".into();
+    }
+    let mut sign_in = false;
+    let mut actionable = Vec::new();
+    for record in rclone_records(trimmed) {
+        if record_needs_sign_in(record) {
+            sign_in = true;
+            continue;
+        }
+        if record_is_noise(record) {
+            continue;
+        }
+        let mut message = record.trim();
+        if let Some(stripped) = message.get(19..) {
+            if rclone_timestamp_at(message, 0) {
+                message = stripped.trim();
+            }
+        }
+        for level in ["CRITICAL:", "ERROR:", "NOTICE:", "INFO:", "DEBUG:"] {
+            if message.is_char_boundary(level.len())
+                && message.len() >= level.len()
+                && message[..level.len()].eq_ignore_ascii_case(level)
+            {
+                message = message[level.len()..].trim();
+                break;
+            }
+        }
+        if !message.is_empty() {
+            actionable.push(message.to_string());
+        }
+    }
+    if sign_in {
+        return "This remote needs to be signed in.".into();
+    }
+    if let Some(message) = actionable.last() {
+        return message.clone();
+    }
+    String::new()
+}
+
+fn capture_rclone(
+    mut command: std::process::Command,
+    app: Option<tauri::AppHandle>,
+) -> Result<std::process::Output, String> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("Could not read rclone output")?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or("Could not read rclone errors")?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        let mut bytes = Vec::new();
+        let mut announced = false;
+        loop {
+            line.clear();
+            let count = reader.read_line(&mut line).map_err(|error| error.to_string())?;
+            if count == 0 {
+                break;
+            }
+            if !announced && browser_auth_line(&line) {
+                announced = true;
+                if let Some(app) = &app {
+                    let _ = app.emit("browser-auth-started", ());
+                }
+            }
+            bytes.extend_from_slice(line.as_bytes());
+        }
+        Ok::<Vec<u8>, String>(bytes)
+    });
+    let status = child.wait().map_err(|error| error.to_string())?;
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| "Could not join rclone output reader")?
+        .map_err(|error| error.to_string())?;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| "Could not join rclone error reader")??;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn config_wizard_output(
     rclone: &str,
     config: &Path,
     request: ConfigWizardRequest,
+    app: Option<tauri::AppHandle>,
 ) -> Result<std::process::Output, String> {
     let ConfigWizardRequest {
         remote_id,
@@ -7434,7 +7642,7 @@ fn config_wizard_output(
             command.args(["--continue", "--state", &wizard_state, "--result", &result]);
         }
         command.args(["config_is_local", if local { "true" } else { "false" }]);
-        let output = command.output().map_err(|error| error.to_string())?;
+        let output = capture_rclone(command, app.clone())?;
         if !output.status.success() || !is_oauth_provider(provider) {
             return Ok(output);
         }
@@ -7528,7 +7736,14 @@ async fn reauthenticate_remote(
     if let Err(error) = &result {
         append_rclone_log(&state, error);
     }
-    result
+    result.map_err(|error| {
+        let message = rclone_user_message(&error);
+        if message.is_empty() {
+            "Reauthentication failed".into()
+        } else {
+            message
+        }
+    })
 }
 
 #[tauri::command]
@@ -8517,6 +8732,7 @@ mod tests {
                     result: String::new(),
                     config_is_local: None,
                 },
+                None,
             )
             .unwrap();
             assert!(output.status.success(), "rclone fixture failed");
@@ -8619,6 +8835,34 @@ mod tests {
         assert!(automatic_oauth_answer(&raw, &step("config_token", true))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn rclone_messages_hide_technical_logs_and_request_sign_in_once() {
+        let photos = "2026/11/25 12:44:54 NOTICE: R Package__Google Photos: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026. Create your own client_id to avoid interruption: https://rclone.org/googlephotos/#making-your-own-client-id 2026/11/25 12:44:54 CRITICAL: Failed to create file system for \"R Package__Google Photos:\": failed to configure google photos: empty token found - please run \"rclone config reconnect R Package__Google Photos:\"";
+        assert_eq!(
+            rclone_user_message(photos),
+            "This remote needs to be signed in."
+        );
+        assert_eq!(
+            rclone_user_message("2026/11/25 12:44:54 NOTICE: Example: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026."),
+            ""
+        );
+        assert_eq!(
+            rclone_user_message("This remote needs to be signed in."),
+            "This remote needs to be signed in."
+        );
+        assert_eq!(
+            rclone_user_message("The mounted filesystem could not be released"),
+            "The mounted filesystem could not be released"
+        );
+        assert!(browser_auth_line(
+            "NOTICE: If your browser doesn't open automatically go to the following link"
+        ));
+        assert!(browser_auth_line("Waiting for code...\n"));
+        assert!(!browser_auth_line(
+            "NOTICE: This remote uses rclone's shared Google Photos client_id"
+        ));
     }
 
     #[test]

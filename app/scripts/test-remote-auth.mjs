@@ -7,7 +7,7 @@ const source = await readFile(new URL("../src/remote_auth.ts", import.meta.url),
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
-const { authenticationFieldChanged, defaultOAuthClient, updateOAuthClientOptions, googleAccountValue, OAUTH_REMOTE_TYPES } = await import(
+const { authenticationFieldChanged, defaultOAuthClient, describeRemoteFailure, updateOAuthClientOptions, googleAccountValue, OAUTH_REMOTE_TYPES } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
 );
 
@@ -26,6 +26,11 @@ for (const provider of OAUTH_REMOTE_TYPES) {
 assert.equal(googleAccountValue(" user "), "user@gmail.com");
 assert.equal(googleAccountValue(" user@example.com "), "user@example.com");
 assert.equal(googleAccountValue(" "), "");
+const photosLog = `2026/11/25 12:44:54 NOTICE: R Package__Google Photos: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026. Create your own client_id to avoid interruption: https://rclone.org/googlephotos/#making-your-own-client-id 2026/11/25 12:44:54 CRITICAL: Failed to create file system for "R Package__Google Photos:": failed to configure google photos: empty token found - please run "rclone config reconnect R Package__Google Photos:"`;
+assert.deepEqual(describeRemoteFailure(photosLog), { silent: false, signIn: true, message: "This remote needs to be signed in." });
+assert.deepEqual(describeRemoteFailure("2026/11/25 12:44:54 NOTICE: Example: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026."), { silent: true, signIn: false, message: "" });
+assert.deepEqual(describeRemoteFailure("This remote needs to be signed in."), { silent: false, signIn: true, message: "This remote needs to be signed in." });
+assert.deepEqual(describeRemoteFailure("The passwords did not match."), { silent: false, signIn: false, message: "The passwords did not match." });
 
 for (const [next, previous, secret, expected] of [
   ["••••••", "stored-secret", true, false],

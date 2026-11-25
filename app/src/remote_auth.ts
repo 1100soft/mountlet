@@ -22,6 +22,37 @@ export function googleAccountValue(value: string): string {
 }
 
 /** Password controls use a placeholder for an unchanged stored value. */
+const SIGN_IN_MESSAGE = "This remote needs to be signed in.";
+
+function needsSignIn(text: string): boolean {
+  return /needs to be signed in|empty token|rclone config reconnect|invalid.?grant|unauthori[sz]ed|login required|token.*(expired|invalid)/i.test(text);
+}
+
+function sharedClientNotice(text: string): boolean {
+  return /client_id, which is being retired|making-your-own-client-id|shared google (?:photos|drive) client/i.test(text);
+}
+
+/** Turn rclone's log lines into one quiet, actionable result. Notices that do not require a decision are dropped. */
+export function describeRemoteFailure(error: unknown): { silent: boolean; signIn: boolean; message: string } {
+  const original = (error instanceof Error ? error.message : String(error ?? "")).trim();
+  if (!original) return { silent: true, signIn: false, message: "" };
+  const technical = /\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2}|\b(?:NOTICE|INFO|DEBUG|ERROR|CRITICAL):|empty token|rclone config reconnect|making-your-own-client-id|client_id, which is being retired/i.test(original);
+  if (!technical) {
+    return needsSignIn(original)
+      ? { silent: false, signIn: true, message: SIGN_IN_MESSAGE }
+      : { silent: false, signIn: false, message: original };
+  }
+  const records = original.split(/(?=\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2})|\n/).map(record => record.trim()).filter(Boolean);
+  if (records.some(needsSignIn)) return { silent: false, signIn: true, message: SIGN_IN_MESSAGE };
+  const actionable = records
+    .map(record => record.replace(/^\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2}\s*/, ""))
+    .filter(record => !/^(?:NOTICE|INFO|DEBUG)\b/i.test(record) && !sharedClientNotice(record))
+    .map(record => record.replace(/^(?:CRITICAL|ERROR):\s*/i, "").trim())
+    .filter(Boolean);
+  if (!actionable.length) return { silent: true, signIn: false, message: "" };
+  return { silent: false, signIn: false, message: actionable[actionable.length - 1] };
+}
+
 export function authenticationFieldChanged(value: string, previous: string, secret: boolean): boolean {
   if (secret) return Boolean(value && value !== "••••••");
   const normalize = (input: string) => input.trim();
