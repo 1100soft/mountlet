@@ -31,6 +31,9 @@ assert.deepEqual(describeRemoteFailure(photosLog), { silent: false, signIn: true
 assert.deepEqual(describeRemoteFailure("2026/11/25 12:44:54 NOTICE: Example: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026."), { silent: true, signIn: false, message: "" });
 assert.deepEqual(describeRemoteFailure("This remote needs to be signed in."), { silent: false, signIn: true, message: "This remote needs to be signed in." });
 assert.deepEqual(describeRemoteFailure("The passwords did not match."), { silent: false, signIn: false, message: "The passwords did not match." });
+const reconnectUsage = `Error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use\nUsage:\n  rclone config reconnect remote: [flags]\nUse "rclone help backends" for a list of supported services.\n2026/11/26 16:59:50 NOTICE: Fatal error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use`;
+assert.deepEqual(describeRemoteFailure(reconnectUsage), { silent: false, signIn: false, message: "Sign-in is already open in the browser. Finish that, then try again." });
+assert.deepEqual(describeRemoteFailure('Use "rclone help backends" for a list of supported services.'), { silent: true, signIn: false, message: "" });
 
 for (const [next, previous, secret, expected] of [
   ["••••••", "stored-secret", true, false],

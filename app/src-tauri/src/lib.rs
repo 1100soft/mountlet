@@ -5445,32 +5445,32 @@ async fn list_folder(
                 .await;
                 let refreshed = match listed {
                     Ok(Ok(listed)) => {
-                    let refreshed_file_bytes: u64 = listed
-                        .iter()
-                        .filter(|entry| !entry.is_dir)
-                        .map(|entry| entry.size)
-                        .sum();
-                    state_handle
-                        .folders
-                        .write()
-                        .await
-                        .insert(key_copy.clone(), listed.clone());
-                    if let Some(remote) = remote {
-                        let remote_id = request_copy.remote_id.clone();
-                        let path = request_copy.path.clone();
-                        let display = remote.name;
-                        let provider = remote.provider;
-                        let copy = listed.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
-                            store_indexed_folder(&remote_id, &display, &provider, &path, &copy)
-                        })
-                        .await;
-                    }
-                    let _ = app.emit("folder-updated", request_copy.clone());
-                    if refreshed_file_bytes != cached_file_bytes {
-                        let _ = app.emit("remote-usage-dirty", request_copy.remote_id.clone());
-                    }
-                    true
+                        let refreshed_file_bytes: u64 = listed
+                            .iter()
+                            .filter(|entry| !entry.is_dir)
+                            .map(|entry| entry.size)
+                            .sum();
+                        state_handle
+                            .folders
+                            .write()
+                            .await
+                            .insert(key_copy.clone(), listed.clone());
+                        if let Some(remote) = remote {
+                            let remote_id = request_copy.remote_id.clone();
+                            let path = request_copy.path.clone();
+                            let display = remote.name;
+                            let provider = remote.provider;
+                            let copy = listed.clone();
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                store_indexed_folder(&remote_id, &display, &provider, &path, &copy)
+                            })
+                            .await;
+                        }
+                        let _ = app.emit("folder-updated", request_copy.clone());
+                        if refreshed_file_bytes != cached_file_bytes {
+                            let _ = app.emit("remote-usage-dirty", request_copy.remote_id.clone());
+                        }
+                        true
                     }
                     Ok(Err(error)) => {
                         if error != "Folder listing was superseded" {
@@ -7491,17 +7491,57 @@ fn record_needs_sign_in(record: &str) -> bool {
         || text.contains("token invalid")
 }
 
+fn usage_chrome(record: &str) -> bool {
+    let text = record.trim().to_ascii_lowercase();
+    text.starts_with("usage:")
+        || text.starts_with("flags:")
+        || text.starts_with("use \"rclone")
+        || text.starts_with("rclone config ")
+        || text.starts_with("rclone [command]")
+        || text.starts_with("-h,")
+        || text.starts_with("--")
+}
+
 fn record_is_noise(record: &str) -> bool {
     let text = record.to_ascii_lowercase();
-    let body = text
-        .trim_start_matches(|character: char| character.is_ascii_digit() || " /:-".contains(character));
-    body.starts_with("notice:")
-        || body.starts_with("info:")
-        || body.starts_with("debug:")
+    let body = text.trim_start_matches(|character: char| {
+        character.is_ascii_digit() || " /:-".contains(character)
+    });
+    let notice =
+        body.starts_with("notice:") || body.starts_with("info:") || body.starts_with("debug:");
+    if notice
+        && body
+            .split_once(':')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with("fatal error:"))
+    {
+        return false;
+    }
+    notice
         || text.contains("client_id, which is being retired")
         || text.contains("making-your-own-client-id")
         || text.contains("shared google photos client")
         || text.contains("shared google drive client")
+}
+
+fn plain_rclone_failure(message: &str) -> String {
+    let text = message.to_ascii_lowercase();
+    if text.contains("address already in use") {
+        return "Sign-in is already open in the browser. Finish that, then try again.".into();
+    }
+    if text.contains("doesn't support reconnect") || text.contains("does not support reconnect") {
+        return "This service doesn't use browser sign-in. Change it from its settings instead."
+            .into();
+    }
+    if text.contains("couldn't find type field") || text.contains("could not find type field") {
+        return "This remote has no service type, so it can't be signed in again.".into();
+    }
+    if text.contains("didn't find section") || text.contains("did not find section") {
+        return "This remote is missing from the saved configuration.".into();
+    }
+    if text.contains("couldn't find backend") || text.contains("didn't find backend") {
+        return "This remote's service is not supported.".into();
+    }
+    message.to_string()
 }
 
 fn rclone_user_message(raw: &str) -> String {
@@ -7512,6 +7552,9 @@ fn rclone_user_message(raw: &str) -> String {
     let mut sign_in = false;
     let mut actionable = Vec::new();
     for record in rclone_records(trimmed) {
+        if usage_chrome(record) {
+            continue;
+        }
         if record_needs_sign_in(record) {
             sign_in = true;
             continue;
@@ -7525,24 +7568,39 @@ fn rclone_user_message(raw: &str) -> String {
                 message = stripped.trim();
             }
         }
-        for level in ["CRITICAL:", "ERROR:", "NOTICE:", "INFO:", "DEBUG:"] {
-            if message.is_char_boundary(level.len())
-                && message.len() >= level.len()
-                && message[..level.len()].eq_ignore_ascii_case(level)
-            {
-                message = message[level.len()..].trim();
+        loop {
+            let mut stripped = false;
+            for level in [
+                "CRITICAL:",
+                "ERROR:",
+                "NOTICE:",
+                "INFO:",
+                "DEBUG:",
+                "FATAL ERROR:",
+            ] {
+                if message.is_char_boundary(level.len())
+                    && message.len() >= level.len()
+                    && message[..level.len()].eq_ignore_ascii_case(level)
+                {
+                    message = message[level.len()..].trim();
+                    stripped = true;
+                    break;
+                }
+            }
+            if !stripped {
                 break;
             }
         }
-        if !message.is_empty() {
-            actionable.push(message.to_string());
+        if message.is_empty() || usage_chrome(message) {
+            continue;
         }
+        actionable.push(message.to_string());
     }
     if sign_in {
         return "This remote needs to be signed in.".into();
     }
     if let Some(message) = actionable.last() {
-        return message.clone();
+        return plain_rclone_failure(message);
     }
     String::new()
 }
@@ -7556,14 +7614,8 @@ fn capture_rclone(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| error.to_string())?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or("Could not read rclone output")?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or("Could not read rclone errors")?;
+    let mut stdout = child.stdout.take().ok_or("Could not read rclone output")?;
+    let stderr = child.stderr.take().ok_or("Could not read rclone errors")?;
     let stdout_reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
         stdout.read_to_end(&mut bytes).map(|_| bytes)
@@ -7575,7 +7627,9 @@ fn capture_rclone(
         let mut announced = false;
         loop {
             line.clear();
-            let count = reader.read_line(&mut line).map_err(|error| error.to_string())?;
+            let count = reader
+                .read_line(&mut line)
+                .map_err(|error| error.to_string())?;
             if count == 0 {
                 break;
             }
@@ -7684,6 +7738,7 @@ fn automatic_oauth_answer(
 #[tauri::command]
 async fn reauthenticate_remote(
     remote_id: String,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     if !state
@@ -7702,34 +7757,40 @@ async fn reauthenticate_remote(
         .ok_or("rclone configuration is unavailable")?;
     append_rclone_log(&state, format!("$ rclone config reconnect {remote_id}:"));
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let output = Command::new(rclone)
-            .args(["--config"])
-            .arg(config)
-            .args([
-                "config",
-                "reconnect",
-                &format!("{remote_id}:"),
-                "--auto-confirm",
-            ])
-            .output()
-            .map_err(|error| error.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            let detail = [
-                String::from_utf8_lossy(&output.stdout).trim(),
-                String::from_utf8_lossy(&output.stderr).trim(),
-            ]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-            Err(if detail.is_empty() {
-                "Reauthentication failed".into()
-            } else {
-                detail
-            })
+        let raw = read_rclone_section(&config, &remote_id)?;
+        let provider = raw.get("type").map(String::as_str).unwrap_or_default();
+        if !is_oauth_provider(provider) {
+            return Err("This service doesn't use browser sign-in. Change it from its settings instead.".into());
         }
+        if raw.get("mountlet_oauth_client").is_some_and(|source| source == "mountlet")
+            && raw.get("client_id").is_none_or(|id| id.trim().is_empty())
+        {
+            return Err("This build has no Mountlet client for this service. Choose an available client in settings.".into());
+        }
+        let mut command = Command::new(&rclone);
+        command.args(["--config"]).arg(&config).args([
+            "config",
+            "reconnect",
+            &format!("{remote_id}:"),
+            "--auto-confirm",
+        ]);
+        let output = capture_rclone(command, Some(app))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let detail = [
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+        Err(if detail.is_empty() {
+            "Reauthentication failed".into()
+        } else {
+            detail
+        })
     })
     .await
     .map_err(|error| error.to_string())?;
@@ -8855,6 +8916,15 @@ mod tests {
         assert_eq!(
             rclone_user_message("The mounted filesystem could not be released"),
             "The mounted filesystem could not be released"
+        );
+        let reconnect_usage = "Error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use\nUsage:\n  rclone config reconnect remote: [flags]\nFlags:\n  -h, --help   help for reconnect\nUse \"rclone [command] --help\" for more information about a command.\nUse \"rclone help flags\" for to see the global flags.\nUse \"rclone help backends\" for a list of supported services.\n2026/11/26 16:59:50 NOTICE: Fatal error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use";
+        assert_eq!(
+            rclone_user_message(reconnect_usage),
+            "Sign-in is already open in the browser. Finish that, then try again."
+        );
+        assert_eq!(
+            rclone_user_message("Error: backend doesn't support reconnect or authorize\nUse \"rclone help backends\" for a list of supported services."),
+            "This service doesn't use browser sign-in. Change it from its settings instead."
         );
         assert!(browser_auth_line(
             "NOTICE: If your browser doesn't open automatically go to the following link"

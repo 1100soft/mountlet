@@ -15,7 +15,7 @@ import { ensureGooglePair, reconcileGoogleRemotes, listenBrowserAuthStarted, lis
 import { googleCards, isGoogle, sameRemoteCard } from "./google_remotes.ts";
 import { resolveStartupLicense } from "./license_startup.ts";
 import { checkRemoteSettingsForm } from "./remote_dialog_smoke.ts";
-import { appVersion, applyWindowLayout, autoMountRemoteIds, bugReportPreview, checkPrerequisites, clearResolvedCache, configWizardStep, createRemoteFile, createRemoteFolder, deleteNotification, deleteRemote, deleteRemoteEntry, desktopHints, emitBrowserState, emitUiPreferences, focusNativeWindow, getBrowserState, invalidateFolder, listFileManagers, listFolder, listRemotes, listenBrowserState, listenFolderUpdated, listenNativeFileDrop, listenNativeLayout, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, loadAppSettings, loadBrowserMemory, loadPreferences, loadRemoteConfig, loadShortcuts, makeRemoteEntryOffline, markNotificationSeen, markNotificationsSeen, notificationHistory, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteEntry, openRemoteWeb, persistBrowserMemory, pickConfigBundlePath, pollNotifications, quitApp, refreshRemoteUsage, resolveOfflineConflict, rcloneOutput, rememberBrowserState, rememberSelection, remoteRegistrationOrder, removeOfflineCopies, removeRemoteEntryOffline, renameRemoteEntry, reorderRemotes, saveAppSettings, saveRemoteConfig, searchIndex, setDetachedBrowser, setWindowPinned, showDesktopNotification, showStartupWindows, startInitialMetadataIndex, syncOffline, toggleRemoteMount, transferRemoteEntry, uploadLocalPaths, type BrowserMemory, type DesktopHints, type OfflineConflict, type SearchEntry } from "./backend.ts";
+import { appVersion, applyWindowLayout, autoMountRemoteIds, bugReportPreview, checkPrerequisites, clearResolvedCache, configWizardStep, createRemoteFile, createRemoteFolder, deleteNotification, deleteRemote, deleteRemoteEntry, desktopHints, emitBrowserState, emitUiPreferences, focusNativeWindow, getBrowserState, invalidateFolder, listFileManagers, listFolder, listRemotes, listenBrowserState, listenFolderUpdated, listenNativeFileDrop, listenNativeLayout, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, loadAppSettings, loadBrowserMemory, loadPreferences, loadRemoteConfig, loadShortcuts, makeRemoteEntryOffline, markNotificationSeen, markNotificationsSeen, notificationHistory, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteEntry, openRemoteWeb, persistBrowserMemory, pickConfigBundlePath, pollNotifications, quitApp, reauthenticateRemote, refreshRemoteUsage, resolveOfflineConflict, rcloneOutput, rememberBrowserState, rememberSelection, remoteRegistrationOrder, removeOfflineCopies, removeRemoteEntryOffline, renameRemoteEntry, reorderRemotes, saveAppSettings, saveRemoteConfig, searchIndex, setDetachedBrowser, setWindowPinned, showDesktopNotification, showStartupWindows, startInitialMetadataIndex, syncOffline, toggleRemoteMount, transferRemoteEntry, uploadLocalPaths, type BrowserMemory, type DesktopHints, type OfflineConflict, type SearchEntry } from "./backend.ts";
 import { actionIcon, chromeIcon, fileIcon, providerIcon, refreshTintedIcons } from "./icons.ts";
 import { applyMetricVariables, metricsAt, scaledMetric } from "./geometry.ts";
 import { MAX_ZOOM_STEP, MIN_ZOOM_STEP, formatBytes, parentPath, zoomFactor, type AppSettings, type FileEntry, type FolderSnapshot, type Notice, type Preferences, type Remote } from "./model.ts";
@@ -1177,7 +1177,7 @@ function remoteCard(representative: Remote): HTMLElement {
       { label: "Move up", enabled: sortMode === "manual" && !sortReverse && index > 0, run: () => moveSelectedRemote(-1) },
       { label: "Move down", enabled: sortMode === "manual" && !sortReverse && index >= 0 && index < visibleRemotes().length - 1, run: () => moveSelectedRemote(1) },
       { separator: true },
-      { label: "Reauthenticate", run: () => void runRemoteConfigWizard(remote.id).catch(error => showError("Reauthenticate remote", error)) },
+      ...(OAUTH_REMOTE_TYPES.has(remote.provider) ? [{ label: "Reauthenticate", run: () => void reauthenticateFromMenu(remote.id) }] : []),
     ]);
   });
   card.addEventListener("pointerenter", () => {
@@ -1220,12 +1220,31 @@ function remoteCard(representative: Remote): HTMLElement {
   return card;
 }
 
-async function signInToRemote(remoteId: string): Promise<boolean> {
+async function reauthenticateFromMenu(remoteId: string): Promise<void> {
+  if (pendingReauthentication.has(remoteId)) {
+    await showError("Reauthenticate remote", "Sign-in is already open in the browser. Finish that, then try again.");
+    return;
+  }
+  const signedIn = await signInToRemote(remoteId, "Reauthenticate remote");
+  if (signedIn && selectedRemote === remoteId) await refreshFolder();
+}
+
+async function signInToRemote(remoteId: string, title = "Sign in"): Promise<boolean> {
   if (pendingReauthentication.has(remoteId)) return false;
   pendingReauthentication.add(remoteId);
-  try { return await runRemoteConfigWizard(remoteId, true); }
-  catch (error) { await showError("Sign in", error); return false; }
-  finally { pendingReauthentication.delete(remoteId); }
+  browserAuthWaiting += 1;
+  try {
+    await reauthenticateRemote(remoteId);
+    return true;
+  } catch (error) {
+    const failure = describeRemoteFailure(error);
+    if (!failure.silent) await showError(title, failure.message);
+    return false;
+  } finally {
+    pendingReauthentication.delete(remoteId);
+    browserAuthWaiting -= 1;
+    hideBrowserAuthNotice();
+  }
 }
 
 async function changeRemoteMount(remoteId: string, interactive = true): Promise<boolean> {
@@ -3044,7 +3063,7 @@ async function start(): Promise<void> {
         else if (action === "folder") void openMountedFolder(remote.id, "");
         else if (action === "web") void openRemoteWeb(remote.id);
         else if (action === "config") void showRemoteConfig(remote);
-        else if (action === "reauth") void runRemoteConfigWizard(remote.id).catch(error => showError("Reauthenticate remote", error));
+        else if (action === "reauth") void reauthenticateFromMenu(remote.id);
         else if (action === "sync") void synchronizeOffline(remote.id);
         else if (action === "remove-offline") void (async () => {
           if (!await confirmOwned("Remove offline files?", `Remove files saved for offline use from ${remote.name}?`, "Remove")) return;
