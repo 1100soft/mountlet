@@ -65,6 +65,13 @@ iCloud Drive, MEGA, Proton Drive, Koofr, Nextcloud/WebDAV, and S3-compatible
 storage authenticate with user credentials, app passwords, access keys, or the
 user's chosen endpoint.
 
+For iCloud, use your regular Apple Account password and complete Apple’s
+two-factor verification. If the saved session expires, sign in again and
+remount. iCloud Drive mounts refresh directory listings on access after the
+cache expires (30 seconds by default). iCloud Photos mounts are read-only.
+See [rclone’s iCloud documentation](https://rclone.org/iclouddrive/) for
+Apple web access and Advanced Data Protection requirements.
+
 ## Your setup checklist
 
 Use `Mountlet` as the public application name. Prepare a public Mountlet homepage,

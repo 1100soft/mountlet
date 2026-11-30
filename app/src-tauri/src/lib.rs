@@ -1667,6 +1667,11 @@ fn remote_browser_url(remote: &Remote) -> Option<String> {
         "onedrive" => "https://onedrive.live.com/",
         "box" => "https://app.box.com/files",
         "pcloud" => "https://my.pcloud.com/",
+        "iclouddrive"
+            if rclone_section_value(&remote.id, "service").as_deref() == Some("photos") =>
+        {
+            "https://www.icloud.com/photos/"
+        }
         "iclouddrive" => "https://www.icloud.com/iclouddrive/",
         "koofr" => "https://app.koofr.net/",
         "protondrive" => "https://drive.proton.me/",
@@ -2879,6 +2884,11 @@ fn effective_mount_flags(remote_id: &str, provider: &str) -> Vec<String> {
     if let Some(settings) = mount_settings().remove(remote_id) {
         flags.extend(settings.mount_flags);
     }
+    if provider == "iclouddrive"
+        && rclone_section_value(remote_id, "service").as_deref() == Some("photos")
+    {
+        flags.push("--read-only".into());
+    }
     flags
 }
 
@@ -2932,6 +2942,14 @@ fn path_is_mounted(path: &Path) -> bool {
 
 fn default_mount_flags(provider: &str) -> &'static [&'static str] {
     match provider {
+        "iclouddrive" => &[
+            "--vfs-cache-mode",
+            "full",
+            "--dir-cache-time",
+            "30s",
+            "--poll-interval",
+            "0",
+        ],
         "drive" => &[
             "--vfs-cache-mode",
             "full",
@@ -7489,6 +7507,7 @@ fn record_needs_sign_in(record: &str) -> bool {
         || text.contains("login required")
         || text.contains("token expired")
         || text.contains("token invalid")
+        || (text.contains("trust token") && (text.contains("invalid") || text.contains("expired")))
 }
 
 fn usage_chrome(record: &str) -> bool {
