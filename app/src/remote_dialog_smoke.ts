@@ -70,7 +70,8 @@ export async function checkRemoteSettingsForm(): Promise<void> {
   ensure(dialog!.querySelectorAll("[data-google-service-client]").length === 2, "Both service overrides must be available");
   ensure(dialog!.querySelectorAll("[data-google-auto-mount]").length === 1, "Auto-mount must be shared by the Google card");
   ensure(dialog!.querySelectorAll("fieldset legend .provider-icon").length === 4, "Service option groups must use provider icons");
-  ensure(dialog!.querySelectorAll("fieldset:not(details fieldset)").length === 2, "Normal service settings must remain visible outside Advanced");
+  ensure(dialog!.querySelectorAll("fieldset:not(details fieldset)").length === 0, "Drive and Photos settings belong in Advanced");
+  ensure(dialog!.querySelectorAll("details fieldset").length === 4, "Drive and Photos settings belong in Advanced");
   ensure([...dialog!.querySelector<HTMLSelectElement>("[data-google-shared-client]")!.options].map(option => option.value).join(",") === "mountlet,rclone,custom", "Primary client choices must be categories only");
   const alias = dialog!.querySelector<HTMLInputElement>("input")!;
   const auto = dialog!.querySelector<HTMLSelectElement>("[data-google-auto-mount]")!;

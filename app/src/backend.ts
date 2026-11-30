@@ -518,6 +518,18 @@ export async function requestGoogleService(remoteId: string): Promise<void> {
   await emitTo("main", "google-service", remoteId);
 }
 
+export async function listenBrowserAuthStarted(handler: () => void): Promise<() => void> {
+  if (!inTauri) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen("browser-auth-started", () => handler());
+}
+
+export async function listenRemoteAttention(handler: (value: { remoteId: string; message: string }) => void): Promise<() => void> {
+  if (!inTauri) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<{ remoteId: string; message: string }>("remote-attention", event => handler(event.payload));
+}
+
 export async function listenGoogleService(handler: (remoteId: string) => void): Promise<() => void> {
   if (!inTauri) return () => undefined;
   const { listen } = await import("@tauri-apps/api/event");

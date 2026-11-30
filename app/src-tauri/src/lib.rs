@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1667,6 +1667,11 @@ fn remote_browser_url(remote: &Remote) -> Option<String> {
         "onedrive" => "https://onedrive.live.com/",
         "box" => "https://app.box.com/files",
         "pcloud" => "https://my.pcloud.com/",
+        "iclouddrive"
+            if rclone_section_value(&remote.id, "service").as_deref() == Some("photos") =>
+        {
+            "https://www.icloud.com/photos/"
+        }
         "iclouddrive" => "https://www.icloud.com/iclouddrive/",
         "koofr" => "https://app.koofr.net/",
         "protondrive" => "https://drive.proton.me/",
@@ -2879,6 +2884,11 @@ fn effective_mount_flags(remote_id: &str, provider: &str) -> Vec<String> {
     if let Some(settings) = mount_settings().remove(remote_id) {
         flags.extend(settings.mount_flags);
     }
+    if provider == "iclouddrive"
+        && rclone_section_value(remote_id, "service").as_deref() == Some("photos")
+    {
+        flags.push("--read-only".into());
+    }
     flags
 }
 
@@ -2932,6 +2942,14 @@ fn path_is_mounted(path: &Path) -> bool {
 
 fn default_mount_flags(provider: &str) -> &'static [&'static str] {
     match provider {
+        "iclouddrive" => &[
+            "--vfs-cache-mode",
+            "full",
+            "--dir-cache-time",
+            "30s",
+            "--poll-interval",
+            "0",
+        ],
         "drive" => &[
             "--vfs-cache-mode",
             "full",
@@ -2990,6 +3008,14 @@ fn provider_label(name: &str, backend: &str, values: &HashMap<String, String>) -
         .rsplit_once("__")
         .map(|(_, suffix)| suffix)
         .or_else(|| name.split_once('@').map(|(_, suffix)| suffix));
+    if backend == "iclouddrive" {
+        return if icloud_service(values) == "photos" {
+            "iCloud Photos"
+        } else {
+            "iCloud Drive"
+        }
+        .into();
+    }
     if backend == "s3" {
         return match values
             .get("provider")
@@ -3008,9 +3034,99 @@ fn provider_label(name: &str, backend: &str, values: &HashMap<String, String>) -
     suffix.unwrap_or(backend).into()
 }
 
+fn icloud_service(fields: &HashMap<String, String>) -> &str {
+    fields.get("service").map(String::as_str).unwrap_or("drive")
+}
+
+fn icloud_companion<'a>(
+    sections: &'a [RcloneSection],
+    id: &str,
+    fields: &HashMap<String, String>,
+) -> Option<&'a RcloneSection> {
+    let account = fields.get("apple_id").filter(|value| !value.is_empty())?;
+    let same_account = |candidate: &HashMap<String, String>| {
+        candidate
+            .get("type")
+            .is_some_and(|value| value == "iclouddrive")
+            && candidate
+                .get("apple_id")
+                .is_some_and(|value| value.eq_ignore_ascii_case(account))
+    };
+    let mut own = sections.iter().filter(|(_, candidate)| {
+        same_account(candidate) && icloud_service(candidate) == icloud_service(fields)
+    });
+    if own.next().is_none_or(|(name, _)| name != id) || own.next().is_some() {
+        return None;
+    }
+    let opposite = if icloud_service(fields) == "photos" {
+        "drive"
+    } else {
+        "photos"
+    };
+    let mut matches = sections
+        .iter()
+        .filter(|(_, candidate)| same_account(candidate) && icloud_service(candidate) == opposite);
+    let companion = matches.next()?;
+    matches.next().is_none().then_some(companion)
+}
+
+fn share_icloud_session(config: &Path, id: &str, refresh_existing: bool) -> Result<(), String> {
+    let sections = parse_rclone_config(config)?;
+    let Some((_, fields)) = sections.iter().find(|(name, _)| name == id) else {
+        return Ok(());
+    };
+    if fields
+        .get("type")
+        .is_none_or(|value| value != "iclouddrive")
+        || fields.get("trust_token").is_none_or(String::is_empty)
+    {
+        return Ok(());
+    }
+    let mut session: HashMap<_, _> = ["password", "trust_token", "cookies", "client_id"]
+        .into_iter()
+        .map(|key| (key.to_owned(), fields.get(key).cloned().unwrap_or_default()))
+        .collect();
+    if let Some((companion, _)) = icloud_companion(&sections, id, fields) {
+        if refresh_existing {
+            write_rclone_section(config, companion, companion, &session)?;
+        }
+        return Ok(());
+    }
+    let account = fields.get("apple_id").ok_or("Missing Apple Account")?;
+    if sections.iter().any(|(name, other)| {
+        name != id
+            && other
+                .get("type")
+                .is_some_and(|value| value == "iclouddrive")
+            && other
+                .get("apple_id")
+                .is_some_and(|value| value.eq_ignore_ascii_case(account))
+    }) {
+        return Ok(());
+    }
+    let (service, label) = if icloud_service(fields) == "photos" {
+        ("drive", "iCloud Drive")
+    } else {
+        ("photos", "iCloud Photos")
+    };
+    let alias = id.split_once("__").map_or(id, |(alias, _)| alias);
+    let mut companion = format!("{alias}__{label}");
+    for index in 2.. {
+        if !sections.iter().any(|(name, _)| name == &companion) {
+            break;
+        }
+        companion = format!("{alias} ({index})__{label}");
+    }
+    session.insert("apple_id".into(), account.clone());
+    session.insert("type".into(), "iclouddrive".into());
+    session.insert("service".into(), service.into());
+    append_remote_section(config, &companion, &session)
+}
+
 fn discover_state() -> Option<AppState> {
     let rclone = find_rclone();
     let config = rclone_config_path(&rclone)?;
+    let account_sections = parse_rclone_config(&config).ok()?;
     let text = fs::read_to_string(&config).ok()?;
     let settings = mount_settings();
     let usage = usage_values();
@@ -3045,7 +3161,7 @@ fn discover_state() -> Option<AppState> {
     }
     let mut ordered: Vec<(Option<i64>, usize, Remote)> = sections
         .into_iter()
-        .filter_map(|(index, name, values)| {
+        .filter_map(|(index, name, mut values)| {
             let backend = values.get("type")?.to_ascii_lowercase();
             let remote_settings = settings.get(&name).cloned().unwrap_or_default();
             if !remote_settings.enabled {
@@ -3058,6 +3174,24 @@ fn discover_state() -> Option<AppState> {
                 .unwrap_or(&name)
                 .trim()
                 .to_string();
+            let icloud_group = if backend == "iclouddrive" {
+                account_sections
+                    .iter()
+                    .find(|(id, _)| id == &name)
+                    .and_then(|(_, fields)| {
+                        values.insert("service".into(), icloud_service(fields).into());
+                        icloud_companion(&account_sections, &name, fields).map(|(other, _)| {
+                            let drive_id = if icloud_service(fields) == "photos" {
+                                other
+                            } else {
+                                &name
+                            };
+                            format!("icloud:{drive_id}")
+                        })
+                    })
+            } else {
+                None
+            };
             let label = provider_label(&name, &backend, &values);
             let (used_bytes, total_bytes) = usage.get(&name).copied().unwrap_or((None, None));
             let is_mounted = remote_mount_path(&name)
@@ -3074,7 +3208,8 @@ fn discover_state() -> Option<AppState> {
                     google_group: values
                         .get("mountlet_google_group")
                         .filter(|_| matches!(backend.as_str(), "drive" | "gphotos"))
-                        .cloned(),
+                        .cloned()
+                        .or(icloud_group),
                     configured: remote_is_configured(&name, &backend),
                     id: name,
                     name: alias,
@@ -4525,7 +4660,7 @@ fn ensure_google_pair_in_config(
             fields.insert("mountlet_google_shared_client".into(), shared.clone());
         }
         // Provision an unauthenticated entry without invoking rclone's wizard.
-        append_google_section(config, &id, &fields)?;
+        append_remote_section(config, &id, &fields)?;
         created = true;
         id
     };
@@ -4533,7 +4668,7 @@ fn ensure_google_pair_in_config(
     Ok((vec![remote_id, companion], created))
 }
 
-fn append_google_section(
+fn append_remote_section(
     config: &Path,
     id: &str,
     fields: &HashMap<String, String>,
@@ -4543,10 +4678,10 @@ fn append_google_section(
             .iter()
             .any(|(key, value)| key.contains(['=', '\n', '\r']) || value.contains(['\n', '\r']))
     {
-        return Err("Invalid Google remote configuration.".into());
+        return Err("Invalid remote configuration.".into());
     }
     if !read_rclone_section(config, id)?.is_empty() {
-        return Err("Google remote already exists.".into());
+        return Err("Remote already exists.".into());
     }
     let mut text = fs::read_to_string(config).map_err(|error| error.to_string())?;
     text.push_str(&format!("\n[{id}]\n"));
@@ -5443,35 +5578,52 @@ async fn list_folder(
                     )
                 })
                 .await;
-                let refreshed = if let Ok(Ok(listed)) = listed {
-                    let refreshed_file_bytes: u64 = listed
-                        .iter()
-                        .filter(|entry| !entry.is_dir)
-                        .map(|entry| entry.size)
-                        .sum();
-                    state_handle
-                        .folders
-                        .write()
-                        .await
-                        .insert(key_copy.clone(), listed.clone());
-                    if let Some(remote) = remote {
-                        let remote_id = request_copy.remote_id.clone();
-                        let path = request_copy.path.clone();
-                        let display = remote.name;
-                        let provider = remote.provider;
-                        let copy = listed.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
-                            store_indexed_folder(&remote_id, &display, &provider, &path, &copy)
-                        })
-                        .await;
+                let refreshed = match listed {
+                    Ok(Ok(listed)) => {
+                        let refreshed_file_bytes: u64 = listed
+                            .iter()
+                            .filter(|entry| !entry.is_dir)
+                            .map(|entry| entry.size)
+                            .sum();
+                        state_handle
+                            .folders
+                            .write()
+                            .await
+                            .insert(key_copy.clone(), listed.clone());
+                        if let Some(remote) = remote {
+                            let remote_id = request_copy.remote_id.clone();
+                            let path = request_copy.path.clone();
+                            let display = remote.name;
+                            let provider = remote.provider;
+                            let copy = listed.clone();
+                            let _ = tauri::async_runtime::spawn_blocking(move || {
+                                store_indexed_folder(&remote_id, &display, &provider, &path, &copy)
+                            })
+                            .await;
+                        }
+                        let _ = app.emit("folder-updated", request_copy.clone());
+                        if refreshed_file_bytes != cached_file_bytes {
+                            let _ = app.emit("remote-usage-dirty", request_copy.remote_id.clone());
+                        }
+                        true
                     }
-                    let _ = app.emit("folder-updated", request_copy.clone());
-                    if refreshed_file_bytes != cached_file_bytes {
-                        let _ = app.emit("remote-usage-dirty", request_copy.remote_id.clone());
+                    Ok(Err(error)) => {
+                        if error != "Folder listing was superseded" {
+                            append_rclone_log(&state_handle, &error);
+                            let message = rclone_user_message(&error);
+                            if !message.is_empty() {
+                                let _ = app.emit(
+                                    "remote-attention",
+                                    serde_json::json!({
+                                        "remoteId": request_copy.remote_id,
+                                        "message": message,
+                                    }),
+                                );
+                            }
+                        }
+                        false
                     }
-                    true
-                } else {
-                    false
+                    Err(_) => false,
                 };
                 if !refreshed {
                     if let Ok(mut pending) = state_handle.folder_refreshes.lock() {
@@ -7261,7 +7413,8 @@ async fn toggle_mount(
             let pid = {
                 let output = command.output().map_err(|error| error.to_string())?;
                 if !output.status.success() {
-                    return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+                    let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                    return Err(detail);
                 }
                 0
             };
@@ -7288,7 +7441,12 @@ async fn toggle_mount(
         }
         Err(error) => {
             append_rclone_log(&state, &error);
-            Err(error)
+            let message = rclone_user_message(&error);
+            Err(if message.is_empty() {
+                "The remote could not be mounted.".into()
+            } else {
+                message
+            })
         }
     }
 }
@@ -7356,6 +7514,7 @@ fn parse_wizard_step(output: &str) -> Result<ConfigWizardStep, String> {
 #[tauri::command]
 async fn config_wizard_step(
     request: ConfigWizardRequest,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<ConfigWizardStep, String> {
     if !state
@@ -7372,8 +7531,17 @@ async fn config_wizard_step(
         .rclone_config
         .clone()
         .ok_or("rclone configuration is unavailable")?;
+    let app_for_wizard = app.clone();
     let output = tauri::async_runtime::spawn_blocking(move || {
-        config_wizard_output(&rclone, &config, request)
+        let id = request.remote_id.clone();
+        let output = config_wizard_output(&rclone, &config, request, Some(app_for_wizard))?;
+        if output.status.success()
+            && parse_wizard_step(&String::from_utf8_lossy(&output.stdout))
+                .is_ok_and(|step| step.state.is_empty() && step.error.is_empty())
+        {
+            share_icloud_session(&config, &id, true)?;
+        }
+        Ok::<_, String>(output)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -7388,19 +7556,272 @@ async fn config_wizard_step(
     .join("\n");
     if !output.status.success() {
         append_rclone_log(&state, &combined);
-        return Err(if combined.trim().is_empty() {
+        let message = rclone_user_message(&combined);
+        return Err(if message.is_empty() {
             "Remote configuration failed".into()
         } else {
-            combined
+            message
         });
     }
-    parse_wizard_step(&combined)
+    let step = parse_wizard_step(&combined).map_err(|error| {
+        let message = rclone_user_message(&error);
+        if message.is_empty() {
+            "Remote configuration failed".into()
+        } else {
+            message
+        }
+    })?;
+    if step.state.is_empty() && step.error.is_empty() {
+        refresh_remote_state(&state)?;
+    }
+    Ok(step)
+}
+
+fn browser_auth_line(line: &str) -> bool {
+    let text = line.to_ascii_lowercase();
+    text.contains("waiting for code")
+        || text.contains("if your browser doesn't open")
+        || text.contains("if your browser does not open")
+        || text.contains("log in and authorize rclone")
+}
+
+fn rclone_timestamp_at(text: &str, index: usize) -> bool {
+    let Some(rest) = text.get(index..) else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    bytes.len() >= 19
+        && bytes[4] == b'/'
+        && bytes[7] == b'/'
+        && bytes[10] == b' '
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && bytes[11..13].iter().all(u8::is_ascii_digit)
+        && bytes[14..16].iter().all(u8::is_ascii_digit)
+        && bytes[17..19].iter().all(u8::is_ascii_digit)
+}
+
+fn rclone_records(raw: &str) -> Vec<&str> {
+    let mut records = Vec::new();
+    for line in raw.split(['\n', '\r']) {
+        let mut start = 0;
+        for (index, _) in line.char_indices().skip(1) {
+            if rclone_timestamp_at(line, index) {
+                let record = line[start..index].trim();
+                if !record.is_empty() {
+                    records.push(record);
+                }
+                start = index;
+            }
+        }
+        let record = line[start..].trim();
+        if !record.is_empty() {
+            records.push(record);
+        }
+    }
+    records
+}
+
+fn record_needs_sign_in(record: &str) -> bool {
+    let text = record.to_ascii_lowercase();
+    text.contains("empty token")
+        || text.contains("rclone config reconnect")
+        || text.contains("needs to be signed in")
+        || text.contains("invalid_grant")
+        || text.contains("unauthorized")
+        || text.contains("unauthorised")
+        || text.contains("login required")
+        || text.contains("token expired")
+        || text.contains("token invalid")
+        || [
+            "invalid token",
+            "expired token",
+            "invalid credentials",
+            "invalidcredentials",
+            "interaction_required",
+            "authentication required",
+            "authentication is required",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
+        || (text.contains("trust token") && (text.contains("invalid") || text.contains("expired")))
+}
+
+fn usage_chrome(record: &str) -> bool {
+    let text = record.trim().to_ascii_lowercase();
+    text.starts_with("usage:")
+        || text.starts_with("flags:")
+        || text.starts_with("use \"rclone")
+        || text.starts_with("rclone config ")
+        || text.starts_with("rclone [command]")
+        || text.starts_with("-h,")
+        || text.starts_with("--")
+}
+
+fn record_is_noise(record: &str) -> bool {
+    let text = record.to_ascii_lowercase();
+    let body = text.trim_start_matches(|character: char| {
+        character.is_ascii_digit() || " /:-".contains(character)
+    });
+    let notice =
+        body.starts_with("notice:") || body.starts_with("info:") || body.starts_with("debug:");
+    if notice
+        && body
+            .split_once(':')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with("fatal error:"))
+    {
+        return false;
+    }
+    notice
+        || text.contains("client_id, which is being retired")
+        || text.contains("making-your-own-client-id")
+        || text.contains("shared google photos client")
+        || text.contains("shared google drive client")
+}
+
+fn plain_rclone_failure(message: &str) -> String {
+    let text = message.to_ascii_lowercase();
+    if text.contains("address already in use") {
+        return "Sign-in is already open in the browser. Finish that, then try again.".into();
+    }
+    if text.contains("doesn't support reconnect") || text.contains("does not support reconnect") {
+        return "This service doesn't use browser sign-in. Change it from its settings instead."
+            .into();
+    }
+    if text.contains("couldn't find type field") || text.contains("could not find type field") {
+        return "This remote has no service type, so it can't be signed in again.".into();
+    }
+    if text.contains("didn't find section") || text.contains("did not find section") {
+        return "This remote is missing from the saved configuration.".into();
+    }
+    if text.contains("couldn't find backend") || text.contains("didn't find backend") {
+        return "This remote's service is not supported.".into();
+    }
+    message.to_string()
+}
+
+fn rclone_user_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "The remote could not be opened.".into();
+    }
+    let mut sign_in = false;
+    let mut actionable = Vec::new();
+    for record in rclone_records(trimmed) {
+        if usage_chrome(record) {
+            continue;
+        }
+        if record_needs_sign_in(record) {
+            sign_in = true;
+            continue;
+        }
+        if record_is_noise(record) {
+            continue;
+        }
+        let mut message = record.trim();
+        if let Some(stripped) = message.get(19..) {
+            if rclone_timestamp_at(message, 0) {
+                message = stripped.trim();
+            }
+        }
+        loop {
+            let mut stripped = false;
+            for level in [
+                "CRITICAL:",
+                "ERROR:",
+                "NOTICE:",
+                "INFO:",
+                "DEBUG:",
+                "FATAL ERROR:",
+            ] {
+                if message.is_char_boundary(level.len())
+                    && message.len() >= level.len()
+                    && message[..level.len()].eq_ignore_ascii_case(level)
+                {
+                    message = message[level.len()..].trim();
+                    stripped = true;
+                    break;
+                }
+            }
+            if !stripped {
+                break;
+            }
+        }
+        if message.is_empty() || usage_chrome(message) {
+            continue;
+        }
+        actionable.push(message.to_string());
+    }
+    if sign_in {
+        return "This remote needs to be signed in.".into();
+    }
+    if let Some(message) = actionable.last() {
+        return plain_rclone_failure(message);
+    }
+    String::new()
+}
+
+fn capture_rclone(
+    mut command: std::process::Command,
+    app: Option<tauri::AppHandle>,
+) -> Result<std::process::Output, String> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let mut stdout = child.stdout.take().ok_or("Could not read rclone output")?;
+    let stderr = child.stderr.take().ok_or("Could not read rclone errors")?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        let mut bytes = Vec::new();
+        let mut announced = false;
+        loop {
+            line.clear();
+            let count = reader
+                .read_line(&mut line)
+                .map_err(|error| error.to_string())?;
+            if count == 0 {
+                break;
+            }
+            if !announced && browser_auth_line(&line) {
+                announced = true;
+                if let Some(app) = &app {
+                    let _ = app.emit("browser-auth-started", ());
+                }
+            }
+            bytes.extend_from_slice(line.as_bytes());
+        }
+        Ok::<Vec<u8>, String>(bytes)
+    });
+    let status = child.wait().map_err(|error| error.to_string())?;
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| "Could not join rclone output reader")?
+        .map_err(|error| error.to_string())?;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| "Could not join rclone error reader")??;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn config_wizard_output(
     rclone: &str,
     config: &Path,
     request: ConfigWizardRequest,
+    app: Option<tauri::AppHandle>,
 ) -> Result<std::process::Output, String> {
     let ConfigWizardRequest {
         remote_id,
@@ -7434,7 +7855,7 @@ fn config_wizard_output(
             command.args(["--continue", "--state", &wizard_state, "--result", &result]);
         }
         command.args(["config_is_local", if local { "true" } else { "false" }]);
-        let output = command.output().map_err(|error| error.to_string())?;
+        let output = capture_rclone(command, app.clone())?;
         if !output.status.success() || !is_oauth_provider(provider) {
             return Ok(output);
         }
@@ -7476,6 +7897,7 @@ fn automatic_oauth_answer(
 #[tauri::command]
 async fn reauthenticate_remote(
     remote_id: String,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     if !state
@@ -7494,41 +7916,54 @@ async fn reauthenticate_remote(
         .ok_or("rclone configuration is unavailable")?;
     append_rclone_log(&state, format!("$ rclone config reconnect {remote_id}:"));
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let output = Command::new(rclone)
-            .args(["--config"])
-            .arg(config)
-            .args([
-                "config",
-                "reconnect",
-                &format!("{remote_id}:"),
-                "--auto-confirm",
-            ])
-            .output()
-            .map_err(|error| error.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            let detail = [
-                String::from_utf8_lossy(&output.stdout).trim(),
-                String::from_utf8_lossy(&output.stderr).trim(),
-            ]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-            Err(if detail.is_empty() {
-                "Reauthentication failed".into()
-            } else {
-                detail
-            })
+        let raw = read_rclone_section(&config, &remote_id)?;
+        let provider = raw.get("type").map(String::as_str).unwrap_or_default();
+        if !is_oauth_provider(provider) {
+            return Err("This service doesn't use browser sign-in. Change it from its settings instead.".into());
         }
+        if raw.get("mountlet_oauth_client").is_some_and(|source| source == "mountlet")
+            && raw.get("client_id").is_none_or(|id| id.trim().is_empty())
+        {
+            return Err("This build has no Mountlet client for this service. Choose an available client in settings.".into());
+        }
+        let mut command = Command::new(&rclone);
+        command.args(["--config"]).arg(&config).args([
+            "config",
+            "reconnect",
+            &format!("{remote_id}:"),
+            "--auto-confirm",
+        ]);
+        let output = capture_rclone(command, Some(app))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let detail = [
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+        Err(if detail.is_empty() {
+            "Reauthentication failed".into()
+        } else {
+            detail
+        })
     })
     .await
     .map_err(|error| error.to_string())?;
     if let Err(error) = &result {
         append_rclone_log(&state, error);
     }
-    result
+    result.map_err(|error| {
+        let message = rclone_user_message(&error);
+        if message.is_empty() {
+            "Reauthentication failed".into()
+        } else {
+            message
+        }
+    })
 }
 
 #[tauri::command]
@@ -8321,6 +8756,20 @@ pub fn run() {
     // Sample remotes belong exclusively to the browser preview and tests. A
     // native launch with no rclone configuration must never display invented
     // accounts or let the user act on them.
+    if let Some(config) = default_rclone_config_path() {
+        if let Ok(sections) = parse_rclone_config(&config) {
+            for (id, fields) in sections {
+                if fields
+                    .get("type")
+                    .is_some_and(|value| value == "iclouddrive")
+                {
+                    if let Err(error) = share_icloud_session(&config, &id, false) {
+                        eprintln!("[mountlet] Could not prepare iCloud services: {error}");
+                    }
+                }
+            }
+        }
+    }
     let mut state = discover_state().unwrap_or_else(empty_state);
     state.instance_listener = listener.try_clone().ok();
     tauri::Builder::default()
@@ -8517,6 +8966,7 @@ mod tests {
                     result: String::new(),
                     config_is_local: None,
                 },
+                None,
             )
             .unwrap();
             assert!(output.status.success(), "rclone fixture failed");
@@ -8619,6 +9069,43 @@ mod tests {
         assert!(automatic_oauth_answer(&raw, &step("config_token", true))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn rclone_messages_hide_technical_logs_and_request_sign_in_once() {
+        let photos = "2026/11/25 12:44:54 NOTICE: R Package__Google Photos: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026. Create your own client_id to avoid interruption: https://rclone.org/googlephotos/#making-your-own-client-id 2026/11/25 12:44:54 CRITICAL: Failed to create file system for \"R Package__Google Photos:\": failed to configure google photos: empty token found - please run \"rclone config reconnect R Package__Google Photos:\"";
+        assert_eq!(
+            rclone_user_message(photos),
+            "This remote needs to be signed in."
+        );
+        assert_eq!(
+            rclone_user_message("2026/11/25 12:44:54 NOTICE: Example: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026."),
+            ""
+        );
+        assert_eq!(
+            rclone_user_message("This remote needs to be signed in."),
+            "This remote needs to be signed in."
+        );
+        assert_eq!(
+            rclone_user_message("The mounted filesystem could not be released"),
+            "The mounted filesystem could not be released"
+        );
+        let reconnect_usage = "Error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use\nUsage:\n  rclone config reconnect remote: [flags]\nFlags:\n  -h, --help   help for reconnect\nUse \"rclone [command] --help\" for more information about a command.\nUse \"rclone help flags\" for to see the global flags.\nUse \"rclone help backends\" for a list of supported services.\n2026/11/26 16:59:50 NOTICE: Fatal error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use";
+        assert_eq!(
+            rclone_user_message(reconnect_usage),
+            "Sign-in is already open in the browser. Finish that, then try again."
+        );
+        assert_eq!(
+            rclone_user_message("Error: backend doesn't support reconnect or authorize\nUse \"rclone help backends\" for a list of supported services."),
+            "This service doesn't use browser sign-in. Change it from its settings instead."
+        );
+        assert!(browser_auth_line(
+            "NOTICE: If your browser doesn't open automatically go to the following link"
+        ));
+        assert!(browser_auth_line("Waiting for code...\n"));
+        assert!(!browser_auth_line(
+            "NOTICE: This remote uses rclone's shared Google Photos client_id"
+        ));
     }
 
     #[test]
@@ -9251,6 +9738,38 @@ mod tests {
         for remote in remotes {
             println!("{} [{}]", remote.id, remote.provider);
         }
+    }
+
+    #[test]
+    fn icloud_companion_keeps_its_service_and_settings_when_session_changes() {
+        let config = env::temp_dir().join(format!("mountlet-icloud-{}.conf", std::process::id()));
+        fs::write(&config, "[Cloud]\n type = iclouddrive\napple_id = person@example.com\npassword = fixture\ntrust_token = first\n").unwrap();
+        share_icloud_session(&config, "Cloud", false).unwrap();
+        let companion = "Cloud__iCloud Photos";
+        let fields = read_rclone_section(&config, companion).unwrap();
+        assert_eq!(icloud_service(&fields), "photos");
+        assert_eq!(fields["trust_token"], "first");
+        write_rclone_section(
+            &config,
+            companion,
+            companion,
+            &HashMap::from([("encoding".into(), "custom".into())]),
+        )
+        .unwrap();
+        write_rclone_section(
+            &config,
+            "Cloud",
+            "Cloud",
+            &HashMap::from([("trust_token".into(), "second".into())]),
+        )
+        .unwrap();
+        share_icloud_session(&config, "Cloud", true).unwrap();
+        let fields = read_rclone_section(&config, companion).unwrap();
+        assert_eq!(icloud_service(&fields), "photos");
+        assert_eq!(fields["trust_token"], "second");
+        assert_eq!(fields["encoding"], "custom");
+        assert_eq!(parse_rclone_config(&config).unwrap().len(), 2);
+        fs::remove_file(config).unwrap();
     }
 
     #[test]

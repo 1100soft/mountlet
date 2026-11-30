@@ -22,6 +22,52 @@ export function googleAccountValue(value: string): string {
 }
 
 /** Password controls use a placeholder for an unchanged stored value. */
+const SIGN_IN_MESSAGE = "This remote needs to be signed in.";
+
+function needsSignIn(text: string): boolean {
+  return /needs to be signed in|empty token|rclone config reconnect|invalid.?grant|unauthori[sz]ed|login required|token.*(expired|invalid)|(?:expired|invalid) (?:iCloud )?(?:trust |access |refresh )?token|invalid.?credentials|interaction_required|authentication (?:is )?required/i.test(text);
+}
+
+function usageLine(text: string): boolean {
+  const line = text.trim().toLowerCase();
+  return line.startsWith("usage:") || line.startsWith("flags:") || line.startsWith("use \"rclone") || line.startsWith("rclone config ") || line.startsWith("rclone [command]") || line.startsWith("-h,") || line.startsWith("--");
+}
+
+function plainFailure(message: string): string {
+  const text = message.toLowerCase();
+  if (text.includes("address already in use")) return "Sign-in is already open in the browser. Finish that, then try again.";
+  if (text.includes("doesn't support reconnect") || text.includes("does not support reconnect")) return "This service doesn't use browser sign-in. Change it from its settings instead.";
+  if (text.includes("couldn't find type field") || text.includes("could not find type field")) return "This remote has no service type, so it can't be signed in again.";
+  if (text.includes("didn't find section") || text.includes("did not find section")) return "This remote is missing from the saved configuration.";
+  if (text.includes("couldn't find backend") || text.includes("didn't find backend")) return "This remote's service is not supported.";
+  return message;
+}
+
+function sharedClientNotice(text: string): boolean {
+  return /client_id, which is being retired|making-your-own-client-id|shared google (?:photos|drive) client/i.test(text);
+}
+
+/** Turn rclone's log lines into one quiet, actionable result. Notices that do not require a decision are dropped. */
+export function describeRemoteFailure(error: unknown): { silent: boolean; signIn: boolean; message: string } {
+  const original = (error instanceof Error ? error.message : String(error ?? "")).trim();
+  if (!original) return { silent: true, signIn: false, message: "" };
+  const technical = /\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2}|\b(?:NOTICE|INFO|DEBUG|ERROR|CRITICAL):|empty token|rclone config reconnect|making-your-own-client-id|client_id, which is being retired|use "rclone|^\s*usage:/i.test(original);
+  if (!technical) {
+    return needsSignIn(original)
+      ? { silent: false, signIn: true, message: SIGN_IN_MESSAGE }
+      : { silent: false, signIn: false, message: plainFailure(original) };
+  }
+  const records = original.split(/(?=\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2})|\n/).map(record => record.trim()).filter(record => record && !usageLine(record));
+  if (records.some(needsSignIn)) return { silent: false, signIn: true, message: SIGN_IN_MESSAGE };
+  const actionable = records
+    .map(record => record.replace(/^\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2}\s*/, ""))
+    .filter(record => (!/^(?:NOTICE|INFO|DEBUG)\b/i.test(record) || /fatal error:/i.test(record)) && !sharedClientNotice(record))
+    .map(record => record.replace(/^(?:CRITICAL|ERROR|NOTICE|INFO|DEBUG):\s*/i, "").replace(/^fatal error:\s*/i, "").trim())
+    .filter(record => record && !usageLine(record));
+  if (!actionable.length) return { silent: true, signIn: false, message: "" };
+  return { silent: false, signIn: false, message: plainFailure(actionable[actionable.length - 1]) };
+}
+
 export function authenticationFieldChanged(value: string, previous: string, secret: boolean): boolean {
   if (secret) return Boolean(value && value !== "••••••");
   const normalize = (input: string) => input.trim();

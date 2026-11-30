@@ -144,8 +144,8 @@ upgrade tests:
   without opening OAuth. Repeat launch and confirm no duplicate companions or
   config rewrites. Unknown accounts must not merge by card name. Preserve IDs,
   credentials, cached trees, and locations. Test both web icons, the unified
-  account settings form, shared client categories, and advanced service overrides,
-  keeping ordinary fields visible. Custom must list only cards with custom
+  account settings form, and shared client categories. Drive and Photos paths,
+  flags, and client overrides are in Advanced. Custom must list only cards with custom
   registrations and direct missing Drive/Photos clients to Advanced options.
   Verify one shared auto-mount control saves to both services, service groups
   use Drive/Photos icons, and long dropdowns near the bottom open upward with
@@ -158,8 +158,9 @@ upgrade tests:
   limitations remain visible; no shared-storage explanatory badge is needed.
 - First-time OAuth with Mountlet/rclone/reused registrations must not prompt for
   client IDs/secrets. Confirm the rclone shared-client warning advances using the
-  selected default, saved credentials stay unchanged, browser mode opens OAuth,
-  and paste mode stays in paste mode. Missing registrations show a settings error.
+  selected default, saved credentials stay unchanged, browser mode opens OAuth
+  and the app says a browser window was opened to sign in, and paste mode stays
+  in paste mode. Missing registrations show a settings error.
   Verify the shared category and Photos-only override survive reopening settings,
   and that renaming preserves both services' fields, locations, and credentials.
   With rclone installed, the isolated no-browser fixture can be run with

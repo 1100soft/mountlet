@@ -50,10 +50,11 @@ registration is unavailable, change the client in settings; no credentials are
 invented and the flow does not fall back to manual client questions.
 
 GitHub Actions preview (`wip`) and production packages use the same repository
-OAuth secrets. Local desktop builds do not load the root `.dev.vars` file;
-OAuth values must be exported into the build environment to be embedded locally.
-Use an Actions-built preview package to test the saved GitHub registrations
-without configuring local build credentials.
+OAuth secrets. A local `tauri dev` or `tauri build` embeds the same
+`MOUNTLET_*_CLIENT_ID` and `MOUNTLET_*_CLIENT_SECRET` names from the gitignored
+repo-root `.dev.vars` when those variables are not already exported. An
+exported variable wins over the file. Rebuild after changing either source;
+editing `.dev.vars` does not change an application that is already running.
 
 All browser-based providers must permit rclone's loopback callback. Depending on
 the provider, register `http://localhost:53682/` or
@@ -63,6 +64,16 @@ The other supported backends do not have an app-wide OAuth client to register:
 iCloud Drive, MEGA, Proton Drive, Koofr, Nextcloud/WebDAV, and S3-compatible
 storage authenticate with user credentials, app passwords, access keys, or the
 user's chosen endpoint.
+
+For iCloud, use your regular Apple Account password and complete Apple’s
+two-factor verification. If the saved session expires, sign in again and
+remount. Mountlet pairs one Drive remote and one Photos remote for the same
+Apple Account. With an iCloud Photos capable rclone build, the account card
+switches between separate Drive and Photos views. Completing Apple verification
+for either service updates the saved session for both. iCloud Drive mounts refresh directory listings on access after the
+cache expires (30 seconds by default). iCloud Photos mounts are read-only.
+See [rclone’s iCloud documentation](https://rclone.org/iclouddrive/) for
+Apple web access and Advanced Data Protection requirements.
 
 ## Your setup checklist
 
