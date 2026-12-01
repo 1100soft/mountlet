@@ -922,6 +922,12 @@ function updateBrowserSignIn(pane: Element): void {
   dialog.append(element("h2", "", "Sign-in required"));
   dialog.append(element("p", "", `Sign in to ${remote?.providerLabel ?? "this remote"} to browse your files.`));
   const actions = element("div", "dialog-actions");
+  if (remote?.provider === "iclouddrive") {
+    const web = element("button", "", "Open iCloud");
+    web.type = "button";
+    web.addEventListener("click", () => void openRemoteWeb(remoteId));
+    actions.append(web);
+  }
   const button = element("button", "primary", canSignIn ? "Sign in" : "Settings");
   button.type = "button";
   button.addEventListener("click", () => void (async () => {

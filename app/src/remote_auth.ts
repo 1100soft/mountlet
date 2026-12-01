@@ -52,6 +52,9 @@ function sharedClientNotice(text: string): boolean {
 export function describeRemoteFailure(error: unknown): { silent: boolean; signIn: boolean; message: string } {
   const original = (error instanceof Error ? error.message : String(error ?? "")).trim();
   if (!original) return { silent: true, signIn: false, message: "" };
+  if (/connection reset by peer|connection refused|network is unreachable|unexpected eof/i.test(original)) {
+    return { silent: false, signIn: false, message: "The connection to the cloud service was interrupted. Check your network and try again." };
+  }
   if (/incorrect verification code|validate2facode[^\n]*-21669/i.test(original)) {
     return { silent: false, signIn: false, message: "That verification code was incorrect. Try signing in again with a new code." };
   }
