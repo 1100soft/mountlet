@@ -29,7 +29,11 @@ const actionAssets: Record<string, string> = {
 
 export function providerIcon(provider: Provider, providerLabel = ""): HTMLElement {
   const normalized = providerLabel.toLocaleLowerCase();
-  const variant = provider === "s3"
+  const variant = provider === "iclouddrive"
+    ? normalized === "icloud photos" ? "icloud-photos.svg"
+      : normalized === "icloud drive" ? "icloud-drive.svg"
+        : undefined
+    : provider === "s3"
     ? normalized.includes("cloudflare") ? "cloudflare-r2.svg"
       : normalized.includes("minio") ? "minio.svg"
       : normalized.includes("wasabi") ? "wasabi.svg"
@@ -44,7 +48,7 @@ export function providerIcon(provider: Provider, providerLabel = ""): HTMLElemen
     const image = document.createElement("img");
     image.className = "provider-icon";
     image.src = `/assets/providers/${asset}`;
-    image.alt = provider;
+    image.alt = providerLabel || provider;
     image.draggable = false;
     return image;
   }

@@ -7532,19 +7532,43 @@ async fn config_wizard_step(
         .clone()
         .ok_or("rclone configuration is unavailable")?;
     let app_for_wizard = app.clone();
-    let output = tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let id = request.remote_id.clone();
+        let is_icloud = read_rclone_section(&config, &id)?
+            .get("type")
+            .is_some_and(|provider| provider == "iclouddrive");
         let output = config_wizard_output(&rclone, &config, request, Some(app_for_wizard))?;
-        if output.status.success()
+        if is_icloud
+            && output.status.success()
             && parse_wizard_step(&String::from_utf8_lossy(&output.stdout))
                 .is_ok_and(|step| step.state.is_empty() && step.error.is_empty())
         {
+            // Apple accepting a verification code does not guarantee access to
+            // the cloud service. Check before copying the session or dismissing
+            // the sign-in prompt.
+            if let Err(error) = list_rclone_folder(&rclone, &config, &id, "", 0, &AtomicU64::new(0))
+            {
+                return Ok((output, Some(error)));
+            }
             share_icloud_session(&config, &id, true)?;
         }
-        Ok::<_, String>(output)
+        Ok::<_, String>((output, None))
     })
     .await
-    .map_err(|error| error.to_string())??;
+    .map_err(|error| error.to_string())?;
+    let (output, icloud_listing_error) = result.map_err(|error| {
+        append_rclone_log(&state, &error);
+        let message = rclone_user_message(&error);
+        if message.is_empty() {
+            "Remote configuration failed.".into()
+        } else {
+            message
+        }
+    })?;
+    if let Some(error) = icloud_listing_error {
+        append_rclone_log(&state, &error);
+        return Err(icloud_access_message(&error));
+    }
     let combined = [
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
@@ -7575,6 +7599,33 @@ async fn config_wizard_step(
         refresh_remote_state(&state)?;
     }
     Ok(step)
+}
+
+fn icloud_access_message(error: &str) -> String {
+    let text = error.to_ascii_lowercase();
+    if rclone_connection_interrupted(&text) || text.contains("timed out") {
+        "Apple accepted the verification code, but the connection dropped while checking file access. Check your connection and try again.".into()
+    } else if text.contains("requestpcs")
+        || text.contains("missing pcs cookies")
+        || text.contains("missing x-apple-webauth-token cookie")
+    {
+        "Apple accepted verification but did not grant file access. Open iCloud.com, open the affected service, and approve any access request on your trusted device before retrying.".into()
+    } else if record_needs_sign_in(error) {
+        "Apple accepted verification but rejected the session when Mountlet tried to open your files. Check that the same service opens on iCloud.com before trying again.".into()
+    } else {
+        "Apple verification finished, but Mountlet could not list your iCloud files. Check that the same service opens on iCloud.com before trying again.".into()
+    }
+}
+
+fn rclone_connection_interrupted(text: &str) -> bool {
+    [
+        "connection reset by peer",
+        "connection refused",
+        "network is unreachable",
+        "unexpected eof",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
 }
 
 fn browser_auth_line(line: &str) -> bool {
@@ -7640,6 +7691,8 @@ fn record_needs_sign_in(record: &str) -> bool {
             "invalid token",
             "expired token",
             "invalid credentials",
+            "invalid global session",
+            "missing x-apple-webauth-token cookie",
             "invalidcredentials",
             "interaction_required",
             "authentication required",
@@ -7704,6 +7757,16 @@ fn plain_rclone_failure(message: &str) -> String {
 }
 
 fn rclone_user_message(raw: &str) -> String {
+    let text = raw.to_ascii_lowercase();
+    if rclone_connection_interrupted(&text) {
+        return "The connection to the cloud service was interrupted. Check your network and try again.".into();
+    }
+    if text.contains("incorrect verification code")
+        || (text.contains("validate2facode") && text.contains("-21669"))
+    {
+        return "That verification code was incorrect. Try signing in again with a new code."
+            .into();
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return "The remote could not be opened.".into();
@@ -7757,6 +7820,17 @@ fn rclone_user_message(raw: &str) -> String {
     }
     if sign_in {
         return "This remote needs to be signed in.".into();
+    }
+    if [
+        "http error",
+        "returned body:",
+        "validate2facode",
+        "requestpcs(",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+    {
+        return "The cloud service couldn't complete the request. Try again.".into();
     }
     if let Some(message) = actionable.last() {
         return plain_rclone_failure(message);
@@ -9081,6 +9155,35 @@ mod tests {
         assert_eq!(
             rclone_user_message("2026/11/25 12:44:54 NOTICE: Example: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026."),
             ""
+        );
+        assert_eq!(
+            rclone_user_message(
+                r#"ERROR : error listing: HTTP error 421 (421 Misdirected Request) returned body: "{\"reason\":\"Invalid global session\",\"error\":2}""#
+            ),
+            "This remote needs to be signed in."
+        );
+        assert_eq!(
+            rclone_user_message("requestPCS(iclouddrive): Missing X-APPLE-WEBAUTH-TOKEN cookie"),
+            "This remote needs to be signed in."
+        );
+        let blocked = icloud_access_message("requestPCS(iclouddrive): HTTP error 421");
+        assert!(blocked.contains("did not grant file access"));
+        assert!(!blocked.contains("HTTP error"));
+        assert!(icloud_access_message("Folder listing timed out").contains("connection dropped"));
+        assert!(icloud_access_message("trust token expired").contains("rejected the session"));
+        assert_eq!(
+            rclone_user_message("authSRPInit: Post https://idmsa.apple.com: connection reset by peer"),
+            "The connection to the cloud service was interrupted. Check your network and try again."
+        );
+        assert_eq!(
+            rclone_user_message(
+                "validate2FACode failed: HTTP error 400\nIncorrect Verification Code"
+            ),
+            "That verification code was incorrect. Try signing in again with a new code."
+        );
+        assert_ne!(
+            rclone_user_message("ERROR : HTTP error 421 (421 Misdirected Request)"),
+            "This remote needs to be signed in."
         );
         assert_eq!(
             rclone_user_message("This remote needs to be signed in."),

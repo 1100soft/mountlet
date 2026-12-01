@@ -587,9 +587,10 @@ sudo apt update</code></pre>
         </details>
         <details id="icloud-authentication">
           <summary>Why does iCloud ask me to sign in again?</summary>
-          <p>Apple can expire an iCloud session even when the remote worked previously. If mounting detects an invalid session or missing authentication cookies, open Mountlet's main window. Mountlet shows one reauthentication prompt there and retries the mount after saving the refreshed session.</p>
+          <p>Apple can expire an iCloud session even when the remote worked previously. Open the affected remote in Mountlet and choose <strong>Sign in</strong>. If sign-in fails, the message stays with that remote.</p>
           <p>Approve the sign-in on a trusted Apple device and enter its verification code in Mountlet. To receive a text message instead, enter <code>sms</code>, select a trusted phone number when asked, then enter the SMS code.</p>
-          <p>Use your regular Apple Account password, not an app-specific password. With Advanced Data Protection, enable <strong>Access iCloud Data on the Web</strong> and approve the access request on an Apple device. Account recovery and security-key challenges must still be completed through Apple.</p>
+          <p>Use your regular Apple Account password. If verification succeeds but Mountlet still cannot open your files, open the same service at <a href="https://www.icloud.com/">iCloud.com</a>. If web sign-in fails, try another browser. Approve any data access request on a trusted Apple device and retry Mountlet once the files or photos appear on the web.</p>
+          <p>Firefox worked after Brave failed in one reported case, and Mountlet worked on the next attempt. Mountlet uses a separate rclone session, so the sequence does not establish that Firefox fixed the app's sign-in. See <a href="https://support.apple.com/en-gb/102630">Apple's web access help</a> for Advanced Data Protection and device approvals.</p>
         </details>
         <details>
           <summary>Do I need FUSE, WinFsp, or macFUSE?</summary>

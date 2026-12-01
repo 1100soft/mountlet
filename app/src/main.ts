@@ -11,7 +11,7 @@ import { startDrag } from "@crabnebula/tauri-plugin-drag";
 import { activateLicense, clipboardText, deactivateLicenseDevice, oauthClientAvailability, licenseDefaultDeviceLabel, licenseDevices, licenseStatus, refreshLicense, type LicenseStatus } from "./backend.ts";
 import { openAddRemoteDialog } from "./add_remote_dialog.ts";
 import { openGoogleAccountDialog } from "./google_account_dialog.ts";
-import { ensureGooglePair, reconcileGoogleRemotes, listenBrowserAuthStarted, listenGoogleService, listenRemoteAttention, requestGoogleService } from "./backend.ts";
+import { emitRemoteAttention, type RemoteAttention, emitRemoteAuthenticated, listenRemoteAuthenticated, ensureGooglePair, reconcileGoogleRemotes, listenBrowserAuthStarted, listenGoogleService, listenRemoteAttention, requestGoogleService } from "./backend.ts";
 import { googleCards, isGoogle, sameRemoteCard } from "./google_remotes.ts";
 import { resolveStartupLicense } from "./license_startup.ts";
 import { checkRemoteSettingsForm } from "./remote_dialog_smoke.ts";
@@ -49,7 +49,8 @@ let browserLoading = false;
 let outwardDragEntries: FileEntry[] = [];
 let outwardDragStarted = false;
 let browserError = "";
-let browserNeedsSignIn = false;
+const remotesNeedingSignIn = new Set<string>();
+const remoteSignInFailures = new Map<string, string>();
 let browserAuthWaiting = 0;
 let nativeLayoutTimer = 0;
 let modalMinHeight = 0;
@@ -886,34 +887,105 @@ async function clearAllCache(): Promise<void> {
 
 function clearBrowserProblem(): void {
   browserError = "";
-  browserNeedsSignIn = false;
 }
 
 function setBrowserProblem(error: unknown): void {
   const failure = describeRemoteFailure(error);
   if (failure.silent) { clearBrowserProblem(); return; }
   browserError = failure.message;
-  browserNeedsSignIn = failure.signIn;
+  if (failure.signIn && selectedRemote) remotesNeedingSignIn.add(selectedRemote);
 }
 
 function fillBrowserStatus(status: HTMLElement): void {
   status.classList.toggle("error", Boolean(browserError));
   const text = browserError || (browserLoading ? "Checking cloud changes…" : snapshot ? `${snapshot.entries.length} items` : "Select a remote");
   status.replaceChildren(element("span", "browser-status-text", text));
-  if (!(browserNeedsSignIn && browserError && selectedRemote)) return;
+}
+
+function applyRemoteAttention(attention: RemoteAttention): void {
+  const failure = describeRemoteFailure(attention.message);
+  if (failure.silent) return;
+  remoteErrors.set(attention.remoteId, failure.message);
+  if (failure.signIn || attention.signInAttempt) remotesNeedingSignIn.add(attention.remoteId);
+  if (attention.signInAttempt) remoteSignInFailures.set(attention.remoteId, failure.message);
+  if (attention.remoteId === selectedRemote) {
+    browserError = failure.message;
+    if (isBrowserWindow || preferences.mode === "single") applyBrowserFolderView({ keepFocus: fileListHasFocus(), reveal: false });
+  }
+  renderRemoteList();
+}
+
+function updateBrowserSignIn(pane: Element): void {
   const remoteId = selectedRemote;
+  const existing = pane.querySelector<HTMLElement>(".browser-sign-in-layer");
+  if (!remotesNeedingSignIn.has(remoteId)) {
+    existing?.remove();
+    for (const child of pane.children) if (child instanceof HTMLElement) child.inert = false;
+    return;
+  }
+  const failure = remoteSignInFailures.get(remoteId);
+  if (existing?.dataset.remoteId === remoteId) {
+    const message = existing.querySelector<HTMLElement>(".browser-sign-in-error");
+    if (message && message.textContent !== (failure ?? "")) {
+      message.textContent = failure ?? "";
+      message.hidden = !failure;
+    }
+    const help = existing.querySelector<HTMLElement>(".browser-sign-in-help");
+    if (help) help.hidden = !failure;
+    return;
+  }
+  existing?.remove();
+
   const remote = remotes.find(candidate => candidate.id === remoteId);
   const canSignIn = remote && (OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive");
-  const button = element("button", "browser-status-action", canSignIn ? "Sign in" : "Settings");
+  const layer = element("div", "browser-sign-in-layer");
+  layer.dataset.remoteId = remoteId;
+  const dialog = element("section", "modal-dialog browser-sign-in-dialog");
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-label", "Sign-in required");
+  dialog.append(element("h2", "", "Sign-in required"));
+  dialog.append(element("p", "", `Sign in to ${remote?.providerLabel ?? "this remote"} to browse your files.`));
+  const message = element("p", "browser-sign-in-error", failure ?? "");
+  message.setAttribute("role", "status");
+  message.hidden = !failure;
+  dialog.append(message);
+  if (remote?.provider === "iclouddrive") {
+    const help = element("p", "browser-sign-in-help");
+    help.hidden = !failure;
+    const link = element("button", "inline-link", "iCloud troubleshooting");
+    link.type = "button";
+    link.addEventListener("click", () => void openExternal("https://mountlet.app/?faq=icloud-authentication#faq"));
+    help.append("If web sign-in fails, try another browser. ", link);
+    dialog.append(help);
+  }
+  const actions = element("div", "dialog-actions");
+  if (remote?.provider === "iclouddrive") {
+    const web = element("button", "", "Open iCloud");
+    web.type = "button";
+    web.addEventListener("click", () => void openRemoteWeb(remoteId));
+    actions.append(web);
+  }
+  const button = element("button", "primary", canSignIn ? "Sign in" : "Settings");
   button.type = "button";
   button.addEventListener("click", () => void (async () => {
-    if (!canSignIn) { if (remote) await showRemoteConfig(remote); return; }
-    if (!await signInToRemote(remoteId)) return;
-    remoteErrors.delete(remoteId);
-    renderRemoteList();
-    if (selectedRemote === remoteId) await refreshFolder();
+    button.disabled = true;
+    try {
+      if (!canSignIn) { if (remote) await showRemoteConfig(remote); return; }
+      if (await signInToRemote(remoteId) && selectedRemote === remoteId) await refreshFolder();
+    } finally {
+      button.disabled = false;
+      if (layer.isConnected && !document.querySelector(".modal-layer")) button.focus();
+    }
   })());
-  status.append(button);
+  actions.append(button);
+  dialog.append(actions);
+  layer.append(dialog);
+  const browserHadFocus = pane.contains(document.activeElement);
+  for (const child of pane.children) {
+    if (child instanceof HTMLElement && !child.classList.contains("browser-title")) child.inert = true;
+  }
+  pane.append(layer);
+  if (browserHadFocus) button.focus();
 }
 
 function showBrowserAuthNotice(): void {
@@ -964,7 +1036,7 @@ function scheduleFolderPoll(): void {
   if (seconds <= 0 || !selectedRemote) return;
   const remoteId = selectedRemote; const path = currentPath;
   folderPollTimer = window.setTimeout(async () => {
-    if (selectedRemote !== remoteId || currentPath !== path || browserLoading) { scheduleFolderPoll(); return; }
+    if (selectedRemote !== remoteId || currentPath !== path || browserLoading || remotesNeedingSignIn.has(remoteId)) { scheduleFolderPoll(); return; }
     await invalidateFolder(remoteId, path);
     void listFolder(remoteId, path).finally(() => { if (selectedRemote === remoteId && currentPath === path) scheduleFolderPoll(); });
   }, Math.max(1, seconds) * 1000);
@@ -1223,15 +1295,20 @@ function remoteCard(representative: Remote): HTMLElement {
 }
 
 async function reauthenticateFromMenu(remoteId: string): Promise<void> {
-  if (pendingReauthentication.has(remoteId)) {
-    await showError("Reauthenticate remote", "Sign-in is already open in the browser. Finish that, then try again.");
-    return;
-  }
-  const signedIn = await signInToRemote(remoteId, "Reauthenticate remote");
+  const signedIn = await signInToRemote(remoteId);
   if (signedIn && selectedRemote === remoteId) await refreshFolder();
 }
 
-async function signInToRemote(remoteId: string, title = "Sign in"): Promise<boolean> {
+function clearRemoteSignIn(remoteIds: string[]): void {
+  for (const id of remoteIds) {
+    remotesNeedingSignIn.delete(id);
+    remoteSignInFailures.delete(id);
+    remoteErrors.delete(id);
+  }
+  renderRemoteList();
+}
+
+async function signInToRemote(remoteId: string): Promise<boolean> {
   if (pendingReauthentication.has(remoteId)) return false;
   pendingReauthentication.add(remoteId);
   browserAuthWaiting += 1;
@@ -1242,10 +1319,19 @@ async function signInToRemote(remoteId: string, title = "Sign in"): Promise<bool
     } else {
       await reauthenticateRemote(remoteId);
     }
+    const remote = remotes.find(candidate => candidate.id === remoteId);
+    const authenticated = remote?.provider === "iclouddrive" ? googleServices(remote) : [];
+    const ids = [remoteId, ...authenticated.map(service => service.id)];
+    clearRemoteSignIn(ids);
+    void emitRemoteAuthenticated(ids).catch(console.error);
     return true;
   } catch (error) {
     const failure = describeRemoteFailure(error);
-    if (!failure.silent) await showError(title, failure.message);
+    if (!failure.silent) {
+      const attention = { remoteId, message: failure.message, signInAttempt: true };
+      applyRemoteAttention(attention);
+      void emitRemoteAttention(attention).catch(console.error);
+    }
     return false;
   } finally {
     pendingReauthentication.delete(remoteId);
@@ -1274,6 +1360,8 @@ async function changeRemoteMount(remoteId: string, interactive = true): Promise<
     if (!failure.silent) remoteErrors.set(remoteId, failure.message);
     if (failure.signIn) {
       needsSignIn = true;
+      remotesNeedingSignIn.add(remoteId);
+      if (selectedRemote === remoteId) applyBrowserFolderView({ reveal: false });
       if (interactive && remote) {
         const canSignIn = OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive";
         if (await confirmOwned("Sign in required", `${remote.name} (${remote.providerLabel}) needs to be signed in.`, canSignIn ? "Sign in" : "Settings")) {
@@ -2071,8 +2159,7 @@ function renderBrowserPane(): HTMLElement {
       const button = element("button", "icon-button"); button.type = "button";
       button.title = service.providerLabel; button.setAttribute("aria-label", service.providerLabel);
       button.setAttribute("aria-pressed", String(service.id === remote.id));
-      if (service.provider === "iclouddrive") button.textContent = service.providerLabel === "iCloud Photos" ? "Photos" : "Drive";
-      else button.append(providerIcon(service.provider, service.providerLabel));
+      button.append(providerIcon(service.provider, service.providerLabel));
       button.addEventListener("click", () => void switchGoogleService(service)); toggle.append(button);
     }
     title.append(toggle);
@@ -2197,6 +2284,7 @@ function renderBrowserPane(): HTMLElement {
   const status = element("div", `browser-status${browserError ? " error" : ""}`);
   fillBrowserStatus(status);
   pane.append(viewport, status);
+  updateBrowserSignIn(pane);
   queueMicrotask(() => {
     fileList = new VirtualFileList(viewport);
     updateVisibleEntries(true);
@@ -2540,6 +2628,7 @@ function applyBrowserFolderView(options: { keepFocus?: boolean; reveal?: boolean
   });
   const status = pane.querySelector<HTMLElement>(".browser-status");
   if (status) fillBrowserStatus(status);
+  updateBrowserSignIn(pane);
   if (fileList) {
     updateVisibleEntries(options.reveal ?? true);
     renderRemoteSearchResults();
@@ -3006,17 +3095,12 @@ async function start(): Promise<void> {
     }
   }
   await listenBrowserAuthStarted(() => { if (browserAuthWaiting > 0) showBrowserAuthNotice(); });
-  await listenRemoteAttention(attention => {
-    const failure = describeRemoteFailure(attention.message);
-    if (failure.silent) return;
-    remoteErrors.set(attention.remoteId, failure.message);
-    if (attention.remoteId === selectedRemote) {
-      browserError = failure.message;
-      browserNeedsSignIn = failure.signIn;
-      if (isBrowserWindow || preferences.mode === "single") applyBrowserFolderView({ keepFocus: fileListHasFocus(), reveal: false });
-    }
-    renderRemoteList();
+  await listenRemoteAuthenticated(ids => {
+    const refresh = ids.includes(selectedRemote) && remotesNeedingSignIn.has(selectedRemote);
+    clearRemoteSignIn(ids);
+    if (refresh) void refreshFolder();
   });
+  await listenRemoteAttention(applyRemoteAttention);
   await listenFolderUpdated(async (remoteId, path) => {
     const refreshed = await listFolder(remoteId, path);
     folderSnapshots.set(`${remoteId}:${path}`, refreshed);

@@ -25,6 +25,7 @@ export function googleAccountValue(value: string): string {
 const SIGN_IN_MESSAGE = "This remote needs to be signed in.";
 
 function needsSignIn(text: string): boolean {
+  if (/invalid global session|missing x-apple-webauth-token cookie/i.test(text)) return true;
   return /needs to be signed in|empty token|rclone config reconnect|invalid.?grant|unauthori[sz]ed|login required|token.*(expired|invalid)|(?:expired|invalid) (?:iCloud )?(?:trust |access |refresh )?token|invalid.?credentials|interaction_required|authentication (?:is )?required/i.test(text);
 }
 
@@ -51,6 +52,17 @@ function sharedClientNotice(text: string): boolean {
 export function describeRemoteFailure(error: unknown): { silent: boolean; signIn: boolean; message: string } {
   const original = (error instanceof Error ? error.message : String(error ?? "")).trim();
   if (!original) return { silent: true, signIn: false, message: "" };
+  if (/connection reset by peer|connection refused|network is unreachable|unexpected eof/i.test(original)) {
+    return { silent: false, signIn: false, message: "The connection to the cloud service was interrupted. Check your network and try again." };
+  }
+  if (/incorrect verification code|validate2facode[^\n]*-21669/i.test(original)) {
+    return { silent: false, signIn: false, message: "That verification code was incorrect. Try signing in again with a new code." };
+  }
+  if (/\bHTTP error|returned body:|validate2facode|requestpcs\(/i.test(original)) {
+    return needsSignIn(original)
+      ? { silent: false, signIn: true, message: SIGN_IN_MESSAGE }
+      : { silent: false, signIn: false, message: "The cloud service couldn't complete the request. Try again." };
+  }
   const technical = /\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2}|\b(?:NOTICE|INFO|DEBUG|ERROR|CRITICAL):|empty token|rclone config reconnect|making-your-own-client-id|client_id, which is being retired|use "rclone|^\s*usage:/i.test(original);
   if (!technical) {
     return needsSignIn(original)
