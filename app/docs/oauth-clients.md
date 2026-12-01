@@ -76,7 +76,9 @@ on iCloud.com and approve any access request on a trusted Apple device. iCloud
 Drive mounts refresh directory listings on access after the
 cache expires (30 seconds by default). iCloud Photos mounts are read-only.
 See [rclone’s iCloud documentation](https://rclone.org/iclouddrive/) for
-Apple web access and Advanced Data Protection requirements.
+Apple web access and Advanced Data Protection requirements. See
+[Mountlet’s iCloud troubleshooting notes](icloud-troubleshooting.md) for
+verification errors and browser checks.
 
 ## Your setup checklist
 
