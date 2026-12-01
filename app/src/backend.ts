@@ -524,6 +524,18 @@ export async function listenBrowserAuthStarted(handler: () => void): Promise<() 
   return listen("browser-auth-started", () => handler());
 }
 
+export async function emitRemoteAuthenticated(remoteIds: string[]): Promise<void> {
+  if (!inTauri) return;
+  const { emit } = await import("@tauri-apps/api/event");
+  await emit("remote-authenticated", remoteIds);
+}
+
+export async function listenRemoteAuthenticated(handler: (remoteIds: string[]) => void): Promise<() => void> {
+  if (!inTauri) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<string[]>("remote-authenticated", event => handler(event.payload));
+}
+
 export async function listenRemoteAttention(handler: (value: { remoteId: string; message: string }) => void): Promise<() => void> {
   if (!inTauri) return () => undefined;
   const { listen } = await import("@tauri-apps/api/event");

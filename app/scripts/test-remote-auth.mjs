@@ -57,3 +57,8 @@ for (const message of ["invalid iCloud trust token", "expired access token", "in
 assert.equal(describeRemoteFailure("permission denied: read-only album").signIn, false);
 assert.equal(describeRemoteFailure(String.raw`ERROR : error listing: HTTP error 421 (421 Misdirected Request) returned body: "{\"reason\":\"Invalid global session\",\"error\":2}"`).signIn, true);
 assert.equal(describeRemoteFailure("ERROR : HTTP error 421 (421 Misdirected Request)").signIn, false);
+
+assert.equal(describeRemoteFailure('requestPCS(iclouddrive): HTTP error 421 returned body: {"error":"Missing X-APPLE-WEBAUTH-TOKEN cookie"}').signIn, true);
+const incorrectCode = describeRemoteFailure('validate2FACode failed: HTTP error 400 returned body: {\n"title":"Incorrect Verification Code"\n}');
+assert.deepEqual(incorrectCode, { silent: false, signIn: false, message: "That verification code was incorrect. Try signing in again with a new code." });
+assert.equal(describeRemoteFailure('HTTP error 500 returned body: {"internal":"details"}').message, "The cloud service couldn't complete the request. Try again.");

@@ -294,4 +294,16 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: calc(
 .cache-badge { position: absolute; right: 0; bottom: 0; width: 56%; height: 56%; object-fit: contain; }
 .browser-status { height: calc(26px * var(--zoom)); min-height: calc(26px * var(--zoom)); flex-shrink: 0; display: flex; align-items: center; gap: calc(8px * var(--zoom)); color: var(--text); }
 .browser-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.browser-status-action { margin-left: auto; height: calc(22px * var(--zoom)); padding: 0 calc(8px * var(--zoom)); flex-shrink: 0; }
+
+.browser-pane { position: relative; }
+.browser-sign-in-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: var(--layout-margin);
+  background: var(--overlay-shadow);
+}
+.browser-sign-in-dialog { width: min(100%, 360px); }
+.browser-pane:has(.browser-sign-in-layer) > .browser-title { position: relative; z-index: 11; }

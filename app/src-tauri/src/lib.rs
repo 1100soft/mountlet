@@ -7641,6 +7641,7 @@ fn record_needs_sign_in(record: &str) -> bool {
             "expired token",
             "invalid credentials",
             "invalid global session",
+            "missing x-apple-webauth-token cookie",
             "invalidcredentials",
             "interaction_required",
             "authentication required",
@@ -7705,6 +7706,13 @@ fn plain_rclone_failure(message: &str) -> String {
 }
 
 fn rclone_user_message(raw: &str) -> String {
+    let text = raw.to_ascii_lowercase();
+    if text.contains("incorrect verification code")
+        || (text.contains("validate2facode") && text.contains("-21669"))
+    {
+        return "That verification code was incorrect. Try signing in again with a new code."
+            .into();
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return "The remote could not be opened.".into();
@@ -7758,6 +7766,17 @@ fn rclone_user_message(raw: &str) -> String {
     }
     if sign_in {
         return "This remote needs to be signed in.".into();
+    }
+    if [
+        "http error",
+        "returned body:",
+        "validate2facode",
+        "requestpcs(",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+    {
+        return "The cloud service couldn't complete the request. Try again.".into();
     }
     if let Some(message) = actionable.last() {
         return plain_rclone_failure(message);
@@ -9088,6 +9107,16 @@ mod tests {
                 r#"ERROR : error listing: HTTP error 421 (421 Misdirected Request) returned body: "{\"reason\":\"Invalid global session\",\"error\":2}""#
             ),
             "This remote needs to be signed in."
+        );
+        assert_eq!(
+            rclone_user_message("requestPCS(iclouddrive): Missing X-APPLE-WEBAUTH-TOKEN cookie"),
+            "This remote needs to be signed in."
+        );
+        assert_eq!(
+            rclone_user_message(
+                "validate2FACode failed: HTTP error 400\nIncorrect Verification Code"
+            ),
+            "That verification code was incorrect. Try signing in again with a new code."
         );
         assert_ne!(
             rclone_user_message("ERROR : HTTP error 421 (421 Misdirected Request)"),
