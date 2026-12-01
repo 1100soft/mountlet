@@ -993,7 +993,7 @@ function scheduleFolderPoll(): void {
   if (seconds <= 0 || !selectedRemote) return;
   const remoteId = selectedRemote; const path = currentPath;
   folderPollTimer = window.setTimeout(async () => {
-    if (selectedRemote !== remoteId || currentPath !== path || browserLoading) { scheduleFolderPoll(); return; }
+    if (selectedRemote !== remoteId || currentPath !== path || browserLoading || remotesNeedingSignIn.has(remoteId)) { scheduleFolderPoll(); return; }
     await invalidateFolder(remoteId, path);
     void listFolder(remoteId, path).finally(() => { if (selectedRemote === remoteId && currentPath === path) scheduleFolderPoll(); });
   }, Math.max(1, seconds) * 1000);

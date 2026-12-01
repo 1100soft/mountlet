@@ -7532,19 +7532,38 @@ async fn config_wizard_step(
         .clone()
         .ok_or("rclone configuration is unavailable")?;
     let app_for_wizard = app.clone();
-    let output = tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let id = request.remote_id.clone();
+        let is_icloud = read_rclone_section(&config, &id)?
+            .get("type")
+            .is_some_and(|provider| provider == "iclouddrive");
         let output = config_wizard_output(&rclone, &config, request, Some(app_for_wizard))?;
-        if output.status.success()
+        if is_icloud
+            && output.status.success()
             && parse_wizard_step(&String::from_utf8_lossy(&output.stdout))
                 .is_ok_and(|step| step.state.is_empty() && step.error.is_empty())
         {
+            // Apple accepting a verification code does not guarantee access to
+            // the cloud service. Check before copying the session or dismissing
+            // the sign-in prompt.
+            list_rclone_folder(&rclone, &config, &id, "", 0, &AtomicU64::new(0))?;
             share_icloud_session(&config, &id, true)?;
         }
         Ok::<_, String>(output)
     })
     .await
-    .map_err(|error| error.to_string())??;
+    .map_err(|error| error.to_string())?;
+    let output = result.map_err(|error| {
+        append_rclone_log(&state, &error);
+        icloud_access_message(&error).unwrap_or_else(|| {
+            let message = rclone_user_message(&error);
+            if message.is_empty() {
+                "Remote configuration failed.".into()
+            } else {
+                message
+            }
+        })
+    })?;
     let combined = [
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
@@ -7575,6 +7594,14 @@ async fn config_wizard_step(
         refresh_remote_state(&state)?;
     }
     Ok(step)
+}
+
+fn icloud_access_message(error: &str) -> Option<String> {
+    let text = error.to_ascii_lowercase();
+    (text.contains("requestpcs")
+        || text.contains("missing pcs cookies")
+        || text.contains("missing x-apple-webauth-token cookie"))
+    .then(|| "iCloud access is still blocked. On your Apple device, enable Access iCloud Data on the Web in iCloud settings. Approve any access request on a trusted device, then try signing in again.".into())
 }
 
 fn browser_auth_line(line: &str) -> bool {
@@ -9112,6 +9139,10 @@ mod tests {
             rclone_user_message("requestPCS(iclouddrive): Missing X-APPLE-WEBAUTH-TOKEN cookie"),
             "This remote needs to be signed in."
         );
+        let blocked = icloud_access_message("requestPCS(iclouddrive): HTTP error 421").unwrap();
+        assert!(blocked.contains("Access iCloud Data on the Web"));
+        assert!(!blocked.contains("HTTP error"));
+        assert!(icloud_access_message("Folder listing timed out").is_none());
         assert_eq!(
             rclone_user_message(
                 "validate2FACode failed: HTTP error 400\nIncorrect Verification Code"
