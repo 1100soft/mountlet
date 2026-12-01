@@ -3008,6 +3008,14 @@ fn provider_label(name: &str, backend: &str, values: &HashMap<String, String>) -
         .rsplit_once("__")
         .map(|(_, suffix)| suffix)
         .or_else(|| name.split_once('@').map(|(_, suffix)| suffix));
+    if backend == "iclouddrive" {
+        return if icloud_service(values) == "photos" {
+            "iCloud Photos"
+        } else {
+            "iCloud Drive"
+        }
+        .into();
+    }
     if backend == "s3" {
         return match values
             .get("provider")
@@ -3026,9 +3034,99 @@ fn provider_label(name: &str, backend: &str, values: &HashMap<String, String>) -
     suffix.unwrap_or(backend).into()
 }
 
+fn icloud_service(fields: &HashMap<String, String>) -> &str {
+    fields.get("service").map(String::as_str).unwrap_or("drive")
+}
+
+fn icloud_companion<'a>(
+    sections: &'a [RcloneSection],
+    id: &str,
+    fields: &HashMap<String, String>,
+) -> Option<&'a RcloneSection> {
+    let account = fields.get("apple_id").filter(|value| !value.is_empty())?;
+    let same_account = |candidate: &HashMap<String, String>| {
+        candidate
+            .get("type")
+            .is_some_and(|value| value == "iclouddrive")
+            && candidate
+                .get("apple_id")
+                .is_some_and(|value| value.eq_ignore_ascii_case(account))
+    };
+    let mut own = sections.iter().filter(|(_, candidate)| {
+        same_account(candidate) && icloud_service(candidate) == icloud_service(fields)
+    });
+    if own.next().is_none_or(|(name, _)| name != id) || own.next().is_some() {
+        return None;
+    }
+    let opposite = if icloud_service(fields) == "photos" {
+        "drive"
+    } else {
+        "photos"
+    };
+    let mut matches = sections
+        .iter()
+        .filter(|(_, candidate)| same_account(candidate) && icloud_service(candidate) == opposite);
+    let companion = matches.next()?;
+    matches.next().is_none().then_some(companion)
+}
+
+fn share_icloud_session(config: &Path, id: &str, refresh_existing: bool) -> Result<(), String> {
+    let sections = parse_rclone_config(config)?;
+    let Some((_, fields)) = sections.iter().find(|(name, _)| name == id) else {
+        return Ok(());
+    };
+    if fields
+        .get("type")
+        .is_none_or(|value| value != "iclouddrive")
+        || fields.get("trust_token").is_none_or(String::is_empty)
+    {
+        return Ok(());
+    }
+    let mut session: HashMap<_, _> = ["password", "trust_token", "cookies", "client_id"]
+        .into_iter()
+        .map(|key| (key.to_owned(), fields.get(key).cloned().unwrap_or_default()))
+        .collect();
+    if let Some((companion, _)) = icloud_companion(&sections, id, fields) {
+        if refresh_existing {
+            write_rclone_section(config, companion, companion, &session)?;
+        }
+        return Ok(());
+    }
+    let account = fields.get("apple_id").ok_or("Missing Apple Account")?;
+    if sections.iter().any(|(name, other)| {
+        name != id
+            && other
+                .get("type")
+                .is_some_and(|value| value == "iclouddrive")
+            && other
+                .get("apple_id")
+                .is_some_and(|value| value.eq_ignore_ascii_case(account))
+    }) {
+        return Ok(());
+    }
+    let (service, label) = if icloud_service(fields) == "photos" {
+        ("drive", "iCloud Drive")
+    } else {
+        ("photos", "iCloud Photos")
+    };
+    let alias = id.split_once("__").map_or(id, |(alias, _)| alias);
+    let mut companion = format!("{alias}__{label}");
+    for index in 2.. {
+        if !sections.iter().any(|(name, _)| name == &companion) {
+            break;
+        }
+        companion = format!("{alias} ({index})__{label}");
+    }
+    session.insert("apple_id".into(), account.clone());
+    session.insert("type".into(), "iclouddrive".into());
+    session.insert("service".into(), service.into());
+    append_remote_section(config, &companion, &session)
+}
+
 fn discover_state() -> Option<AppState> {
     let rclone = find_rclone();
     let config = rclone_config_path(&rclone)?;
+    let account_sections = parse_rclone_config(&config).ok()?;
     let text = fs::read_to_string(&config).ok()?;
     let settings = mount_settings();
     let usage = usage_values();
@@ -3063,7 +3161,7 @@ fn discover_state() -> Option<AppState> {
     }
     let mut ordered: Vec<(Option<i64>, usize, Remote)> = sections
         .into_iter()
-        .filter_map(|(index, name, values)| {
+        .filter_map(|(index, name, mut values)| {
             let backend = values.get("type")?.to_ascii_lowercase();
             let remote_settings = settings.get(&name).cloned().unwrap_or_default();
             if !remote_settings.enabled {
@@ -3076,6 +3174,24 @@ fn discover_state() -> Option<AppState> {
                 .unwrap_or(&name)
                 .trim()
                 .to_string();
+            let icloud_group = if backend == "iclouddrive" {
+                account_sections
+                    .iter()
+                    .find(|(id, _)| id == &name)
+                    .and_then(|(_, fields)| {
+                        values.insert("service".into(), icloud_service(fields).into());
+                        icloud_companion(&account_sections, &name, fields).map(|(other, _)| {
+                            let drive_id = if icloud_service(fields) == "photos" {
+                                other
+                            } else {
+                                &name
+                            };
+                            format!("icloud:{drive_id}")
+                        })
+                    })
+            } else {
+                None
+            };
             let label = provider_label(&name, &backend, &values);
             let (used_bytes, total_bytes) = usage.get(&name).copied().unwrap_or((None, None));
             let is_mounted = remote_mount_path(&name)
@@ -3092,7 +3208,8 @@ fn discover_state() -> Option<AppState> {
                     google_group: values
                         .get("mountlet_google_group")
                         .filter(|_| matches!(backend.as_str(), "drive" | "gphotos"))
-                        .cloned(),
+                        .cloned()
+                        .or(icloud_group),
                     configured: remote_is_configured(&name, &backend),
                     id: name,
                     name: alias,
@@ -4543,7 +4660,7 @@ fn ensure_google_pair_in_config(
             fields.insert("mountlet_google_shared_client".into(), shared.clone());
         }
         // Provision an unauthenticated entry without invoking rclone's wizard.
-        append_google_section(config, &id, &fields)?;
+        append_remote_section(config, &id, &fields)?;
         created = true;
         id
     };
@@ -4551,7 +4668,7 @@ fn ensure_google_pair_in_config(
     Ok((vec![remote_id, companion], created))
 }
 
-fn append_google_section(
+fn append_remote_section(
     config: &Path,
     id: &str,
     fields: &HashMap<String, String>,
@@ -4561,10 +4678,10 @@ fn append_google_section(
             .iter()
             .any(|(key, value)| key.contains(['=', '\n', '\r']) || value.contains(['\n', '\r']))
     {
-        return Err("Invalid Google remote configuration.".into());
+        return Err("Invalid remote configuration.".into());
     }
     if !read_rclone_section(config, id)?.is_empty() {
-        return Err("Google remote already exists.".into());
+        return Err("Remote already exists.".into());
     }
     let mut text = fs::read_to_string(config).map_err(|error| error.to_string())?;
     text.push_str(&format!("\n[{id}]\n"));
@@ -7416,7 +7533,15 @@ async fn config_wizard_step(
         .ok_or("rclone configuration is unavailable")?;
     let app_for_wizard = app.clone();
     let output = tauri::async_runtime::spawn_blocking(move || {
-        config_wizard_output(&rclone, &config, request, Some(app_for_wizard))
+        let id = request.remote_id.clone();
+        let output = config_wizard_output(&rclone, &config, request, Some(app_for_wizard))?;
+        if output.status.success()
+            && parse_wizard_step(&String::from_utf8_lossy(&output.stdout))
+                .is_ok_and(|step| step.state.is_empty() && step.error.is_empty())
+        {
+            share_icloud_session(&config, &id, true)?;
+        }
+        Ok::<_, String>(output)
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -7438,14 +7563,18 @@ async fn config_wizard_step(
             message
         });
     }
-    parse_wizard_step(&combined).map_err(|error| {
+    let step = parse_wizard_step(&combined).map_err(|error| {
         let message = rclone_user_message(&error);
         if message.is_empty() {
             "Remote configuration failed".into()
         } else {
             message
         }
-    })
+    })?;
+    if step.state.is_empty() && step.error.is_empty() {
+        refresh_remote_state(&state)?;
+    }
+    Ok(step)
 }
 
 fn browser_auth_line(line: &str) -> bool {
@@ -7507,6 +7636,18 @@ fn record_needs_sign_in(record: &str) -> bool {
         || text.contains("login required")
         || text.contains("token expired")
         || text.contains("token invalid")
+        || [
+            "invalid token",
+            "expired token",
+            "invalid credentials",
+            "invalid global session",
+            "invalidcredentials",
+            "interaction_required",
+            "authentication required",
+            "authentication is required",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
         || (text.contains("trust token") && (text.contains("invalid") || text.contains("expired")))
 }
 
@@ -8616,6 +8757,20 @@ pub fn run() {
     // Sample remotes belong exclusively to the browser preview and tests. A
     // native launch with no rclone configuration must never display invented
     // accounts or let the user act on them.
+    if let Some(config) = default_rclone_config_path() {
+        if let Ok(sections) = parse_rclone_config(&config) {
+            for (id, fields) in sections {
+                if fields
+                    .get("type")
+                    .is_some_and(|value| value == "iclouddrive")
+                {
+                    if let Err(error) = share_icloud_session(&config, &id, false) {
+                        eprintln!("[mountlet] Could not prepare iCloud services: {error}");
+                    }
+                }
+            }
+        }
+    }
     let mut state = discover_state().unwrap_or_else(empty_state);
     state.instance_listener = listener.try_clone().ok();
     tauri::Builder::default()
@@ -8927,6 +9082,16 @@ mod tests {
         assert_eq!(
             rclone_user_message("2026/11/25 12:44:54 NOTICE: Example: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026."),
             ""
+        );
+        assert_eq!(
+            rclone_user_message(
+                r#"ERROR : error listing: HTTP error 421 (421 Misdirected Request) returned body: "{\"reason\":\"Invalid global session\",\"error\":2}""#
+            ),
+            "This remote needs to be signed in."
+        );
+        assert_ne!(
+            rclone_user_message("ERROR : HTTP error 421 (421 Misdirected Request)"),
+            "This remote needs to be signed in."
         );
         assert_eq!(
             rclone_user_message("This remote needs to be signed in."),
@@ -9584,6 +9749,38 @@ mod tests {
         for remote in remotes {
             println!("{} [{}]", remote.id, remote.provider);
         }
+    }
+
+    #[test]
+    fn icloud_companion_keeps_its_service_and_settings_when_session_changes() {
+        let config = env::temp_dir().join(format!("mountlet-icloud-{}.conf", std::process::id()));
+        fs::write(&config, "[Cloud]\n type = iclouddrive\napple_id = person@example.com\npassword = fixture\ntrust_token = first\n").unwrap();
+        share_icloud_session(&config, "Cloud", false).unwrap();
+        let companion = "Cloud__iCloud Photos";
+        let fields = read_rclone_section(&config, companion).unwrap();
+        assert_eq!(icloud_service(&fields), "photos");
+        assert_eq!(fields["trust_token"], "first");
+        write_rclone_section(
+            &config,
+            companion,
+            companion,
+            &HashMap::from([("encoding".into(), "custom".into())]),
+        )
+        .unwrap();
+        write_rclone_section(
+            &config,
+            "Cloud",
+            "Cloud",
+            &HashMap::from([("trust_token".into(), "second".into())]),
+        )
+        .unwrap();
+        share_icloud_session(&config, "Cloud", true).unwrap();
+        let fields = read_rclone_section(&config, companion).unwrap();
+        assert_eq!(icloud_service(&fields), "photos");
+        assert_eq!(fields["trust_token"], "second");
+        assert_eq!(fields["encoding"], "custom");
+        assert_eq!(parse_rclone_config(&config).unwrap().len(), 2);
+        fs::remove_file(config).unwrap();
     }
 
     #[test]

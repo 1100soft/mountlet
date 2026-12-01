@@ -67,7 +67,10 @@ user's chosen endpoint.
 
 For iCloud, use your regular Apple Account password and complete Apple’s
 two-factor verification. If the saved session expires, sign in again and
-remount. iCloud Drive mounts refresh directory listings on access after the
+remount. Mountlet pairs one Drive remote and one Photos remote for the same
+Apple Account. With an iCloud Photos capable rclone build, the account card
+switches between separate Drive and Photos views. Completing Apple verification
+for either service updates the saved session for both. iCloud Drive mounts refresh directory listings on access after the
 cache expires (30 seconds by default). iCloud Photos mounts are read-only.
 See [rclone’s iCloud documentation](https://rclone.org/iclouddrive/) for
 Apple web access and Advanced Data Protection requirements.

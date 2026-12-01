@@ -50,3 +50,10 @@ for (const [next, previous, secret, expected] of [
 }
 
 console.log("Remote authentication checks passed.");
+
+for (const message of ["invalid iCloud trust token", "expired access token", "interaction_required", "Invalid Credentials"]) {
+  assert.equal(describeRemoteFailure(message).signIn, true, message);
+}
+assert.equal(describeRemoteFailure("permission denied: read-only album").signIn, false);
+assert.equal(describeRemoteFailure(String.raw`ERROR : error listing: HTTP error 421 (421 Misdirected Request) returned body: "{\"reason\":\"Invalid global session\",\"error\":2}"`).signIn, true);
+assert.equal(describeRemoteFailure("ERROR : HTTP error 421 (421 Misdirected Request)").signIn, false);

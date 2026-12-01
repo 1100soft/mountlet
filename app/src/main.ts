@@ -902,14 +902,16 @@ function fillBrowserStatus(status: HTMLElement): void {
   status.replaceChildren(element("span", "browser-status-text", text));
   if (!(browserNeedsSignIn && browserError && selectedRemote)) return;
   const remoteId = selectedRemote;
-  const button = element("button", "browser-status-action", "Sign in");
+  const remote = remotes.find(candidate => candidate.id === remoteId);
+  const canSignIn = remote && (OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive");
+  const button = element("button", "browser-status-action", canSignIn ? "Sign in" : "Settings");
   button.type = "button";
   button.addEventListener("click", () => void (async () => {
+    if (!canSignIn) { if (remote) await showRemoteConfig(remote); return; }
     if (!await signInToRemote(remoteId)) return;
     remoteErrors.delete(remoteId);
-    clearBrowserProblem();
     renderRemoteList();
-    await refreshFolder();
+    if (selectedRemote === remoteId) await refreshFolder();
   })());
   status.append(button);
 }
@@ -1177,7 +1179,7 @@ function remoteCard(representative: Remote): HTMLElement {
       { label: "Move up", enabled: sortMode === "manual" && !sortReverse && index > 0, run: () => moveSelectedRemote(-1) },
       { label: "Move down", enabled: sortMode === "manual" && !sortReverse && index >= 0 && index < visibleRemotes().length - 1, run: () => moveSelectedRemote(1) },
       { separator: true },
-      ...(OAUTH_REMOTE_TYPES.has(remote.provider) ? [{ label: "Reauthenticate", run: () => void reauthenticateFromMenu(remote.id) }] : []),
+      ...(OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive" ? [{ label: "Reauthenticate", run: () => void reauthenticateFromMenu(remote.id) }] : []),
     ]);
   });
   card.addEventListener("pointerenter", () => {
@@ -1234,7 +1236,12 @@ async function signInToRemote(remoteId: string, title = "Sign in"): Promise<bool
   pendingReauthentication.add(remoteId);
   browserAuthWaiting += 1;
   try {
-    await reauthenticateRemote(remoteId);
+    if (remotes.find(remote => remote.id === remoteId)?.provider === "iclouddrive") {
+      if (!await runRemoteConfigWizard(remoteId)) return false;
+      remotes = await listRemotes();
+    } else {
+      await reauthenticateRemote(remoteId);
+    }
     return true;
   } catch (error) {
     const failure = describeRemoteFailure(error);
@@ -1267,15 +1274,19 @@ async function changeRemoteMount(remoteId: string, interactive = true): Promise<
     if (!failure.silent) remoteErrors.set(remoteId, failure.message);
     if (failure.signIn) {
       needsSignIn = true;
-      if (interactive && remote && await confirmOwned("Sign in required", `${remote.name} (${remote.providerLabel}) needs to be signed in.`, "Sign in")) {
-        retryAfterAuthentication = await signInToRemote(remoteId);
+      if (interactive && remote) {
+        const canSignIn = OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive";
+        if (await confirmOwned("Sign in required", `${remote.name} (${remote.providerLabel}) needs to be signed in.`, canSignIn ? "Sign in" : "Settings")) {
+          if (canSignIn) retryAfterAuthentication = await signInToRemote(remoteId);
+          else await showRemoteConfig(remote);
+        }
       }
     } else if (interactive && !failure.silent) await showError("Mount remote", failure.message);
   } finally {
     pendingMounts.delete(remoteId);
     renderRemoteList();
   }
-  if (retryAfterAuthentication) return changeRemoteMount(remoteId, interactive);
+  if (retryAfterAuthentication) return changeRemoteMount(remoteId, false);
   return needsSignIn;
 }
 
@@ -1313,7 +1324,7 @@ async function switchGoogleService(remote: Remote): Promise<void> {
     }
     await selectRemote(remote.id);
     renderRemoteList(); renderBrowserOnly();
-  } catch (error) { await showError("Google service", error); }
+  } catch (error) { await showError("Open service", error); }
 }
 
 async function showRemoteConfig(remote: Remote): Promise<void> {
@@ -1323,7 +1334,7 @@ async function showRemoteConfig(remote: Remote): Promise<void> {
   }
   let config;
   try { config = await loadRemoteConfig(remote.id); } catch (error) { await showError("Remote settings", error); return; }
-  if (remote.googleGroup && googleServices(remote).length > 1) {
+  if (isGoogle(remote) && remote.googleGroup && googleServices(remote).length > 1) {
     try {
       const services = googleServices(remote);
       const configs = await Promise.all(services.map(service => loadRemoteConfig(service.id)));
@@ -1390,7 +1401,7 @@ async function showRemoteConfig(remote: Remote): Promise<void> {
     },
     remove: async () => {
       const services = googleServices(remote);
-      if (!await confirmOwned("Delete remote?", remote.googleGroup ? "Remove this Google account's Drive and Photos from Mountlet? Cloud files are not deleted." : "Remove this remote from Mountlet? Cloud files are not deleted.", "Delete")) return false;
+      if (!await confirmOwned("Delete remote?", remote.googleGroup ? "Remove both services for this account from Mountlet? Cloud files are not deleted." : "Remove this remote from Mountlet? Cloud files are not deleted.", "Delete")) return false;
       // Unmount all members before deleting any config, so a failed unmount
       // cannot leave half of the account's settings removed.
       for (const service of services) if (service.mounted) await toggleRemoteMount(service.id);
@@ -2055,7 +2066,7 @@ function renderBrowserPane(): HTMLElement {
   title.append(element("strong", "", remote ? `${remote.name} (${remote.providerLabel})` : "File browser"));
   if (remote?.googleGroup) {
     const toggle = element("span", "google-service-toggle");
-    toggle.setAttribute("role", "group"); toggle.setAttribute("aria-label", "Google service");
+    toggle.setAttribute("role", "group"); toggle.setAttribute("aria-label", remote.provider === "iclouddrive" ? "iCloud service" : "Google service");
     for (const service of googleServices(remote)) {
       const button = element("button", "icon-button"); button.type = "button";
       button.title = service.providerLabel; button.setAttribute("aria-label", service.providerLabel);
@@ -2296,7 +2307,7 @@ async function openEntry(entry: FileEntry): Promise<void> {
       folderSnapshots.set(`${snapshot.remoteId}:${snapshot.path}`, snapshot);
     }
   }
-  catch (error) { setBrowserProblem(error); }
+  catch (error) { if (selectedRemote === entry.remoteId) setBrowserProblem(error); }
   finally { browserLoading = false; renderBrowserOnly(); }
 }
 

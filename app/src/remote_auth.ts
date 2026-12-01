@@ -25,7 +25,8 @@ export function googleAccountValue(value: string): string {
 const SIGN_IN_MESSAGE = "This remote needs to be signed in.";
 
 function needsSignIn(text: string): boolean {
-  return /needs to be signed in|empty token|rclone config reconnect|invalid.?grant|unauthori[sz]ed|login required|token.*(expired|invalid)/i.test(text);
+  if (/invalid global session/i.test(text)) return true;
+  return /needs to be signed in|empty token|rclone config reconnect|invalid.?grant|unauthori[sz]ed|login required|token.*(expired|invalid)|(?:expired|invalid) (?:iCloud )?(?:trust |access |refresh )?token|invalid.?credentials|interaction_required|authentication (?:is )?required/i.test(text);
 }
 
 function usageLine(text: string): boolean {
