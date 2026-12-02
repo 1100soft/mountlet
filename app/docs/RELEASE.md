@@ -42,15 +42,16 @@ release and remains frozen under `legacy/python-0.6.8/`.
 ## 1. Freeze and validate the candidate
 
 1. Update the version, lockfiles, changelog, and affected release/upgrade notes.
-   For `v0.7.7`, verify the unified stable/preview pipeline, independent Linux
-   publication, immutable artifacts, and bounded macOS package checks. Retain
-   the beta renewal and Google account upgrade checks below.
+   For `v0.7.8`, verify iCloud Drive/Photos account pairing, the listing gate
+   before session share, and per-remote sign-in failure overlays. Retain the
+   beta renewal, Google account upgrade, unified pipeline, independent Linux
+   publication, immutable artifacts, and bounded macOS package checks below.
    This release adds no application data migration; preserve existing user
    data without a manual configuration reset.
    Run the project version check with the exact requested tag, then validate:
 
    ```bash
-   RELEASE_TAG=v0.7.7 node app/scripts/check-version.mjs
+   RELEASE_TAG=v0.7.8 node app/scripts/check-version.mjs
    ```
 
    Run the remaining checks from the repository root:
@@ -156,6 +157,15 @@ upgrade tests:
   list after rendering. The hover startup
   probe also checks grouped rows and independent service locations. Photos API
   limitations remain visible; no shared-storage explanatory badge is needed.
+- Set up either iCloud service and confirm Drive/Photos share one Apple Account
+  card. After verification, listing must succeed before the session is shared;
+  a listing failure keeps Sign-in required on that remote and does not clear the
+  prompt. Failed interactive sign-in stays on the affected remote with the last
+  attempt message and recovery link. At launch, pair existing remotes by Apple
+  Account identity without a confirmation dialog and prepare a missing companion
+  without interactive auth. Repeat launch and confirm no duplicate companions or
+  ambiguous merges by display name. Preserve IDs, credentials, cached trees, and
+  locations; Photos mounts remain read-only.
 - First-time OAuth with Mountlet/rclone/reused registrations must not prompt for
   client IDs/secrets. Confirm the rclone shared-client warning advances using the
   selected default, saved credentials stay unchanged, browser mode opens OAuth
@@ -194,7 +204,7 @@ workflow's `environment-json` input. The verification composite action reads the
 resulting environment values because the `vars` context is unavailable there.
 
 A tagged build deliberately fails its bundled Windows job if any identity value
-is absent. Mountlet `0.7.7` maps to Store package version `1.7.7.0`: the major
+is absent. Mountlet `0.7.8` maps to Store package version `1.7.8.0`: the major
 component is offset because Store package majors cannot be zero, and the fourth
 component remains zero because Microsoft reserves it. Application-visible
 versions remain normal SemVer.
@@ -276,13 +286,13 @@ from preview:
 
 ## Preview APT package
 
-For an unreleased `wip` change with application version `0.7.7`, an example
-preview tag is `v0.7.7-preview.1`. Verify that the tag is unused and that its
+For an unreleased `wip` change with application version `0.7.8`, an example
+preview tag is `v0.7.8-preview.1`. Verify that the tag is unused and that its
 sequence exceeds any published preview for this core version before tagging:
 
 ```bash
-git tag -a v0.7.7-preview.1 origin/wip -m "Mountlet 0.7.7 preview 1"
-git push origin refs/tags/v0.7.7-preview.1
+git tag -a v0.7.8-preview.1 origin/wip -m "Mountlet 0.7.8 preview 1"
+git push origin refs/tags/v0.7.8-preview.1
 ```
 
 Lightweight and annotated release tags use the same policy and pipeline. The
@@ -296,14 +306,15 @@ The public index inspected on 2026-11-09 contains stable `0.7.6` and preview
 ```
 0.7.6~preview.469+ge3ff340 < 0.7.6~preview.470 < 0.7.6~preview.471
                        < 0.7.7~preview.1 < 0.7.7
+                       < 0.7.8~preview.1 < 0.7.8
 ```
 
-`v0.7.7-preview.1` requires app version `0.7.7`. Stable `v0.7.7` publication
+`v0.7.8-preview.1` requires app version `0.7.8`. Stable `v0.7.8` publication
 must follow section 4: Review, Integrate into `wip`, Publish the reviewed
 development commit, then let the authorized Release stage append the release
 commit and atomically publish both tags. Do not manually create the stable tag.
 
-Do not recreate or move `v0.7.6`, or any published tag. Preview tags map directly
+Do not recreate or move `v0.7.7`, or any published tag. Preview tags map directly
 to Debian `X.Y.Z~preview.N`, stable tags to `X.Y.Z`; run numbers and attempts never
 change identity. Classification checks new preview ordering against the live
 index once, before builds. Already accepted releases can finish/publish out of

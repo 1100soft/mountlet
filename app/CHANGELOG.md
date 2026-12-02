@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.8
+
+- Group iCloud Drive and Photos under one Apple Account card, reusing the
+  Google-style paired-card model. Share session fields only after Apple
+  verification succeeds and Mountlet can list the signed-in service; a listing
+  failure keeps the sign-in prompt and does not copy the session.
+- Keep sign-in failures with the affected remote via an in-pane Sign-in
+  required layer, including the last attempt message and iCloud recovery links.
+- Cancel native select popups in the macOS/Linux startup smoke probe so CI does
+  not hang on provider form checks.
+- Record desktop remote pairing and sign-in architecture for verification.
+- Upgrade using the normal installer or the same APT package identity. Existing
+  iCloud remotes are paired by Apple Account identity and missing companions are
+  prepared at launch without interactive auth. Retain configuration, license,
+  trial, rclone, metadata, and offline/cache data; no manual reset is required.
+
 ## 0.7.7
 
 - Use one classified release pipeline for stable `vX.Y.Z` and preview
