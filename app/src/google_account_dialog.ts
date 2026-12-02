@@ -88,7 +88,7 @@ export async function openGoogleAccountDialog(configs: readonly RemoteConfigData
     client.addEventListener("change", update);
     const changeShared = () => { clientChanged = true; client.value = ""; update(); };
     source.addEventListener("change", changeShared); reuse.addEventListener("change", changeShared); update();
-    form.append(section); advanced.append(credentials);
+    advanced.append(section, credentials);
     return { config, client, id, secret, path, remotePath, flags, auto, fields, initialFields, effective };
   });
   const updateCustom = () => {

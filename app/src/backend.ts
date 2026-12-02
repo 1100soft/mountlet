@@ -518,6 +518,42 @@ export async function requestGoogleService(remoteId: string): Promise<void> {
   await emitTo("main", "google-service", remoteId);
 }
 
+export async function listenBrowserAuthStarted(handler: () => void): Promise<() => void> {
+  if (!inTauri) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen("browser-auth-started", () => handler());
+}
+
+export async function emitRemoteAuthenticated(remoteIds: string[]): Promise<void> {
+  if (!inTauri) return;
+  const { emit } = await import("@tauri-apps/api/event");
+  await emit("remote-authenticated", remoteIds);
+}
+
+export async function listenRemoteAuthenticated(handler: (remoteIds: string[]) => void): Promise<() => void> {
+  if (!inTauri) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<string[]>("remote-authenticated", event => handler(event.payload));
+}
+
+export interface RemoteAttention {
+  remoteId: string;
+  message: string;
+  signInAttempt?: boolean;
+}
+
+export async function emitRemoteAttention(attention: RemoteAttention): Promise<void> {
+  if (!inTauri) return;
+  const { emit } = await import("@tauri-apps/api/event");
+  await emit("remote-attention", attention);
+}
+
+export async function listenRemoteAttention(handler: (value: RemoteAttention) => void): Promise<() => void> {
+  if (!inTauri) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<RemoteAttention>("remote-attention", event => handler(event.payload));
+}
+
 export async function listenGoogleService(handler: (remoteId: string) => void): Promise<() => void> {
   if (!inTauri) return () => undefined;
   const { listen } = await import("@tauri-apps/api/event");

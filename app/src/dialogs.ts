@@ -1,3 +1,5 @@
+import { describeRemoteFailure } from "./remote_auth.ts";
+
 function node<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
   const result = document.createElement(tag);
   result.className = className;
@@ -239,7 +241,9 @@ export function ownedDialog(options: DialogOptions): Promise<string | boolean> {
 }
 
 export async function showError(title: string, error: unknown): Promise<void> {
-  await ownedDialog({ title, message: String(error), confirmLabel: "Close", cancelLabel: null });
+  const failure = describeRemoteFailure(error);
+  if (failure.silent) return;
+  await ownedDialog({ title, message: failure.message, confirmLabel: "Close", cancelLabel: null });
 }
 
 export async function confirmOwned(title: string, message: string, confirmLabel = "Yes"): Promise<boolean> {
