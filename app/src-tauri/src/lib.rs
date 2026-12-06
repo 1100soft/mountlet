@@ -7,8 +7,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock as StdRwLock};
+use std::sync::{Mutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant, SystemTime};
 #[cfg(not(target_os = "linux"))]
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -382,7 +381,6 @@ pub(crate) struct AppState {
     window_stack_shown: Mutex<bool>,
     rclone_log: Mutex<VecDeque<String>>,
     mount_pids: Mutex<HashMap<String, u32>>,
-    listing_generation: Arc<AtomicU64>,
 }
 
 #[derive(Default)]
@@ -584,7 +582,6 @@ fn sample_state() -> AppState {
         window_stack_shown: Mutex::new(false),
         rclone_log: Mutex::new(VecDeque::new()),
         mount_pids: Mutex::new(HashMap::new()),
-        listing_generation: Arc::new(AtomicU64::new(0)),
     }
 }
 
@@ -606,7 +603,6 @@ fn empty_state() -> AppState {
         window_stack_shown: Mutex::new(false),
         rclone_log: Mutex::new(VecDeque::new()),
         mount_pids: Mutex::new(HashMap::new()),
-        listing_generation: Arc::new(AtomicU64::new(0)),
     }
 }
 
@@ -2940,6 +2936,47 @@ fn path_is_mounted(path: &Path) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn signal_rclone_mount(source: &str, mount_path: &Path, signal: &str) -> std::io::Result<bool> {
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+
+    let uid = fs::metadata("/proc/self")?.uid();
+    let mount_args = [
+        b"mount".as_slice(),
+        source.as_bytes(),
+        mount_path.as_os_str().as_bytes(),
+    ];
+    let matches_mount = |process: &Path| {
+        fs::metadata(process).is_ok_and(|metadata| metadata.uid() == uid)
+            && fs::read_link(process.join("exe"))
+                .is_ok_and(|exe| exe.file_name().is_some_and(|name| name == "rclone"))
+            && fs::read(process.join("cmdline")).is_ok_and(|args| {
+                args.split(|byte| *byte == 0)
+                    .collect::<Vec<_>>()
+                    .windows(3)
+                    .any(|args| args == mount_args)
+            })
+    };
+    let mut matching = fs::read_dir("/proc")?.flatten().filter(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.parse::<u32>().is_ok())
+            && matches_mount(&entry.path())
+    });
+    let Some(process) = matching.next() else {
+        return Ok(false);
+    };
+    if matching.next().is_some() || !matches_mount(&process.path()) {
+        return Ok(false);
+    }
+    Ok(Command::new("/bin/kill")
+        .args([signal, "--"])
+        .arg(process.file_name())
+        .status()?
+        .success())
+}
+
 fn default_mount_flags(provider: &str) -> &'static [&'static str] {
     match provider {
         "iclouddrive" => &[
@@ -2960,7 +2997,7 @@ fn default_mount_flags(provider: &str) -> &'static [&'static str] {
             "--buffer-size",
             "32M",
             "--dir-cache-time",
-            "72h",
+            "2m",
             "--poll-interval",
             "30s",
             "--attr-timeout",
@@ -3245,7 +3282,6 @@ fn discover_state() -> Option<AppState> {
         window_stack_shown: Mutex::new(false),
         rclone_log: Mutex::new(VecDeque::new()),
         mount_pids: Mutex::new(HashMap::new()),
-        listing_generation: Arc::new(AtomicU64::new(0)),
     })
 }
 
@@ -5512,6 +5548,7 @@ async fn search_index(request: SearchRequest) -> Result<Vec<SearchEntry>, String
 #[tauri::command]
 async fn list_folder(
     request: FolderRequest,
+    cached_only: Option<bool>,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<FolderSnapshot, String> {
@@ -5539,22 +5576,13 @@ async fn list_folder(
         .filter(|entry| !entry.is_dir)
         .map(|entry| entry.size)
         .sum();
-    if !state.folders.read().await.contains_key(&key) {
-        state
-            .folders
-            .write()
-            .await
-            .insert(key.clone(), entries.clone());
-    }
-    let should_refresh = state
-        .folder_refreshes
-        .lock()
-        .map(|mut pending| pending.insert(key.clone()))
-        .unwrap_or(false);
+    let should_refresh = !cached_only.unwrap_or(false)
+        && state
+            .folder_refreshes
+            .lock()
+            .is_ok_and(|mut pending| pending.insert(key.clone()));
     if should_refresh {
         if let (Some(rclone), Some(config)) = (state.rclone.clone(), state.rclone_config.clone()) {
-            let generation = state.listing_generation.fetch_add(1, Ordering::SeqCst) + 1;
-            let listing_generation = state.listing_generation.clone();
             let request_copy = request.clone();
             let key_copy = key.clone();
             let remote = state.remotes.read().ok().and_then(|remotes| {
@@ -5568,17 +5596,10 @@ async fn list_folder(
                 let remote_id = request_copy.remote_id.clone();
                 let path = request_copy.path.clone();
                 let listed = tauri::async_runtime::spawn_blocking(move || {
-                    list_rclone_folder(
-                        &rclone,
-                        &config,
-                        &remote_id,
-                        &path,
-                        generation,
-                        &listing_generation,
-                    )
+                    list_rclone_folder(&rclone, &config, &remote_id, &path)
                 })
                 .await;
-                let refreshed = match listed {
+                match listed {
                     Ok(Ok(listed)) => {
                         let refreshed_file_bytes: u64 = listed
                             .iter()
@@ -5601,33 +5622,34 @@ async fn list_folder(
                             })
                             .await;
                         }
+                        if let Ok(mut pending) = state_handle.folder_refreshes.lock() {
+                            pending.remove(&key_copy);
+                        }
                         let _ = app.emit("folder-updated", request_copy.clone());
                         if refreshed_file_bytes != cached_file_bytes {
                             let _ = app.emit("remote-usage-dirty", request_copy.remote_id.clone());
                         }
-                        true
                     }
                     Ok(Err(error)) => {
-                        if error != "Folder listing was superseded" {
-                            append_rclone_log(&state_handle, &error);
-                            let message = rclone_user_message(&error);
-                            if !message.is_empty() {
-                                let _ = app.emit(
-                                    "remote-attention",
-                                    serde_json::json!({
-                                        "remoteId": request_copy.remote_id,
-                                        "message": message,
-                                    }),
-                                );
-                            }
+                        append_rclone_log(&state_handle, &error);
+                        let message = rclone_user_message(&error);
+                        if !message.is_empty() {
+                            let _ = app.emit(
+                                "remote-attention",
+                                serde_json::json!({
+                                    "remoteId": request_copy.remote_id,
+                                    "message": message,
+                                }),
+                            );
                         }
-                        false
+                        if let Ok(mut pending) = state_handle.folder_refreshes.lock() {
+                            pending.remove(&key_copy);
+                        }
                     }
-                    Err(_) => false,
-                };
-                if !refreshed {
-                    if let Ok(mut pending) = state_handle.folder_refreshes.lock() {
-                        pending.remove(&key_copy);
+                    Err(_) => {
+                        if let Ok(mut pending) = state_handle.folder_refreshes.lock() {
+                            pending.remove(&key_copy);
+                        }
                     }
                 }
             });
@@ -5657,8 +5679,6 @@ fn list_rclone_folder(
     config: &Path,
     remote_id: &str,
     path: &str,
-    generation: u64,
-    current_generation: &AtomicU64,
 ) -> Result<Vec<FileEntry>, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
@@ -5718,11 +5738,6 @@ fn list_rclone_folder(
     };
     let started = Instant::now();
     let status = loop {
-        if current_generation.load(Ordering::SeqCst) != generation {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Folder listing was superseded".into());
-        }
         if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
             break status;
         }
@@ -6493,11 +6508,20 @@ async fn invalidate_folder(
     request: FolderRequest,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let remote_id = request.remote_id.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(path) = remote_mount_path(&remote_id) {
+                if path_is_mounted(&path) {
+                    let _ = signal_rclone_mount(&remote_source(&remote_id), &path, "-HUP");
+                }
+            }
+        })
+        .await;
+    }
     let key = (request.remote_id, request.path);
     state.folders.write().await.remove(&key);
-    if let Ok(mut refreshed) = state.folder_refreshes.lock() {
-        refreshed.remove(&key);
-    }
     Ok(())
 }
 
@@ -7308,11 +7332,8 @@ async fn toggle_mount(
         .ok_or("Remote not found")?;
     let mount_path = remote_mount_path(&remote.id)?;
     let mounted = path_is_mounted(&mount_path);
-    let rclone = state.rclone.clone().ok_or("rclone is unavailable")?;
-    let config = state
-        .rclone_config
-        .clone()
-        .ok_or("rclone configuration is unavailable")?;
+    let rclone = state.rclone.clone();
+    let config = state.rclone_config.clone();
     #[cfg(target_os = "windows")]
     let tracked_pid = state
         .mount_pids
@@ -7350,30 +7371,73 @@ async fn toggle_mount(
                     }
                 }
                 #[cfg(target_os = "linux")]
-                let attempts: &[(&str, &[&str])] = &[
-                    ("fusermount3", &["-u", "-z"]),
-                    ("fusermount3", &["-u"]),
-                    ("fusermount", &["-u", "-z"]),
-                    ("fusermount", &["-u"]),
-                    ("umount", &[]),
+                let attempts: &[&str] = &[
+                    "/usr/bin/fusermount3",
+                    "/bin/fusermount3",
+                    "/usr/bin/fusermount",
+                    "/bin/fusermount",
+                    "fusermount3",
+                    "fusermount",
+                    "umount",
                 ];
                 #[cfg(target_os = "macos")]
-                let attempts: &[(&str, &[&str])] = &[("umount", &[])];
+                let attempts: &[&str] = &["/sbin/umount"];
                 #[cfg(target_os = "windows")]
-                let attempts: &[(&str, &[&str])] = &[];
-                for (program, arguments) in attempts {
-                    if Command::new(program)
-                        .args(*arguments)
-                        .arg(&mount_path)
-                        .status()
-                        .map(|status| status.success())
-                        .unwrap_or(false)
-                    {
-                        return Ok((false, None));
+                let attempts: &[&str] = &[];
+                let mut failures = Vec::new();
+                for program in attempts {
+                    let mut command = Command::new(program);
+                    if program.contains("fusermount") {
+                        command.args(["-u", "--"]);
+                    }
+                    match command.arg(&mount_path).output() {
+                        Ok(output) => {
+                            if !path_is_mounted(&mount_path) {
+                                return Ok((false, None));
+                            }
+                            let detail = String::from_utf8_lossy(&output.stderr);
+                            failures.push(format!(
+                                "{program}: {} {}",
+                                output.status,
+                                detail.trim()
+                            ));
+                            if detail.to_ascii_lowercase().contains("busy") {
+                                break;
+                            }
+                        }
+                        Err(error) => failures.push(format!("{program}: {error}")),
                     }
                 }
-                return Err("The mounted filesystem could not be released".into());
+                #[cfg(target_os = "linux")]
+                if !failures
+                    .iter()
+                    .any(|failure| failure.to_ascii_lowercase().contains("busy"))
+                {
+                    // A daemon started by the desktop session may still be able
+                    // to release its own mount when this app cannot run FUSE.
+                    match signal_rclone_mount(&remote_source(&remote.id), &mount_path, "-TERM") {
+                        Ok(true) => {
+                            for _ in 0..25 {
+                                if !path_is_mounted(&mount_path) {
+                                    return Ok((false, None));
+                                }
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                            failures.push(
+                                "rclone did not release the mount after a graceful stop".into(),
+                            );
+                        }
+                        Ok(false) => {
+                            failures.push("No unique rclone daemon matched the mount".into())
+                        }
+                        Err(error) => failures
+                            .push(format!("Could not request a graceful rclone stop: {error}")),
+                    }
+                }
+                return Err(format!("Unmount failed:\n{}", failures.join("\n")));
             }
+            let rclone = rclone.ok_or("rclone is unavailable")?;
+            let config = config.ok_or("rclone configuration is unavailable")?;
             #[cfg(target_os = "windows")]
             {
                 if let Some(parent) = mount_path.parent() {
@@ -7398,9 +7462,26 @@ async fn toggle_mount(
             let source = remote_source(&remote.id);
             let flags = effective_mount_flags(&remote.id, &remote.provider);
             let mut command = Command::new(rclone);
+            command.args(["--config"]).arg(&config);
+            // The daemon parent only reports its own exit code. Keep the child's
+            // ERROR/CRITICAL lines, then unlink the file so a healthy mount does
+            // not leave a growing log behind.
+            #[cfg(not(target_os = "windows"))]
+            let mount_log =
+                std::env::temp_dir().join(format!("mountlet-{}-mount.log", mount_slug(&remote.id)));
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .open(&mount_log);
+                command
+                    .arg("--log-file")
+                    .arg(&mount_log)
+                    .args(["--log-level", "ERROR"]);
+            }
             command
-                .args(["--config"])
-                .arg(config)
                 .arg("mount")
                 .arg(source)
                 .arg(&mount_path)
@@ -7412,9 +7493,14 @@ async fn toggle_mount(
             #[cfg(not(target_os = "windows"))]
             let pid = {
                 let output = command.output().map_err(|error| error.to_string())?;
+                let logged = fs::read_to_string(&mount_log).unwrap_or_default();
+                let _ = fs::remove_file(&mount_log);
                 if !output.status.success() {
-                    let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                    return Err(detail);
+                    let detail = redact_sensitive_text(&format!(
+                        "{}\n{logged}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ));
+                    return Err(detail.trim().to_string());
                 }
                 0
             };
@@ -7441,13 +7527,45 @@ async fn toggle_mount(
         }
         Err(error) => {
             append_rclone_log(&state, &error);
-            let message = rclone_user_message(&error);
+            let message = if mounted {
+                unmount_user_message(&error)
+            } else {
+                rclone_user_message(&error)
+            };
             Err(if message.is_empty() {
                 "The remote could not be mounted.".into()
             } else {
                 message
             })
         }
+    }
+}
+
+fn unmount_user_message(error: &str) -> String {
+    let text = error.to_ascii_lowercase();
+    if text.contains("busy") {
+        "The drive is in use. Close files, file manager windows, and terminals using it, then try unmounting again.".into()
+    } else if cfg!(target_os = "linux")
+        && fs::read_to_string("/proc/self/status").is_ok_and(|status| {
+            status.lines().any(|line| {
+                line.split_once(':')
+                    .is_some_and(|(key, value)| key == "NoNewPrivs" && value.trim() == "1")
+            })
+        })
+    {
+        "Linux blocked Mountlet from releasing this mount. The drive is still mounted. See Show rclone output for details.".into()
+    } else if [
+        "permission denied",
+        "operation not permitted",
+        "not authorized",
+        "not the owner",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+    {
+        "The system refused to unmount this drive. The drive is still mounted. See Show rclone output for details.".into()
+    } else {
+        "The system could not unmount the drive. See Show rclone output for details.".into()
     }
 }
 
@@ -7546,8 +7664,7 @@ async fn config_wizard_step(
             // Apple accepting a verification code does not guarantee access to
             // the cloud service. Check before copying the session or dismissing
             // the sign-in prompt.
-            if let Err(error) = list_rclone_folder(&rclone, &config, &id, "", 0, &AtomicU64::new(0))
-            {
+            if let Err(error) = list_rclone_folder(&rclone, &config, &id, "") {
                 return Ok((output, Some(error)));
             }
             share_icloud_session(&config, &id, true)?;
@@ -7813,7 +7930,7 @@ fn rclone_user_message(raw: &str) -> String {
                 break;
             }
         }
-        if message.is_empty() || usage_chrome(message) {
+        if message.is_empty() || usage_chrome(message) || daemon_status_line(message) {
             continue;
         }
         actionable.push(message.to_string());
@@ -7835,7 +7952,17 @@ fn rclone_user_message(raw: &str) -> String {
     if let Some(message) = actionable.last() {
         return plain_rclone_failure(message);
     }
+    if trimmed.to_ascii_lowercase().contains("daemon exited with error code") {
+        return "The mount process quit before the drive was available.".into();
+    }
     String::new()
+}
+
+fn daemon_status_line(message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    text.contains("daemon exited with error code")
+        || text.contains("daemon timed out")
+        || text.contains("failed to terminate daemon")
 }
 
 fn capture_rclone(
@@ -9201,6 +9328,16 @@ mod tests {
         assert_eq!(
             rclone_user_message("Error: backend doesn't support reconnect or authorize\nUse \"rclone help backends\" for a list of supported services."),
             "This service doesn't use browser sign-in. Change it from its settings instead."
+        );
+        let daemon_only = "2026/12/06 21:48:26 ERROR : Daemon timed out. Failed to terminate daemon pid 1: os: process already finished\n2026/12/06 21:48:26 CRITICAL: Fatal error: daemon exited with error code 1";
+        assert_eq!(
+            rclone_user_message(daemon_only),
+            "The mount process quit before the drive was available."
+        );
+        let daemon_with_cause = "2026/12/06 21:48:26 CRITICAL: Fatal error: failed to mount FUSE fs: \"/tmp/point\" is not empty, use --allow-non-empty to mount anyway\n2026/12/06 21:48:26 ERROR : Daemon timed out. Failed to terminate daemon pid 1: os: process already finished\n2026/12/06 21:48:26 CRITICAL: Fatal error: daemon exited with error code 1";
+        assert_eq!(
+            rclone_user_message(daemon_with_cause),
+            "failed to mount FUSE fs: \"/tmp/point\" is not empty, use --allow-non-empty to mount anyway"
         );
         assert!(browser_auth_line(
             "NOTICE: If your browser doesn't open automatically go to the following link"

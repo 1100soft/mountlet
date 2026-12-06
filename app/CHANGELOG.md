@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Refresh open folders without replacing the displayed listing with stale disk
+  metadata. New Google Drive mounts keep directory entries for at most two
+  minutes by default when change notifications are missed. Remount running
+  drives to pick up the new default.
+- Use the system unmount helper directly and report when open files or launch
+  restrictions prevent a normal unmount.
+
 ## 0.7.8
 
 - Group iCloud Drive and Photos under one Apple Account card, reusing the

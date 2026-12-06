@@ -41,6 +41,11 @@ let remoteSelectionTarget = "";
 let remoteSelectionRequest: Promise<void> = Promise.resolve();
 let currentPath = "";
 let snapshot: FolderSnapshot | null = null;
+const fileColumns = [["name", "Name"], ["size", "Size"], ["modified", "Modified"]] as const;
+type FileSortColumn = typeof fileColumns[number][0];
+const fileNameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+let fileSortColumn: FileSortColumn = "name";
+let fileSortAscending = true;
 let remoteFilter = "";
 let fileFilter = localStorage.getItem("mountlet-browser-query") || "";
 let requestGeneration = 0;
@@ -1037,8 +1042,16 @@ function scheduleFolderPoll(): void {
   const remoteId = selectedRemote; const path = currentPath;
   folderPollTimer = window.setTimeout(async () => {
     if (selectedRemote !== remoteId || currentPath !== path || browserLoading || remotesNeedingSignIn.has(remoteId)) { scheduleFolderPoll(); return; }
-    await invalidateFolder(remoteId, path);
-    void listFolder(remoteId, path).finally(() => { if (selectedRemote === remoteId && currentPath === path) scheduleFolderPoll(); });
+    try {
+      await listFolder(remoteId, path);
+    } catch (error) {
+      if (selectedRemote === remoteId && currentPath === path) {
+        setBrowserProblem(error);
+        applyBrowserFolderView({ reveal: false });
+      }
+    } finally {
+      if (selectedRemote === remoteId && currentPath === path) scheduleFolderPoll();
+    }
   }, Math.max(1, seconds) * 1000);
 }
 
@@ -1870,12 +1883,16 @@ class VirtualFileList {
     new ResizeObserver(() => this.paint()).observe(viewport);
   }
 
-  setEntries(entries: readonly FileEntry[], selectedIndex = 0, selectedPath = "", reveal = false): void {
+  setEntries(entries: readonly FileEntry[], selectedIndex = 0, selectedPath = "", reveal = false, selectedPaths?: ReadonlySet<string>): void {
     this.entries = entries;
     let selected = Math.min(Math.max(selectedIndex, 0), Math.max(0, entries.length - 1));
     if (selectedPath && entries[selected]?.path !== selectedPath) selected = entries.findIndex(entry => entry.path === selectedPath);
     this.selected = Math.min(Math.max(selected, 0), Math.max(0, entries.length - 1));
-    this.selectedIndexes = entries.length ? new Set([this.selected]) : new Set();
+    this.selectedIndexes = new Set<number>();
+    if (selectedPaths) entries.forEach((entry, index) => {
+      if (selectedPaths.has(entry.path)) this.selectedIndexes.add(index);
+    });
+    if (!this.selectedIndexes.size && entries.length) this.selectedIndexes.add(this.selected);
     this.anchor = this.selected;
     if (reveal) this.revealSelection();
     this.paint();
@@ -1896,7 +1913,7 @@ class VirtualFileList {
       this.selectedIndexes = new Set([index]); this.anchor = index;
     }
     const entry = this.entries[index];
-    const sourceIndex = index;
+    const sourceIndex = snapshot.entries.indexOf(entry);
     snapshot = { ...snapshot, selectedIndex: Math.max(0, sourceIndex) };
     localStorage.setItem(`mountlet-selection:${snapshot.remoteId}:${snapshot.path}`, entry.path);
     localStorage.setItem(`mountlet-selection-index:${snapshot.remoteId}:${snapshot.path}`, String(sourceIndex));
@@ -2264,7 +2281,30 @@ function renderBrowserPane(): HTMLElement {
   });
   pane.append(actions);
   const header = element("div", "file-header");
-  header.append(element("span", "", "Name"), element("span", "", "Size"), element("span", "", "Modified"));
+  const headings = fileColumns.map(([column, label]) => {
+    const button = element("button", "file-sort-button");
+    button.type = "button";
+    const indicator = element("span", "file-sort-indicator");
+    indicator.setAttribute("aria-hidden", "true");
+    button.append(label, indicator);
+    button.addEventListener("click", () => {
+      fileSortAscending = column !== fileSortColumn || !fileSortAscending;
+      fileSortColumn = column;
+      updateHeadings();
+      updateVisibleEntries(true, true);
+    });
+    header.append(button);
+    return { column, label, button, indicator };
+  });
+  function updateHeadings(): void {
+    for (const { column, label, button, indicator } of headings) {
+      const active = column === fileSortColumn;
+      const direction = fileSortAscending ? "ascending" : "descending";
+      button.setAttribute("aria-label", active ? `${label}, sorted ${direction}` : `Sort by ${label}`);
+      indicator.textContent = active ? (fileSortAscending ? "▲" : "▼") : "";
+    }
+  }
+  updateHeadings();
   pane.append(header);
   const viewport = element("div", "file-viewport");
   viewport.tabIndex = 0;
@@ -2325,11 +2365,25 @@ function renderBrowserPane(): HTMLElement {
   return pane;
 }
 
-function updateVisibleEntries(reveal = false): void {
+function updateVisibleEntries(reveal = false, preserveSelection = false): void {
   if (!fileList || !snapshot) { fileList?.setEntries([]); updateFileActionButtons(); return; }
   const remembered = rememberedFolderSelection(snapshot.remoteId, snapshot.path);
-  const path = remembered.path || snapshot.entries[snapshot.selectedIndex]?.path || "";
-  fileList.setEntries(snapshot.entries, remembered.index, path, reveal);
+  const selectedPaths = preserveSelection ? new Set(fileList.selectedEntries().map(entry => entry.path)) : undefined;
+  const current = preserveSelection ? fileList.current()?.path : undefined;
+  const path = current || remembered.path || snapshot.entries[snapshot.selectedIndex]?.path || "";
+  const direction = fileSortAscending ? 1 : -1;
+  const entries = [...snapshot.entries].sort((left, right) => {
+    if (left.isDir !== right.isDir) return left.isDir ? -1 : 1;
+    const byName = fileNameOrder.compare(left.name, right.name);
+    if (fileSortColumn === "name") return direction * byName;
+    // Folder listings supply fixed-width ISO dates. Keep unknown dates last.
+    if (fileSortColumn === "modified" && Boolean(left.modified) !== Boolean(right.modified)) return left.modified ? -1 : 1;
+    const order = fileSortColumn === "size"
+      ? left.size - right.size
+      : left.modified.localeCompare(right.modified);
+    return direction * order || byName;
+  });
+  fileList.setEntries(entries, remembered.index, path, reveal, selectedPaths);
 }
 
 function renderRemoteSearchResults(): void {
@@ -3102,7 +3156,7 @@ async function start(): Promise<void> {
   });
   await listenRemoteAttention(applyRemoteAttention);
   await listenFolderUpdated(async (remoteId, path) => {
-    const refreshed = await listFolder(remoteId, path);
+    const refreshed = await listFolder(remoteId, path, true);
     folderSnapshots.set(`${remoteId}:${path}`, refreshed);
     if (remoteId === selectedRemote && path === currentPath) {
       snapshot = refreshed; browserLoading = false; applyBrowserFolderView({ keepFocus: fileListHasFocus(), reveal: false }); scheduleNativeLayout(0);

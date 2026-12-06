@@ -171,3 +171,27 @@ cargo test --locked --manifest-path app/src-tauri/Cargo.toml \
 Release sign-in and Google/iCloud card checks:
 [app/docs/RELEASE.md](../app/docs/RELEASE.md). Operator recovery notes:
 [app/docs/icloud-troubleshooting.md](../app/docs/icloud-troubleshooting.md).
+
+## Proposal for review: Google Drive push notifications
+
+Google Drive can send change notifications to a public HTTPS endpoint via
+[`changes.watch`](https://developers.google.com/workspace/drive/api/guides/push).
+A relay could forward an invalidation signal to connected Mountlet clients.
+The desktop client would keep its Drive credentials locally, fetch changes
+using its saved page token, then invalidate the affected folder in both the file
+browser and rclone's mount cache. Notifications contain no file names or paths.
+
+The architect should assess channel registration, expiration and renewal,
+validation of channel IDs and secret tokens, account isolation, and how clients
+catch up on reconnect. Treat notifications as hints that may be duplicated,
+delayed, or missed. Keep a catch-up fetch after reconnect and periodic
+reconciliation. Compare the cost and privacy impact of a hosted relay against
+local polling and on-demand refresh. This proposal applies to Google Drive;
+other providers require separate assessment.
+
+On Linux, on-demand refresh can already ask the matching rclone daemon to clear
+its directory cache using [rclone's supported SIGHUP
+behavior](https://rclone.org/commands/rclone_mount/#vfs-directory-cache).
+A longer-term cross-platform option is a private, authenticated rclone control
+endpoint with [`vfs/forget`](https://rclone.org/rc/#vfs-forget-forget-files-or-directories-in-the-directory-cache)
+for targeted invalidation. The push design does not require remounting.
