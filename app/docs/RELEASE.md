@@ -377,3 +377,18 @@ do not overwrite a binary still serving a mount.
 
 If any production check fails, stop linking the new release index. Fix from a
 new commit and tag; do not replace installer bytes underneath an existing tag.
+
+## Future direct-download signing
+
+- Windows: obtain a trusted Authenticode signing identity for the publisher.
+  Sign the executable and final installer, timestamp the signatures, and
+  verify the publisher and signature on the Windows runner before publication.
+  [Microsoft SignTool documentation](https://learn.microsoft.com/en-us/windows/win32/seccrypto/using-signtool-to-sign-a-file)
+- macOS: configure a Developer ID Application certificate and notarization
+  credentials on the macOS runners. Sign the app and nested binaries, submit
+  the final DMG for notarization, staple the ticket, and verify on both
+  architectures before publication.
+  [Apple notarization documentation](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+- Keep signing credentials in protected CI secrets. Generate checksums from
+  the final signed and stapled bytes. Publish verified signing status per
+  artifact so retained unsigned versions keep the correct disclosure.

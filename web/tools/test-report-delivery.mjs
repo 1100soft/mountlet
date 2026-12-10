@@ -47,7 +47,7 @@ try {
   issueLabels.length=0;attempt=0;
   const custom=await onRequestPost({request:request(),env:{...env,REPORT_GITHUB_PROJECT_LABEL:"project:mountlet"}});
   assert.equal(custom.status,200);assert.ok(issueLabels.every(labels=>labels.includes("project:mountlet")));
-  for (const kind of ["bug", "crash", "support"]) {
+  for (const kind of ["bug", "crash"]) {
     const submissions = [];
     globalThis.fetch = async (url, options) => {
       if (!String(url).includes("api.github.com")) return new Response(JSON.stringify({id: "email"}));
@@ -67,6 +67,45 @@ try {
     assert.equal(submissions.length, 1);
     assert.ok(!submissions[0].labels.includes("AnotherProject"), "Clients must not choose project scope");
   }
+  const websiteEnv = {
+    ...env,
+    REPORT_BILLING_TO: "billing@example.com",
+    REPORT_PRIVACY_TO: "privacy@example.com",
+    REPORT_PUBLIC_GITHUB_REPO: "owner/public-reports",
+    REPORT_PUBLIC_GITHUB_TOKEN: "public-token",
+  };
+  const websiteReport = (category, publishPublicly) => new Request("https://mountlet.app/api/report", {
+    method: "POST",
+    body: JSON.stringify({
+      kind: "support", message: "A sufficiently detailed bug report.",
+      contact: "customer@example.com", metadata: {category}, publishPublicly,
+      logs: {runtime: "Private diagnostic"},
+    }),
+  });
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({url: String(url), body: JSON.parse(options.body)});
+    return new Response(JSON.stringify({id: "email", number: 44, html_url: "https://github.com/owner/public-reports/issues/44"}), {status: 201});
+  };
+  for (const [category, destination] of [["problem", env.REPORT_TO], ["billing", websiteEnv.REPORT_BILLING_TO], ["privacy", websiteEnv.REPORT_PRIVACY_TO]]) {
+    calls.length = 0;
+    const response = await onRequestPost({request: websiteReport(category, false), env: websiteEnv});
+    assert.equal(response.status, 200);
+    assert.deepEqual(calls.map(call => call.url), ["https://api.resend.com/emails"]);
+    assert.deepEqual(calls[0].body.to, [destination]);
+    assert.equal(calls[0].body.reply_to, "customer@example.com");
+  }
+  calls.length = 0;
+  assert.equal((await onRequestPost({request: websiteReport("billing", true), env: websiteEnv})).status, 400);
+  assert.equal((await onRequestPost({request: websiteReport("problem", true), env})).status, 503);
+  assert.equal((await onRequestPost({request: websiteReport("problem", false), env: {...websiteEnv, RESEND_API_KEY: ""}})).status, 503);
+  assert.equal(calls.length, 0, "private delivery failures must never fall back to GitHub");
+  const published = await onRequestPost({request: websiteReport("problem", true), env: websiteEnv});
+  assert.equal(published.status, 200);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].url, /owner\/public-reports\/issues$/);
+  assert.equal(calls[0].body.body, "A sufficiently detailed bug report.");
+  assert.ok(calls[0].body.labels.includes("Mountlet"));
   const rejectedLabels = [];
   globalThis.fetch = async (url, options) => {
     if (!String(url).includes("api.github.com")) return new Response(JSON.stringify({id: "email"}));
