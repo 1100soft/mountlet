@@ -61,9 +61,9 @@
             <button class="button secondary tab-action" type="button" data-tab="features">See features</button>
           </div>
           <p class="eyebrow">Home</p>
-          <h2>Many accounts, one app.</h2>
+          <h2>Browse, search, and mount all your cloud drives from one desktop app.</h2>
           <p class="lede">
-            Mountlet brings cloud storage accounts from different providers into one simple desktop app. Browse, open, sync, cache, and organize files without jumping between provider apps and web interfaces.
+            Open files in Mountlet for conflict checks. Edits made through a mounted folder bypass those checks.
           </p>
         </div>
         <div class="hero-workflows" aria-label="Mountlet file access workflows">
@@ -71,10 +71,10 @@
             <img src="assets/mode-managed.svg" alt="" />
             <div><strong>Mountlet file management</strong><span>Browse, cache, search, and keep files offline.</span></div>
           </article>
-          <article>
-            <img src="assets/mode-mounted.svg" alt="" />
-            <div><strong>Mounted folder access</strong><span>Use cloud files from desktop apps and system file managers.</span></div>
-          </article>
+          <figure class="hero-screenshot">
+            <img src="assets/mountlet-file-search.webp" alt="Mountlet with Google Drive and Dropbox accounts on the left and a search for files in the right pane" width="1000" height="472" />
+            <figcaption>Choose a provider on the left. Search for files in the browser on the right.</figcaption>
+          </figure>
         </div>
       </section>
 
@@ -133,6 +133,20 @@ sudo apt update</code></pre>
 
           <button class="button full primary" id="selected-download-button" type="button">Download Mountlet for Windows x64</button>
           <p class="download-note" id="download-selection-note">The standard build includes an app-local rclone.</p>
+          <p class="download-note">The filesystem driver is only needed for mounted folders. The built-in browser works without it.</p>
+          <p class="download-note" id="download-signing-status"></p>
+          <p class="download-note"><a href="https://github.com/1100soft/mountlet/blob/main/app/CHANGELOG.md">Release notes</a></p>
+          <details class="download-verification">
+            <summary>Verify this download</summary>
+            <p id="download-verification-instructions"></p>
+            <p id="download-checksum-row" hidden>Expected SHA-256 <code id="download-checksum"></code></p>
+          </details>
+          <div class="download-beta">
+            <button class="button secondary" type="button" data-copy-target="download-beta-key-output" data-copy-status="download-beta-copy-status">Copy beta key</button>
+            <code id="download-beta-key-output" data-beta-key></code>
+            <span class="inline-status" id="download-beta-copy-status" role="status"></span>
+            <p>Free beta. In the desktop app, open <strong>License</strong>, paste the key, then select <strong>Activate</strong>.</p>
+          </div>
           <p class="download-platform-label" id="download-platform-label">Platform</p>
           <div class="download-matrix-wrap">
             <table class="download-matrix">
@@ -198,11 +212,6 @@ sudo apt update</code></pre>
           </div>
         </section>
 
-        <p class="note">
-          Current beta installers are unsigned and may show an operating-system
-          warning. See the <button class="inline-link tab-action" type="button" data-tab="faq">FAQ</button>
-          before installing.
-        </p>
       </section>
 
       <section class="tab-panel" id="panel-pricing" role="tabpanel" aria-labelledby="tab-pricing" data-panel="pricing" hidden>
@@ -246,6 +255,7 @@ sudo apt update</code></pre>
                   Lifetime
                 </label>
               </fieldset>
+              <p id="renewal-note" hidden>Monthly and annual plans renew until canceled. Use the subscription link from your purchase or send a billing request before renewal. <a href="/terms#cancellation">Cancellation terms</a></p>
             </article>
           </div>
           <div class="pricing-followup" id="pricing-followup" hidden>
@@ -270,11 +280,11 @@ sudo apt update</code></pre>
             <h3>Public beta</h3>
             <p>Free during beta. Use the public beta key for temporary access. It renews daily while the beta is open and can be disabled when the beta ends.</p>
             <div class="beta-key-controls">
-              <code id="public-beta-key-output"></code>
-              <button class="copy-command" type="button" data-copy-target="public-beta-key-output" data-copy-status="beta-key-copy-status" title="Copy public beta key" aria-label="Copy public beta key"><img src="assets/ui-copy.svg" alt="" /></button>
+              <code id="public-beta-key-output" data-beta-key></code>
               <span class="inline-status" id="beta-key-copy-status" role="status" aria-live="polite"></span>
             </div>
-            <button class="button secondary" type="button" id="use-beta-key">Select beta license</button>
+            <button class="button secondary" type="button" data-copy-target="public-beta-key-output" data-copy-status="beta-key-copy-status">Copy beta key</button>
+            <p>In the desktop app, open <strong>License</strong>, paste the key, then select <strong>Activate</strong>.</p>
           </article>
         </div>
         <p class="note">
@@ -634,7 +644,7 @@ sudo apt update</code></pre>
         <details>
           <summary>How do I get help?</summary>
           <p>Search this FAQ first. If it does not answer your question, send a support request. Mountlet is independently maintained, so replies may take time.</p>
-          <p>Reports may become public GitHub issues, including the contact email and diagnostics you include. Review the report before sending and request a private channel before sharing confidential information. See our <a href="/privacy">privacy policy</a> and <a href="/terms">Terms of Service</a>.</p>
+          <p>Support requests are private by default. You can choose to preview and publish a bug report to GitHub. See our <a href="/privacy">privacy policy</a> and <a href="/terms">Terms of Service</a>.</p>
         </details>
       </section>
 
@@ -644,27 +654,34 @@ sudo apt update</code></pre>
           <p class="lede">Most common questions are answered in the FAQ. Mountlet is independently maintained, so individual replies may take time.</p>
         </div>
         <div class="button-row">
-          <button class="button secondary tab-action" type="button" data-tab="faq">Search FAQ</button>
+          <button class="button secondary tab-action" type="button" data-tab="faq" data-reset-faq>Search FAQ</button>
         </div>
         <form class="support-form" id="support-form">
           <label>
             Request type
             <select id="support-category" name="category">
               <option value="question">Question</option>
-              <option value="problem">Problem</option>
+              <option value="problem">Bug report</option>
               <option value="feature">Feature request</option>
-              <option value="billing">License or billing</option>
+              <option value="billing">License or billing (private)</option>
+              <option value="privacy">Privacy request (private)</option>
               <option value="other">Other</option>
             </select>
           </label>
-          <label>
-            Email <span class="field-note">Optional, needed for a reply</span>
+          <label id="support-contact-field">
+            Email <span class="field-note">Private, optional for a reply</span>
             <input id="support-contact" name="contact" type="email" autocomplete="email" maxlength="240" />
           </label>
           <label>
             Message
             <textarea id="support-message" name="message" rows="7" minlength="10" maxlength="12000" required></textarea>
           </label>
+          <label id="public-report-option" hidden><span><input id="public-report-opt-in" type="checkbox" /> Publish this bug report on GitHub</span></label>
+          <section id="public-report-preview" hidden aria-labelledby="public-report-title">
+            <strong id="public-report-title">Public issue preview</strong>
+            <p>Only the message below is published. Remove personal information before sending.</p>
+            <pre id="public-report-message"></pre>
+          </section>
           <label class="support-honeypot" aria-hidden="true">
             Website
             <input name="website" type="text" tabindex="-1" autocomplete="off" />
@@ -673,7 +690,7 @@ sudo apt update</code></pre>
             <button class="button primary" type="submit">Send request</button>
             <span class="inline-status" id="support-status" role="status"></span>
           </div>
-          <p class="note">Do not include passwords, access keys, tokens, or other secrets. Requests may become public GitHub issues. Read our <a href="/privacy">privacy policy</a> before sending personal information.</p>
+          <p class="note">Do not include passwords, access keys, tokens, or other secrets. Read our <a href="/privacy">privacy policy</a> before sending personal information.</p>
         </form>
       </section>
     </main>

@@ -30,3 +30,11 @@ REPORT_GITHUB_PROJECT_LABEL="Mountlet"
 # MOUNTLET_BOX_CLIENT_SECRET=""
 # MOUNTLET_PCLOUD_CLIENT_ID=""
 # MOUNTLET_PCLOUD_CLIENT_SECRET=""
+
+
+# Private website support routing (defaults to the support inbox).
+# REPORT_BILLING_TO="billing@example.com"
+# REPORT_PRIVACY_TO="privacy@example.com"
+# Optional public website bug reporting. Keep separate from desktop reports.
+# REPORT_PUBLIC_GITHUB_REPO="owner/public-issues"
+# REPORT_PUBLIC_GITHUB_TOKEN="github_pat_replace"

@@ -277,7 +277,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: calc(
 .file-actions { min-height: var(--toolbar-row); overflow-x: auto; scrollbar-width: thin; flex-wrap: nowrap; }
 .file-header, .file-row { display: grid; grid-template-columns: minmax(80px, 1fr) var(--file-size-column) var(--file-modified-column); align-items: center; }
 .file-header { height: var(--file-header); flex-shrink: 0; background: linear-gradient(var(--alternate), var(--window)); border: 1px solid var(--border); }
-.file-header span { padding: 0 calc(5px * var(--zoom)); border-right: 1px solid var(--border); }
+.file-sort-button { display: flex; align-items: center; gap: calc(4px * var(--zoom)); min-width: 0; height: 100%; padding: 0 calc(5px * var(--zoom)); border: 0; border-right: 1px solid var(--border); border-radius: 0; background: transparent; font: inherit; }
+.file-sort-button:hover { background: var(--highlight-soft); }
+.file-sort-indicator { font-size: 0.7em; }
 .file-viewport { min-height: 0; flex: 1 1 0; overflow-y: scroll; overflow-x: hidden; scrollbar-gutter: stable; position: relative; background: var(--base); border: calc(2px * var(--zoom)) solid rgba(107, 114, 128, 110); }
 .browser-pane.focus-active .file-viewport { border-color: #2563eb; }
 .file-canvas { position: relative; width: 100%; }

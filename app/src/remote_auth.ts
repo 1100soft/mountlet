@@ -29,6 +29,10 @@ function needsSignIn(text: string): boolean {
   return /needs to be signed in|empty token|rclone config reconnect|invalid.?grant|unauthori[sz]ed|login required|token.*(expired|invalid)|(?:expired|invalid) (?:iCloud )?(?:trust |access |refresh )?token|invalid.?credentials|interaction_required|authentication (?:is )?required/i.test(text);
 }
 
+function daemonStatus(text: string): boolean {
+  return /daemon exited with error code|daemon timed out|failed to terminate daemon/i.test(text);
+}
+
 function usageLine(text: string): boolean {
   const line = text.trim().toLowerCase();
   return line.startsWith("usage:") || line.startsWith("flags:") || line.startsWith("use \"rclone") || line.startsWith("rclone config ") || line.startsWith("rclone [command]") || line.startsWith("-h,") || line.startsWith("--");
@@ -63,20 +67,24 @@ export function describeRemoteFailure(error: unknown): { silent: boolean; signIn
       ? { silent: false, signIn: true, message: SIGN_IN_MESSAGE }
       : { silent: false, signIn: false, message: "The cloud service couldn't complete the request. Try again." };
   }
-  const technical = /\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2}|\b(?:NOTICE|INFO|DEBUG|ERROR|CRITICAL):|empty token|rclone config reconnect|making-your-own-client-id|client_id, which is being retired|use "rclone|^\s*usage:/i.test(original);
+  const technical = /\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2}|\b(?:NOTICE|INFO|DEBUG|ERROR|CRITICAL):|empty token|rclone config reconnect|making-your-own-client-id|client_id, which is being retired|use "rclone|^\s*usage:|daemon exited with error code|daemon timed out|failed to terminate daemon/i.test(original);
   if (!technical) {
     return needsSignIn(original)
       ? { silent: false, signIn: true, message: SIGN_IN_MESSAGE }
       : { silent: false, signIn: false, message: plainFailure(original) };
   }
-  const records = original.split(/(?=\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2})|\n/).map(record => record.trim()).filter(record => record && !usageLine(record));
+  const records = original.split(/(?=\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2})|\n/).map(record => record.trim()).filter(record => record && !usageLine(record) && !daemonStatus(record));
   if (records.some(needsSignIn)) return { silent: false, signIn: true, message: SIGN_IN_MESSAGE };
   const actionable = records
     .map(record => record.replace(/^\d{4}\/\d{2}\/\d{2}[ T]\d{2}:\d{2}:\d{2}\s*/, ""))
     .filter(record => (!/^(?:NOTICE|INFO|DEBUG)\b/i.test(record) || /fatal error:/i.test(record)) && !sharedClientNotice(record))
     .map(record => record.replace(/^(?:CRITICAL|ERROR|NOTICE|INFO|DEBUG):\s*/i, "").replace(/^fatal error:\s*/i, "").trim())
     .filter(record => record && !usageLine(record));
-  if (!actionable.length) return { silent: true, signIn: false, message: "" };
+  if (!actionable.length) {
+    return daemonStatus(original)
+      ? { silent: false, signIn: false, message: "The mount process quit before the drive was available." }
+      : { silent: true, signIn: false, message: "" };
+  }
   return { silent: false, signIn: false, message: plainFailure(actionable[actionable.length - 1]) };
 }
 

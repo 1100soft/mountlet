@@ -256,17 +256,6 @@ async function validateLicenseKey() {
   }
 }
 
-function usePublicBetaKey() {
-  setLicenseAction("add_devices");
-  setPurchaseFollowupVisible(false);
-  setAddDeviceEnabled(false);
-  const input = document.querySelector("#existing-license-key");
-  if (input) {
-    input.value = PUBLIC_BETA_KEY;
-  }
-  validateLicenseKey();
-}
-
 function setLicenseStatus(message, state) {
   const status = document.querySelector("#license-key-status");
   if (!status) {
@@ -436,6 +425,8 @@ function updateCart() {
   const plan = LICENSE_PLANS[selectedLicensePlan()] || LICENSE_PLANS.monthly;
   const addInput = document.querySelector("#add-device-count");
   const extraDevices = Math.max(0, Math.floor(Number(addInput?.value || 0)));
+  const renewal = document.querySelector("#renewal-note");
+  if (renewal) renewal.hidden = action === "add_devices" || selectedLicensePlan() === "lifetime";
   let amount = 0;
   let totalDevices = 0;
   const parts = [];
@@ -489,9 +480,11 @@ function updateCart() {
   devices.textContent = totalDevices > 0
     ? `${totalDevices} device${totalDevices === 1 ? "" : "s"} total`
     : "Check a license key to calculate total devices";
-  total.textContent = action === "add_devices" && validatedBillingModel && validatedBillingModel !== "lifetime"
+  const billingPeriod = action === "add_devices" ? validatedBillingModel || "lifetime" : selectedLicensePlan();
+  const totalSuffix = {monthly: "/month", annual: "/year", lifetime: " one time"}[billingPeriod];
+  total.textContent = action === "add_devices" && billingPeriod !== "lifetime"
     ? "Prorated by Stripe"
-    : `$${amount}`;
+    : `$${amount}${totalSuffix}`;
 }
 
 async function loadCheckoutLicense() {
@@ -861,9 +854,25 @@ function filterFaq(query) {
   }
 }
 
+function updateSupportPreview(form) {
+  const category = form.elements.category.value;
+  const optIn = form.querySelector("#public-report-opt-in");
+  const isBug = category === "problem";
+  if (!isBug) optIn.checked = false;
+  const isPublic = isBug && optIn.checked;
+  form.querySelector("#public-report-option").hidden = !isBug;
+  form.querySelector("#public-report-preview").hidden = !isPublic;
+  form.querySelector("#public-report-message").textContent = form.elements.message.value.trim();
+  form.querySelector("#support-contact-field").hidden = isPublic;
+  form.elements.contact.disabled = isPublic;
+  form.querySelector('[type="submit"]').textContent = isPublic ? "Publish bug report" : "Send private request";
+  return isPublic;
+}
+
 async function submitSupportRequest(form) {
   const button = form.querySelector('button[type="submit"]');
   const status = document.querySelector("#support-status");
+  const publishPublicly = updateSupportPreview(form);
   const data = new FormData(form);
   const message = String(data.get("message") || "").trim();
   if (message.length < 10) {
@@ -880,6 +889,7 @@ async function submitSupportRequest(form) {
       headers: {"content-type": "application/json", accept: "application/json"},
       body: JSON.stringify({
         kind: "support",
+        publishPublicly,
         message,
         contact: String(data.get("contact") || "").trim(),
         website: String(data.get("website") || ""),
@@ -895,7 +905,14 @@ async function submitSupportRequest(form) {
       throw new Error(result.error || "The support request could not be sent.");
     }
     form.reset();
-    status.textContent = "Request sent.";
+    updateSupportPreview(form);
+    status.textContent = publishPublicly ? "Bug report published." : "Private request sent.";
+    if (publishPublicly && result.issueUrl?.startsWith("https://github.com/")) {
+      const link = document.createElement("a");
+      link.href = result.issueUrl;
+      link.textContent = "View issue";
+      status.append(" ", link);
+    }
     status.className = "inline-status valid";
   } catch (error) {
     status.textContent = error.message || "The support request could not be sent.";
@@ -948,6 +965,29 @@ function updateDownloadSelection() {
   if (button) {
     button.disabled = !input;
     button.textContent = `Download ${lean ? "lean " : ""}Mountlet${version ? ` v${version}` : ""} for ${label}`;
+  }
+  const signing = document.querySelector("#download-signing-status");
+  const instructions = document.querySelector("#download-verification-instructions");
+  if (signing) signing.textContent = linuxSelected
+    ? "Direct .deb download. For repository signature verification, install through APT above."
+    : input?.value.startsWith("macos")
+      ? "No Apple Developer ID signature or notarization. macOS may show a Gatekeeper warning."
+      : "Unsigned Windows installer. Windows may show a SmartScreen warning.";
+  if (instructions) instructions.textContent = linuxSelected
+    ? "Run sha256sum on the downloaded .deb and compare it with the value below."
+    : input?.value.startsWith("macos")
+      ? "Run shasum -a 256 on the downloaded DMG and compare it with the value below."
+      : "In PowerShell, run Get-FileHash -Algorithm SHA256 with the installer path and compare it with the value below.";
+  const key = selectedDownloadKey();
+  const checksum = document.querySelector("#download-checksum");
+  if (checksum) {
+    checksum.textContent = "";
+    void loadReleaseCatalog().then(catalog => {
+      if (key !== selectedDownloadKey() || version !== (document.querySelector("#release-version")?.value || "")) return;
+      const release = catalog?.releases?.find(item => item.version === (version || catalog.latest));
+      const hash = release?.files?.[key]?.sha256 || "";
+      checksum.textContent = /^[a-f0-9]{64}$/i.test(hash) ? hash : "Not published for this download.";
+    });
   }
   if (note) {
     note.textContent = lean
@@ -1051,6 +1091,10 @@ document.addEventListener("click", (event) => {
   const tabButton = event.target.closest(".tab-link, .tab-action");
   if (tabButton && tabButton.dataset.tab) {
     setActiveTab(tabButton.dataset.tab);
+    if (tabButton.hasAttribute("data-reset-faq")) {
+      const search = document.querySelector("#faq-search");
+      if (search) { search.value = ""; filterFaq(""); search.focus(); }
+    }
     const scrollTarget = tabButton.dataset.scrollTarget;
     if (scrollTarget) {
       window.requestAnimationFrame(() => {
@@ -1074,12 +1118,6 @@ document.addEventListener("click", (event) => {
   const validateButton = event.target.closest("#validate-license-key");
   if (validateButton) {
     validateLicenseKey();
-    return;
-  }
-
-  const betaButton = event.target.closest("#use-beta-key");
-  if (betaButton) {
-    usePublicBetaKey();
     return;
   }
 
@@ -1250,8 +1288,15 @@ window.addEventListener("popstate", () => {
 });
 
 applyConfiguredLinks();
-const publicBetaKeyOutput = document.querySelector("#public-beta-key-output");
-if (publicBetaKeyOutput) publicBetaKeyOutput.textContent = PUBLIC_BETA_KEY;
+document.querySelectorAll("[data-beta-key]").forEach(output => { output.textContent = PUBLIC_BETA_KEY; });
+const supportForm = document.querySelector("#support-form");
+if (supportForm) {
+  supportForm.addEventListener("input", () => updateSupportPreview(supportForm));
+  supportForm.addEventListener("change", () => updateSupportPreview(supportForm));
+  const category = new URLSearchParams(location.search).get("support");
+  if (category === "billing" || category === "privacy") supportForm.elements.category.value = category;
+  updateSupportPreview(supportForm);
+}
 setActiveTab(window.location.hash, {skipHash: true});
 openLinkedFaq();
 const shouldValidatePrefilledLicense = applyPricingUrlParams();

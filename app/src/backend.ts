@@ -239,8 +239,8 @@ export async function searchIndex(query: string, remoteId: string | null, limit:
   return invoke<SearchEntry[]>("search_index", { request: { query, remoteId, limit } });
 }
 
-export async function listFolder(remoteId: string, path: string): Promise<FolderSnapshot> {
-  if (inTauri) return invoke<FolderSnapshot>("list_folder", { request: { remoteId, path } });
+export async function listFolder(remoteId: string, path: string, cachedOnly = false): Promise<FolderSnapshot> {
+  if (inTauri) return invoke<FolderSnapshot>("list_folder", { request: { remoteId, path }, cachedOnly });
   await Promise.resolve();
   const key = `${remoteId}:${path}`;
   return { remoteId, path, revision: 1, selectedIndex: browserSelections.get(key) ?? 0, entries: mockEntries(remoteId, path) };

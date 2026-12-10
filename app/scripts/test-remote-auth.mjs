@@ -34,6 +34,8 @@ assert.deepEqual(describeRemoteFailure("The passwords did not match."), { silent
 const reconnectUsage = `Error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use\nUsage:\n  rclone config reconnect remote: [flags]\nUse "rclone help backends" for a list of supported services.\n2026/11/26 16:59:50 NOTICE: Fatal error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use`;
 assert.deepEqual(describeRemoteFailure(reconnectUsage), { silent: false, signIn: false, message: "Sign-in is already open in the browser. Finish that, then try again." });
 assert.deepEqual(describeRemoteFailure('Use "rclone help backends" for a list of supported services.'), { silent: true, signIn: false, message: "" });
+assert.deepEqual(describeRemoteFailure("daemon exited with error code 1"), { silent: false, signIn: false, message: "The mount process quit before the drive was available." });
+assert.deepEqual(describeRemoteFailure('CRITICAL: Fatal error: failed to mount FUSE fs: "/tmp/point" is not empty\nCRITICAL: Fatal error: daemon exited with error code 1'), { silent: false, signIn: false, message: 'failed to mount FUSE fs: "/tmp/point" is not empty' });
 
 for (const [next, previous, secret, expected] of [
   ["••••••", "stored-secret", true, false],

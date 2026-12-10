@@ -2134,3 +2134,32 @@ h3 {
     color: #06111a;
   }
 }
+
+.hero-screenshot {
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.hero-screenshot img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.hero-screenshot figcaption {
+  padding: 10px 14px;
+  color: var(--muted);
+}
+
+.download-beta { margin-block: 16px; }
+.download-verification code { overflow-wrap: anywhere; }
+.support-form [hidden] { display: none; }
+#public-report-preview pre {
+  padding: 12px;
+  border: 1px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

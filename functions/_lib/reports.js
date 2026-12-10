@@ -8,7 +8,7 @@ const MAX_ISSUE_BODY_CHARS = 60_000;
 export {jsonResponse, readJson};
 
 export function normalizedReport(payload) {
-  const requestedKind = clean(payload.kind || "bug", 40).toLowerCase();
+  const requestedKind = clean(payload.kind || "support", 40).toLowerCase();
   const kind = ["bug", "crash", "support"].includes(requestedKind) ? requestedKind : "support";
   const metadata = normalizedMetadata(payload.metadata);
   const logs = payload.logs && typeof payload.logs === "object" ? payload.logs : {};
@@ -74,6 +74,10 @@ export async function createReportIssue(env, report) {
 }
 
 export async function sendReportEmail(env, report) {
+  const category = report.kind === "support" ? report.metadata.category : "";
+  const queue = category === "billing" ? {to: env.REPORT_BILLING_TO, label: "Billing"}
+    : category === "privacy" ? {to: env.REPORT_PRIVACY_TO, label: "Privacy"} : null;
+  const destination = String(queue?.to || env.REPORT_TO || env.EMAIL_REPLY_TO || env.RESEND_REPLY_TO || env.RESEND_FROM || env.EMAIL_FROM || "").trim();
   const response = await fetch(RESEND_EMAIL_ENDPOINT, {
     method: "POST",
     headers: {
@@ -82,9 +86,9 @@ export async function sendReportEmail(env, report) {
     },
     body: JSON.stringify({
       from: String(env.REPORT_FROM || env.RESEND_FROM || env.EMAIL_FROM || "").trim(),
-      to: [String(env.REPORT_TO || env.EMAIL_REPLY_TO || env.RESEND_REPLY_TO || env.RESEND_FROM || env.EMAIL_FROM || "").trim()],
+      to: [destination],
       reply_to: report.contact || undefined,
-      subject: report.subject,
+      subject: queue ? `[Mountlet ${queue.label}] Private request` : report.subject,
       text: reportText(report),
     }),
   });
@@ -180,6 +184,7 @@ function githubHeaders(token) {
 }
 
 function issueTitle(report) {
+  if (report.publicWebBug) return "[bug] Mountlet website report";
   const metadata = report.metadata || {};
   if (report.kind === "support") {
     const category = clean(metadata.category || "request", 40);
@@ -191,11 +196,12 @@ function issueTitle(report) {
 }
 
 function issueBody(report) {
+  const withoutContact = (value) => report.contact
+    ? value.replace(new RegExp(report.contact.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "[contact removed]")
+    : value;
+  if (report.publicWebBug) return withoutContact(report.message);
   const body = [
     report.message || "_No user message provided._",
-    "",
-    "### Contact",
-    report.contact || "_Not provided._",
     "",
     "### Metadata",
     fenced("json", JSON.stringify(report.metadata, null, 2)),
@@ -206,7 +212,7 @@ function issueBody(report) {
     "### rclone Log",
     fenced("text", report.rcloneLog || "(not included)"),
   ].join("\n");
-  return body.slice(0, MAX_ISSUE_BODY_CHARS);
+  return withoutContact(body).slice(0, MAX_ISSUE_BODY_CHARS);
 }
 
 function reportProjectLabel(env) {

@@ -98,6 +98,11 @@ Refactoring is not a reason to weaken a behavior reproduced by the current app.
   use `std::process::Command` directly only for an explicitly requested visible
   terminal. The Windows package smoke test repeatedly runs prerequisite and
   desktop probes while watching for newly visible console windows.
+- Linux and macOS mounts stay `rclone mount --daemon` so the drive outlives
+  the app. Also pass a temporary `--log-file` at ERROR level. The daemon
+  parent reports only "daemon exited with error code 1" when the child dies;
+  the dialog must prefer the child log over that wrapper. Unlink the log after
+  the parent returns so a healthy mount does not keep a growing file.
 - The NSIS finish-page desktop-shortcut option is unchecked by default through
   `windows/hooks.nsh`. Silent installation tests also pass `/NS` and assert that
   no desktop shortcut was created.

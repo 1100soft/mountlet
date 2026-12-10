@@ -327,6 +327,12 @@ Then set these environment variables:
 - `MOUNTLET_NOTICES_JSON`: optional emergency fallback notices served from `/api/notices`.
 - `REPORT_TO`: optional recipient for app reports and website support requests.
   If unset, reports fall back to the reply-to or sender address.
+- `REPORT_BILLING_TO` and `REPORT_PRIVACY_TO`: optional private destination
+  inboxes for billing and privacy requests. If unset, these go to the support
+  inbox with distinct subject prefixes for routing.
+- `REPORT_PUBLIC_GITHUB_REPO` and `REPORT_PUBLIC_GITHUB_TOKEN`: separate public
+  repository and Issues-write token for website bug reports with explicit
+  publication consent. Never use the private desktop issue repository here.
 - `REPORT_FROM`: optional verified sender for reports and support requests. If
   unset, messages fall back to the license email sender.
 - `REPORT_GITHUB_TOKEN`: required fine-grained GitHub token for creating app
@@ -335,19 +341,22 @@ Then set these environment variables:
   format for app bug and crash reports: `1100soft/1100-shared-feedback`.
 - `REPORT_GITHUB_PROJECT_LABEL`: project queue label, `Mountlet` (the default).
 - `REPORT_GITHUB_LABELS`: optional comma-separated issue labels. If set, create
-  those labels in GitHub first. Mountlet adds `bug`, `crash`, or `support` as
+  those labels in GitHub first. Mountlet adds `bug` or `crash` as
   appropriate. A label-validation retry drops optional labels only, never `Mountlet`.
 
-The report endpoint creates GitHub issues directly. A bug or crash submission
-returns an error unless GitHub accepted the issue; successful email delivery
-cannot mask GitHub failure. Email through Resend is only an optional secondary
-notification path. For GitHub reporting, use the private
-`1100soft/1100-shared-feedback` repository and a fine-grained personal access token limited to that
-repository with Issues read/write permission, then set `REPORT_GITHUB_TOKEN` as
-a Pages secret and `REPORT_GITHUB_REPO` as an environment variable. The Function
-redacts obvious tokens and secrets, but app reports can still include paths and
-filenames because users review them before sending. Website support requests do
-not include diagnostic logs.
+Website support requests are delivered exclusively through Resend. If private
+email delivery is unavailable, the endpoint fails without posting an issue.
+Billing and privacy use separate routes. Public website bug reports require
+explicit opt-in and send only the previewed message to the separately
+configured public issue repository. Contact fields are excluded from all
+GitHub issue bodies. Configure the private email path and the optional public
+issue destination before enabling them in production.
+
+Desktop bug and crash reports continue to use the private
+`1100soft/1100-shared-feedback` issue queue with the Mountlet project label.
+The endpoint requires a successful GitHub response for these requests. A
+configured Resend destination may receive a private copy and reply address.
+Logs are redacted but users should still inspect the desktop preview.
 
 The website form includes a honeypot and field limits. For public deployment,
 also apply a Cloudflare rate-limit rule to the exact `/api/report` path to

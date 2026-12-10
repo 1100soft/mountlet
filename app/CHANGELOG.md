@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Refresh open folders without replacing the displayed listing with stale disk
+  metadata. New Google Drive mounts keep directory entries for at most two
+  minutes by default when change notifications are missed. Remount running
+  drives to pick up the new default.
+- Use the system unmount helper directly and try a graceful stop of the
+  matching Linux rclone daemon when the helper fails. Manual refresh can
+  clear that daemon's directory cache without remounting.
+- Show actionable mount startup failures from the rclone daemon log.
+- Sort the file browser by Name, Size, or Modified.
+
 ## 0.7.8
 
 - Group iCloud Drive and Photos under one Apple Account card, reusing the
