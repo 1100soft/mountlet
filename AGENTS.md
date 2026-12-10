@@ -8,10 +8,11 @@
 # Architecture
 
 - Release/CI pipeline: [docs/ci.md](docs/ci.md)
-- Desktop remote pairing and sign-in: [docs/desktop-remotes.md](docs/desktop-remotes.md)
+- Desktop remote pairing, sign-in, and refresh: [docs/desktop-remotes.md](docs/desktop-remotes.md)
 - Desktop regression invariants: [app/DEVELOPMENT.md](app/DEVELOPMENT.md)
 - OAuth client setup: [app/docs/oauth-clients.md](app/docs/oauth-clients.md)
 - iCloud recovery: [app/docs/icloud-troubleshooting.md](app/docs/icloud-troubleshooting.md)
+- Website support and report routing: [web/README.md](web/README.md)
 
 # Wip checkpoints
 
