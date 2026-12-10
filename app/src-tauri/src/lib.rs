@@ -7467,15 +7467,20 @@ async fn toggle_mount(
             // ERROR/CRITICAL lines, then unlink the file so a healthy mount does
             // not leave a growing log behind.
             #[cfg(not(target_os = "windows"))]
-            let mount_log =
-                std::env::temp_dir().join(format!("mountlet-{}-mount.log", mount_slug(&remote.id)));
+            let mount_log_dir = {
+                use std::os::unix::fs::DirBuilderExt;
+                let path =
+                    env::temp_dir().join(format!("mountlet-mount-{:016x}", rand::random::<u64>()));
+                fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&path)
+                    .map_err(|error| error.to_string())?;
+                path
+            };
+            #[cfg(not(target_os = "windows"))]
+            let mount_log = mount_log_dir.join("rclone.log");
             #[cfg(not(target_os = "windows"))]
             {
-                let _ = fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .open(&mount_log);
                 command
                     .arg("--log-file")
                     .arg(&mount_log)
@@ -7492,9 +7497,15 @@ async fn toggle_mount(
             let pid = command.spawn().map_err(|error| error.to_string())?.id();
             #[cfg(not(target_os = "windows"))]
             let pid = {
-                let output = command.output().map_err(|error| error.to_string())?;
-                let logged = fs::read_to_string(&mount_log).unwrap_or_default();
+                let output = command.output();
+                let logged = if output.as_ref().is_ok_and(|output| !output.status.success()) {
+                    fs::read_to_string(&mount_log).unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 let _ = fs::remove_file(&mount_log);
+                let _ = fs::remove_dir(&mount_log_dir);
+                let output = output.map_err(|error| error.to_string())?;
                 if !output.status.success() {
                     let detail = redact_sensitive_text(&format!(
                         "{}\n{logged}",
@@ -7952,7 +7963,10 @@ fn rclone_user_message(raw: &str) -> String {
     if let Some(message) = actionable.last() {
         return plain_rclone_failure(message);
     }
-    if trimmed.to_ascii_lowercase().contains("daemon exited with error code") {
+    if trimmed
+        .to_ascii_lowercase()
+        .contains("daemon exited with error code")
+    {
         return "The mount process quit before the drive was available.".into();
     }
     String::new()
