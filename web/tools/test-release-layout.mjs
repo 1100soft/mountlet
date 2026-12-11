@@ -78,6 +78,11 @@ assert.match(downloadPage, /sudo apt install mountlet-preview/);
 assert.match(websiteScript, /input\?\.value === "linux-x64"/);
 assert.match(websiteScript, /lean \? "mountlet-lean" : "mountlet"/);
 assert.match(websiteScript, /lean \? "mountlet-lean-preview" : "mountlet-preview"/);
+assert.match(websiteScript, /selectedOption\?\.dataset\.latest === "true"/);
+assert.match(
+  websiteScript,
+  /!version \|\| selectedOption\?\.dataset\.latest === "true"\s*\n\s*\? `sudo apt install \$\{packageName\}`\s*\n\s*: `sudo apt install \$\{packageName\}=\$\{version\}`/
+);
 assert.ok(downloadPage.indexOf('id="release-version"') < downloadPage.indexOf('id="apt-install"'));
 assert.ok(downloadPage.indexOf('id="apt-install"') < downloadPage.indexOf('id="selected-download-button"'));
 assert.ok(downloadPage.indexOf('id="selected-download-button"') < downloadPage.indexOf('id="download-platform-label"'));
