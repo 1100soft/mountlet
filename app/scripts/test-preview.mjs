@@ -342,6 +342,16 @@ test("renaming never replaces another item", { edits: true }, async page => {
   assert.deepEqual((await rename("Alpha-C.txt")).names, ["Alpha-C.txt"]); // Only the case changes.
 });
 
+test("a failed drag to another program explains itself", { edits: true }, async page => {
+  await page.run(() => {
+    window.fake.fail("materialize_entries_for_drag:", { kind: "notFound", message: "Fixture: it is gone" });
+    document.querySelectorAll(".file-row")[2].dispatchEvent(new DragEvent("dragstart", { dataTransfer: new DataTransfer(), bubbles: true }));
+    window.dispatchEvent(new DragEvent("dragleave", { clientX: 0, clientY: 0 }));
+  });
+  await page.settle();
+  assert.equal(await page.run(() => document.querySelector(".toast")?.textContent), "Could not export dragged items: Fixture: it is gone");
+});
+
 const main = { mode: "multiple" };
 test("detached mode: the main window sends each selection to the browser", main, async page => {
   await page.until({ title: null, active: "alpha" });

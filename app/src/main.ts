@@ -2741,7 +2741,7 @@ async function beginOutwardFileDrag(): Promise<void> {
   } catch (error) {
     outwardDragEntries = [];
     outwardDragStarted = false;
-    showToast(`Could not export dragged items: ${String(error)}`);
+    showToast(`Could not export dragged items: ${describeRemoteFailure(error).message}`);
   }
 }
 
