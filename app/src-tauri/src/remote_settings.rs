@@ -359,12 +359,10 @@ fn new_remote_options(
         )?;
         fields.extend(updates);
         fields.remove("mountlet_oauth_client");
-        let mut stored_source = source.as_str();
         if let Some(reference) = source.strip_prefix("reuse:") {
             own_options.insert("mountlet_oauth_reuse_from".into(), reference.into());
-            stored_source = "custom";
         }
-        own_options.insert("mountlet_oauth_client".into(), stored_source.into());
+        own_options.insert("mountlet_oauth_client".into(), choice);
         if let Some(local) = fields.get("config_is_local") {
             own_options.insert("mountlet_oauth_local".into(), local.clone());
         }
@@ -515,6 +513,40 @@ fn remove_persistent_remote(remote_id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
+
+    // The account to copy from can use rclone's client, and then has none to copy.
+    #[test]
+    fn reusing_an_account_without_a_client_stores_rclone_as_the_source() {
+        let config = env::temp_dir().join(format!("mountlet-reuse-{}.conf", std::process::id()));
+        fs::write(
+            &config,
+            "[shared]\ntype = drive\n[own]\ntype = drive\nclient_id = id\nclient_secret = s\n",
+        )
+        .unwrap();
+        let stored = |account: &str| {
+            let request = CreateRemoteRequest {
+                alias: "New".into(),
+                provider: "drive".into(),
+                provider_label: "Drive".into(),
+                fields: HashMap::from([(
+                    "mountlet_oauth_client".into(),
+                    format!("reuse:{account}"),
+                )]),
+                google_account: String::new(),
+                remote_path: String::new(),
+            };
+            let options = new_remote_options(&request, &config).unwrap();
+            assert_eq!(options.mountlet["mountlet_oauth_reuse_from"], account);
+            (
+                options.mountlet["mountlet_oauth_client"].clone(),
+                options.rclone.get("client_id").cloned(),
+            )
+        };
+        assert_eq!(stored("shared"), ("rclone".into(), None));
+        assert_eq!(stored("own"), ("custom".into(), Some("id".into())));
+        fs::remove_file(config).unwrap();
+    }
 
     #[test]
     fn option_values_cannot_become_rclone_flags() {
