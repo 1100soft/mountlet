@@ -294,81 +294,238 @@ fn known_failure(message: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    //! Where each rclone text comes from:
+    //!
+    //! - *Captured*: rclone v1.75.0 in the isolated runner, without a network.
+    //! - *Reported*: a public post on forum.rclone.org, named by its topic number,
+    //!   with names, addresses and long URLs shortened.
+    //! - *Observed*: seen in Mountlet by a developer. The exact output was not kept.
+    //! - *Constructed*: written for the test, because no real text was available.
+
     use super::*;
 
+    const SIGN_IN: &str = "This remote needs to be signed in.";
+    const INTERRUPTED: &str =
+        "The connection to the cloud service was interrupted. Check your network and try again.";
+    const SERVICE_REFUSED: &str = "The cloud service couldn't complete the request. Try again.";
+
+    /// Captured: `lsjson` on a Google Drive remote without a token.
+    const EMPTY_TOKEN: &str = r#"2026/12/30 21:58:06 NOTICE: nodrive: This remote uses rclone's shared Google Drive client_id, which is being retired and will stop working during 2026. Create your own client_id to avoid interruption: https://rclone.org/drive/#making-your-own-client-id
+2026/12/30 21:58:06 CRITICAL: Failed to create file system for "nodrive:": drive: failed when making oauth client: failed to create oauth client: empty token found - please run "rclone config reconnect nodrive:""#;
+
+    /// Captured: the first line of [`EMPTY_TOKEN`].
+    const RETIREMENT_NOTICE: &str = "2026/12/30 21:58:06 NOTICE: nodrive: This remote uses rclone's shared Google Drive client_id, which is being retired and will stop working during 2026. Create your own client_id to avoid interruption: https://rclone.org/drive/#making-your-own-client-id";
+
+    /// Captured: `lsjson` on a Google Drive remote that has a token.
+    const OFFLINE: &str = r#"2026/12/30 21:58:16 CRITICAL: Failed to create file system for "badtok:": couldn't find root directory ID: Get "https://www.googleapis.com/drive/v3/files/root?alt=json&fields=id&prettyPrint=false&supportsAllDrives=true": couldn't fetch token: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com on [::1]:53: read udp [::1]:43846->[::1]:53: read: connection refused"#;
+
+    /// Reported: topic 30314, a revoked Google token.
+    const REVOKED_TOKEN: &str = r#"2022/04/20 20:48:06 Failed to create file system for "GoogleDrive:": couldn't find root directory ID: Get "https://www.googleapis.com/drive/v3/files/root?alt=json&fields=id&prettyPrint=false&supportsAllDrives=true": couldn't fetch token - maybe it has expired? - refresh with "rclone config reconnect GoogleDrive:": oauth2: cannot fetch token: 400 Bad Request
+Response: {
+  "error": "invalid_grant",
+  "error_description": "Token has been expired or revoked."
+}"#;
+
+    /// Reported: topic 49494, iCloud files behind Advanced Data Protection.
+    const MISSING_PCS_COOKIES: &str = r#"2025/01/14 21:53:07 ERROR : : error listing: HTTP error 423 (423 Locked) returned body: "{\"requestUUID\":\"*redacted*\",\"errorReason\":\"Missing PCS cookies from the request\",\"errorCode\":423}"
+2025/01/14 21:53:07 NOTICE: Failed to lsd with 2 errors: last error was: HTTP error 423 (423 Locked) returned body: "{\"requestUUID\":\"*redacted*\",\"errorReason\":\"Missing PCS cookies from the request\",\"errorCode\":423}""#;
+
+    /// Captured: `config reconnect` while another program holds the sign-in port.
+    const PORT_BUSY: &str = r#"2026/12/30 21:58:19 NOTICE: Make sure your Redirect URL is set to "http://127.0.0.1:53682/" in your custom config.
+Error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use
+Usage:
+  rclone config reconnect remote: [flags]
+
+Flags:
+  -h, --help   help for reconnect
+
+Use "rclone [command] --help" for more information about a command.
+Use "rclone help flags" for to see the global flags.
+Use "rclone help backends" for a list of supported services.
+
+2026/12/30 21:58:19 NOTICE: Fatal error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use"#;
+
+    /// Captured: `config reconnect` on a WebDAV remote.
+    const RECONNECT_UNSUPPORTED: &str = r#"Error: backend doesn't support reconnect or authorize
+Usage:
+  rclone config reconnect remote: [flags]
+
+Flags:
+  -h, --help   help for reconnect
+
+Use "rclone [command] --help" for more information about a command.
+Use "rclone help flags" for to see the global flags.
+Use "rclone help backends" for a list of supported services.
+
+2026/12/30 21:58:17 NOTICE: Fatal error: backend doesn't support reconnect or authorize"#;
+
+    /// Captured: the log of `mount --daemon` on a folder that holds a file.
+    const MOUNT_NOT_EMPTY: &str = r#"2026/12/30 21:58:17 CRITICAL: Fatal error: failed to mount FUSE fs: "/home/mountlet-test/mnt" is not empty, use --allow-non-empty to mount anyway
+2026/12/30 21:58:18 ERROR : Daemon timed out. Failed to terminate daemon pid 284: os: process already finished
+2026/12/30 21:58:18 CRITICAL: Fatal error: daemon exited with error code 1"#;
+
     #[test]
-    fn rclone_messages_hide_technical_logs_and_request_sign_in_once() {
-        let photos = "2026/11/25 12:44:54 NOTICE: R Package__Google Photos: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026. Create your own client_id to avoid interruption: https://rclone.org/googlephotos/#making-your-own-client-id 2026/11/25 12:44:54 CRITICAL: Failed to create file system for \"R Package__Google Photos:\": failed to configure google photos: empty token found - please run \"rclone config reconnect R Package__Google Photos:\"";
+    fn missing_token_asks_for_sign_in() {
+        assert_eq!(rclone_user_message(EMPTY_TOKEN), SIGN_IN);
+    }
+
+    #[test]
+    fn records_joined_without_a_line_break_are_separated() {
         assert_eq!(
-            rclone_user_message(photos),
-            "This remote needs to be signed in."
+            rclone_user_message(&EMPTY_TOKEN.replace('\n', " ")),
+            SIGN_IN
         );
-        assert_eq!(
-            rclone_user_message("2026/11/25 12:44:54 NOTICE: Example: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026."),
-            ""
-        );
+    }
+
+    #[test]
+    fn retirement_notice_alone_reports_nothing() {
+        assert_eq!(rclone_user_message(RETIREMENT_NOTICE), "");
+    }
+
+    #[test]
+    fn revoked_token_asks_for_sign_in() {
+        assert_eq!(rclone_user_message(REVOKED_TOKEN), SIGN_IN);
+    }
+
+    #[test]
+    fn rejected_icloud_session_asks_for_sign_in() {
+        // Observed.
+        for raw in [
+            r#"ERROR : error listing: HTTP error 421 (421 Misdirected Request) returned body: "{\"reason\":\"Invalid global session\",\"error\":2}""#,
+            "requestPCS(iclouddrive): Missing X-APPLE-WEBAUTH-TOKEN cookie",
+        ] {
+            assert_eq!(rclone_user_message(raw), SIGN_IN, "{raw}");
+        }
+    }
+
+    #[test]
+    fn missing_icloud_trust_token_asks_for_sign_in() {
+        // Captured: `lsjson` on an iCloud remote that was never signed in.
         assert_eq!(
             rclone_user_message(
-                r#"ERROR : error listing: HTTP error 421 (421 Misdirected Request) returned body: "{\"reason\":\"Invalid global session\",\"error\":2}""#
+                r#"2026/12/30 21:58:17 CRITICAL: Failed to create file system for "icl:": missing icloud trust token: try refreshing it with "rclone config reconnect icl:""#
             ),
-            "This remote needs to be signed in."
+            SIGN_IN
         );
+    }
+
+    #[test]
+    fn service_response_is_not_shown() {
+        assert_eq!(rclone_user_message(MISSING_PCS_COOKIES), SERVICE_REFUSED);
+        // Constructed: a status without a reason does not ask for sign-in.
         assert_eq!(
-            rclone_user_message("requestPCS(iclouddrive): Missing X-APPLE-WEBAUTH-TOKEN cookie"),
-            "This remote needs to be signed in."
+            rclone_user_message("ERROR : HTTP error 421 (421 Misdirected Request)"),
+            SERVICE_REFUSED
         );
-        let blocked = icloud_access_message("requestPCS(iclouddrive): HTTP error 421");
-        assert!(blocked.contains("did not grant file access"));
-        assert!(!blocked.contains("HTTP error"));
-        assert!(icloud_access_message("Folder listing timed out").contains("connection dropped"));
-        assert!(icloud_access_message("trust token expired").contains("rejected the session"));
+    }
+
+    #[test]
+    fn lost_connection_is_not_a_sign_in_problem() {
+        assert_eq!(rclone_user_message(OFFLINE), INTERRUPTED);
+        // Observed.
         assert_eq!(
-            rclone_user_message("authSRPInit: Post https://idmsa.apple.com: connection reset by peer"),
-            "The connection to the cloud service was interrupted. Check your network and try again."
+            rclone_user_message(
+                "authSRPInit: Post https://idmsa.apple.com: connection reset by peer"
+            ),
+            INTERRUPTED
         );
+    }
+
+    #[test]
+    fn wrong_verification_code_is_named() {
+        // Observed.
         assert_eq!(
             rclone_user_message(
                 "validate2FACode failed: HTTP error 400\nIncorrect Verification Code"
             ),
             "That verification code was incorrect. Try signing in again with a new code."
         );
-        assert_ne!(
-            rclone_user_message("ERROR : HTTP error 421 (421 Misdirected Request)"),
-            "This remote needs to be signed in."
-        );
+    }
+
+    #[test]
+    fn busy_sign_in_port_names_the_open_sign_in() {
         assert_eq!(
-            rclone_user_message("This remote needs to be signed in."),
-            "This remote needs to be signed in."
-        );
-        assert_eq!(
-            rclone_user_message("The mounted filesystem could not be released"),
-            "The mounted filesystem could not be released"
-        );
-        let reconnect_usage = "Error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use\nUsage:\n  rclone config reconnect remote: [flags]\nFlags:\n  -h, --help   help for reconnect\nUse \"rclone [command] --help\" for more information about a command.\nUse \"rclone help flags\" for to see the global flags.\nUse \"rclone help backends\" for a list of supported services.\n2026/11/26 16:59:50 NOTICE: Fatal error: config failed to refresh token: failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use";
-        assert_eq!(
-            rclone_user_message(reconnect_usage),
+            rclone_user_message(PORT_BUSY),
             "Sign-in is already open in the browser. Finish that, then try again."
         );
+    }
+
+    #[test]
+    fn service_without_browser_sign_in_is_named() {
         assert_eq!(
-            rclone_user_message("Error: backend doesn't support reconnect or authorize\nUse \"rclone help backends\" for a list of supported services."),
+            rclone_user_message(RECONNECT_UNSUPPORTED),
             "This service doesn't use browser sign-in. Change it from its settings instead."
         );
-        let daemon_only = "2026/12/06 21:48:26 ERROR : Daemon timed out. Failed to terminate daemon pid 1: os: process already finished\n2026/12/06 21:48:26 CRITICAL: Fatal error: daemon exited with error code 1";
+    }
+
+    #[test]
+    fn incomplete_configuration_is_named() {
+        // Captured: `lsjson` on an unknown remote and on an unknown service.
         assert_eq!(
-            rclone_user_message(daemon_only),
+            rclone_user_message(
+                r#"2026/12/30 21:58:17 CRITICAL: Failed to create file system for "missing:": didn't find section in config file ("missing")"#
+            ),
+            "This remote is missing from the saved configuration."
+        );
+        assert_eq!(
+            rclone_user_message(
+                r#"2026/12/30 21:58:17 CRITICAL: Failed to create file system for "weird:": didn't find backend called "nosuchbackend""#
+            ),
+            "This remote's service is not supported."
+        );
+    }
+
+    #[test]
+    fn mount_failure_names_the_cause_instead_of_the_daemon() {
+        assert_eq!(
+            rclone_user_message(MOUNT_NOT_EMPTY),
+            r#"failed to mount FUSE fs: "/home/mountlet-test/mnt" is not empty, use --allow-non-empty to mount anyway"#
+        );
+    }
+
+    #[test]
+    fn daemon_status_is_used_if_no_cause_remains() {
+        // Captured: the last two lines of `MOUNT_NOT_EMPTY`.
+        let (_, status) = MOUNT_NOT_EMPTY.split_once('\n').unwrap();
+        assert_eq!(
+            rclone_user_message(status),
             "The mount process quit before the drive was available."
         );
-        let daemon_with_cause = "2026/12/06 21:48:26 CRITICAL: Fatal error: failed to mount FUSE fs: \"/tmp/point\" is not empty, use --allow-non-empty to mount anyway\n2026/12/06 21:48:26 ERROR : Daemon timed out. Failed to terminate daemon pid 1: os: process already finished\n2026/12/06 21:48:26 CRITICAL: Fatal error: daemon exited with error code 1";
-        assert_eq!(
-            rclone_user_message(daemon_with_cause),
-            "failed to mount FUSE fs: \"/tmp/point\" is not empty, use --allow-non-empty to mount anyway"
-        );
+    }
+
+    #[test]
+    fn mountlet_wording_passes_through() {
+        for message in ["The mounted filesystem could not be released", SIGN_IN] {
+            assert_eq!(rclone_user_message(message), message);
+        }
+    }
+
+    #[test]
+    fn icloud_listing_after_verification_names_the_obstacle() {
+        // Constructed, except for `MISSING_PCS_COOKIES`.
+        for (raw, expected) in [
+            (MISSING_PCS_COOKIES, "did not grant file access"),
+            (
+                "requestPCS(iclouddrive): HTTP error 421",
+                "did not grant file access",
+            ),
+            ("Folder listing timed out", "connection dropped"),
+            ("trust token expired", "rejected the session"),
+            ("directory not found", "could not list your iCloud files"),
+        ] {
+            let message = icloud_access_message(raw);
+            assert!(message.contains(expected), "{raw}: {message}");
+            assert!(!message.contains("HTTP error"), "{raw}: {message}");
+        }
+    }
+
+    #[test]
+    fn browser_sign_in_prompt_is_recognized() {
+        // Observed.
         assert!(browser_auth_line(
             "NOTICE: If your browser doesn't open automatically go to the following link"
         ));
         assert!(browser_auth_line("Waiting for code...\n"));
-        assert!(!browser_auth_line(
-            "NOTICE: This remote uses rclone's shared Google Photos client_id"
-        ));
+        assert!(!browser_auth_line(RETIREMENT_NOTICE));
     }
 }
