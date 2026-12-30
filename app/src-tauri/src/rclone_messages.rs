@@ -251,11 +251,13 @@ fn is_usage_text(record: &str) -> bool {
 }
 
 /// Information that asks for no decision, such as the retirement of rclone's
-/// shared Google client. rclone logs some fatal errors at the same level.
+/// shared Google client. rclone logs its final error at the same level, as
+/// `NOTICE: Fatal error: …` or `NOTICE: Failed to <command>: …`.
 fn is_notice(record: &str) -> bool {
     match split_level(without_time(record)) {
         Some(("notice" | "info" | "debug", message)) => {
             !matches!(split_level(message), Some(("fatal error", _)))
+                && !message.to_ascii_lowercase().starts_with("failed to ")
         }
         Some(_) => false,
         None => contains_any(
@@ -389,6 +391,17 @@ Use "rclone help backends" for a list of supported services.
         );
         // Constructed: rclone pads INFO and DEBUG as well.
         assert_eq!(rclone_user_message("INFO  : a.txt: Copied (new)"), "");
+    }
+
+    /// Captured: `lsjson` on a folder that does not exist.
+    const FOLDER_MISSING: &str = "2026/12/30 21:58:17 ERROR : error listing: directory not found
+2026/12/30 21:58:17 NOTICE: Failed to lsjson with 2 errors: last error was: error in ListJSON: directory not found";
+
+    #[test]
+    fn failure_at_notice_level_is_reported() {
+        // The line that rclone ends with, also when it logged no error before.
+        let last = FOLDER_MISSING.lines().last().unwrap();
+        assert!(rclone_user_message(last).ends_with("directory not found"));
     }
 
     #[test]
