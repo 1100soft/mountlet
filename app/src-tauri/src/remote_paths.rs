@@ -109,7 +109,7 @@ pub(crate) fn mounted_remote_names() -> Vec<String> {
 
 /// The kernel's list. Reading it never touches a mounted folder, so a mount that
 /// no longer answers cannot block here.
-fn linux_mount_points() -> Vec<String> {
+pub(crate) fn linux_mount_points() -> Vec<String> {
     fs::read_to_string("/proc/self/mountinfo")
         .unwrap_or_default()
         .lines()

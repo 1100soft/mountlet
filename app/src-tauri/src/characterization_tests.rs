@@ -8,8 +8,8 @@
 use super::*;
 use crate::app_settings::save_app_settings_file;
 use crate::app_state::FileEntry;
-use crate::mount_settings::write_mount_settings;
-use crate::mount_settings::{remove_mount_section, save_remote_order_file, update_mount_section};
+use crate::child_process::Command;
+use crate::mount_settings::*;
 use crate::offline_manifest::*;
 use crate::paths::app_config_path;
 use crate::rclone_config::{read_rclone_section, write_rclone_section};
@@ -253,10 +253,9 @@ fn rclone_options_are_read_without_rclone_on_the_path() {
             // Only this test runs in this process.
             env::set_var("RCLONE_PATH", &rclone);
             env::set_var("PATH", home);
-            assert_eq!(
-                rclone_section_value("photos", "service").as_deref(),
-                Some("photos")
-            );
+            let used = crate::rclone_config::rclone_config_path(&find_rclone()).unwrap();
+            let options = read_rclone_section(&used, "photos").unwrap();
+            assert_eq!(options["service"], "photos");
         },
     );
 }

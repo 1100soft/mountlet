@@ -7,7 +7,6 @@
 
 use crate::child_process::Command;
 use crate::paths::home_relative;
-use crate::rclone_process::find_rclone;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
@@ -104,27 +103,6 @@ pub(crate) fn read_rclone_section(
         .find(|(name, _)| name == remote_id)
         .map(|(_, values)| values)
         .unwrap_or_default())
-}
-
-/// One option of a remote, from the file that rclone uses now.
-///
-/// Can start rclone to find the file, so do not call this on the UI thread.
-pub(crate) fn rclone_section_value(remote_id: &str, key: &str) -> Option<String> {
-    let config = rclone_config_path(&find_rclone())?;
-    let text = fs::read_to_string(config).ok()?;
-    let mut current = false;
-    for line in text.lines().map(str::trim) {
-        if let Some(name) = section_name(line) {
-            current = name == remote_id;
-        } else if current {
-            if let Some((candidate, value)) = line.split_once('=') {
-                if candidate.trim() == key {
-                    return Some(value.trim().to_string());
-                }
-            }
-        }
-    }
-    None
 }
 
 /// Renames a remote and changes some of its options. An empty value removes the

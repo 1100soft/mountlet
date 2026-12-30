@@ -32,6 +32,7 @@ mod license;
 mod linux_tray;
 mod metadata_index;
 mod mount_settings;
+mod mounts;
 mod notices;
 mod oauth_clients;
 mod offline_files;
@@ -54,20 +55,14 @@ mod test_samples;
 mod toml_text;
 mod work_area;
 use app_settings::app_settings;
-use app_state::{
-    append_rclone_log, run_on_main_async, AppState, WindowAnchor, WindowLayoutRequest,
-};
+use app_state::{run_on_main_async, AppState, WindowAnchor, WindowLayoutRequest};
 use build_info::build_id;
-use child_process::Command;
 use diagnostics::{begin_runtime_log_session, install_panic_log, mark_clean_shutdown};
-use folders::EntryRequest;
 use icloud_accounts::share_icloud_session;
-use mount_settings::{mount_settings, split_shell_words};
 use paths::{mountlet_config_dir, mountlet_state_dir, offline_root};
-use rclone_config::{default_rclone_config_path, parse_rclone_config, rclone_section_value};
-use rclone_messages::Failure;
+use rclone_config::{default_rclone_config_path, parse_rclone_config};
 use rclone_process::find_rclone;
-use remote_paths::{path_is_mounted, remote_mount_path, remote_source};
+use remote_paths::{path_is_mounted, remote_mount_path};
 use remotes::{configured_remotes, discover_state};
 use work_area::WorkArea;
 
@@ -81,214 +76,6 @@ const TRAY_ACTIVATE_DEBOUNCE: Duration = Duration::from_millis(280);
 struct NativeLayoutEvent {
     browser_side: String,
     browser_inner_height: f64,
-}
-
-#[cfg(target_os = "windows")]
-fn cleanup_stale_mounts(_state: &AppState) {
-    // WinFsp mount points can remain as blocking reparse points after an
-    // interrupted rclone process. They are not safe to enumerate or remove as
-    // ordinary directories; a later successful mount can reuse the path.
-}
-
-#[cfg(not(target_os = "windows"))]
-fn cleanup_stale_mounts(_state: &AppState) {
-    let Some(root) = paths::mountlet_root().map(|root| root.join("mounted")) else {
-        return;
-    };
-    #[cfg(target_os = "linux")]
-    let expected = _state
-        .remotes
-        .read()
-        .map(|remotes| {
-            remotes
-                .iter()
-                .filter_map(|remote| remote_mount_path(&remote.id).ok())
-                .map(|path| path.to_string_lossy().to_string())
-                .collect::<std::collections::HashSet<_>>()
-        })
-        .unwrap_or_default();
-    #[cfg(target_os = "linux")]
-    if let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo") {
-        for target in mountinfo
-            .lines()
-            .filter_map(|line| line.split_whitespace().nth(4))
-            .map(|path| path.replace("\\040", " "))
-        {
-            if target.starts_with(&root.to_string_lossy().to_string())
-                && !expected.contains(&target)
-            {
-                let released = [
-                    ("fusermount3", vec!["-u", "-z", target.as_str()]),
-                    ("fusermount3", vec!["-u", target.as_str()]),
-                    ("fusermount", vec!["-u", "-z", target.as_str()]),
-                    ("fusermount", vec!["-u", target.as_str()]),
-                    ("umount", vec![target.as_str()]),
-                ]
-                .iter()
-                .any(|(program, arguments)| {
-                    Command::new(program)
-                        .args(arguments)
-                        .status()
-                        .map(|status| status.success())
-                        .unwrap_or(false)
-                });
-                append_rclone_log(
-                    _state,
-                    if released {
-                        format!("Released stale mount {target}")
-                    } else {
-                        format!("Could not release stale mount {target}")
-                    },
-                );
-            }
-        }
-    }
-    let directories = cleanup_directories(&root, path_is_mounted);
-    for directory in directories {
-        if !path_is_mounted(&directory) {
-            let _ = fs::remove_dir(&directory);
-        }
-    }
-}
-
-#[cfg(any(not(target_os = "windows"), test))]
-fn cleanup_directories(root: &Path, is_mounted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let mut directories = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        // Never walk into a live FUSE mount while cleaning empty mount-point
-        // directories. A cloud provider can block directory enumeration and
-        // hold the entire application startup indefinitely.
-        if directory != root && is_mounted(&directory) {
-            continue;
-        }
-        if let Ok(children) = fs::read_dir(&directory) {
-            for child in children
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-            {
-                pending.push(child.clone());
-                directories.push(child);
-            }
-        }
-    }
-    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    directories
-}
-
-fn effective_mount_flags(remote_id: &str, provider: &str) -> Vec<String> {
-    let mut flags = default_mount_flags(provider)
-        .iter()
-        .map(|value| (*value).to_string())
-        .collect::<Vec<_>>();
-    if provider == "drive" && !flags.iter().any(|value| value == "--links") {
-        flags.push("--links".into());
-    }
-    if let Some(value) = rclone_section_value(remote_id, "mount_flags") {
-        flags.extend(split_shell_words(&value));
-    }
-    if let Some(settings) = mount_settings().remove(remote_id) {
-        flags.extend(settings.mount_flags);
-    }
-    if provider == "iclouddrive"
-        && rclone_section_value(remote_id, "service").as_deref() == Some("photos")
-    {
-        flags.push("--read-only".into());
-    }
-    flags
-}
-
-#[cfg(target_os = "linux")]
-fn signal_rclone_mount(source: &str, mount_path: &Path, signal: &str) -> std::io::Result<bool> {
-    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
-
-    let uid = fs::metadata("/proc/self")?.uid();
-    let mount_args = [
-        b"mount".as_slice(),
-        source.as_bytes(),
-        mount_path.as_os_str().as_bytes(),
-    ];
-    let matches_mount = |process: &Path| {
-        fs::metadata(process).is_ok_and(|metadata| metadata.uid() == uid)
-            && fs::read_link(process.join("exe"))
-                .is_ok_and(|exe| exe.file_name().is_some_and(|name| name == "rclone"))
-            && fs::read(process.join("cmdline")).is_ok_and(|args| {
-                args.split(|byte| *byte == 0)
-                    .collect::<Vec<_>>()
-                    .windows(3)
-                    .any(|args| args == mount_args)
-            })
-    };
-    let mut matching = fs::read_dir("/proc")?.flatten().filter(|entry| {
-        entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.parse::<u32>().is_ok())
-            && matches_mount(&entry.path())
-    });
-    let Some(process) = matching.next() else {
-        return Ok(false);
-    };
-    if matching.next().is_some() || !matches_mount(&process.path()) {
-        return Ok(false);
-    }
-    Ok(Command::new("/bin/kill")
-        .args([signal, "--"])
-        .arg(process.file_name())
-        .status()?
-        .success())
-}
-
-fn default_mount_flags(provider: &str) -> &'static [&'static str] {
-    match provider {
-        "iclouddrive" => &[
-            "--vfs-cache-mode",
-            "full",
-            "--dir-cache-time",
-            "30s",
-            "--poll-interval",
-            "0",
-        ],
-        "drive" => &[
-            "--vfs-cache-mode",
-            "full",
-            "--vfs-read-ahead",
-            "64M",
-            "--vfs-cache-max-size",
-            "2G",
-            "--buffer-size",
-            "32M",
-            "--dir-cache-time",
-            "2m",
-            "--poll-interval",
-            "30s",
-            "--attr-timeout",
-            "1s",
-            "--no-modtime",
-            "--vfs-fast-fingerprint",
-        ],
-        "dropbox" | "koofr" | "mega" | "webdav" => {
-            &["--vfs-cache-mode", "full", "--buffer-size", "16M"]
-        }
-        "protondrive" => &[
-            "--vfs-cache-mode",
-            "full",
-            "--buffer-size",
-            "16M",
-            "--dir-cache-time",
-            "30s",
-        ],
-        "s3" => &[
-            "--vfs-cache-mode",
-            "full",
-            "--buffer-size",
-            "32M",
-            "--attr-timeout",
-            "1s",
-        ],
-        _ => &["--vfs-cache-mode", "full"],
-    }
 }
 
 #[tauri::command]
@@ -1108,284 +895,6 @@ fn layout_windows(
 }
 
 #[tauri::command]
-fn open_mounted_folder(request: EntryRequest) -> Result<(), String> {
-    if request.path.split('/').any(|part| part == "..") {
-        return Err("Invalid mounted folder path.".into());
-    }
-    let root = remote_mount_path(&request.remote_id)?;
-    if !path_is_mounted(&root) {
-        return Err("This remote folder is not currently mounted.".into());
-    }
-    let path = root.join(request.path);
-    let settings = app_settings();
-    file_managers::open_mounted_folder(
-        &path,
-        &settings.file_manager,
-        &settings.open_folder_behavior,
-        settings.focus_file_manager,
-    )
-}
-
-#[tauri::command]
-async fn toggle_mount(
-    remote_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<bool, Failure> {
-    let remote = state
-        .remotes
-        .read()
-        .map_err(|_| "Remote state is unavailable")?
-        .iter()
-        .find(|remote| remote.id == remote_id)
-        .cloned()
-        .ok_or("Remote not found")?;
-    let mount_path = remote_mount_path(&remote.id)?;
-    let mounted = path_is_mounted(&mount_path);
-    let rclone = state.rclone.clone();
-    let config = state.rclone_config.clone();
-    #[cfg(target_os = "windows")]
-    let tracked_pid = state
-        .mount_pids
-        .lock()
-        .ok()
-        .and_then(|pids| pids.get(&remote.id).copied());
-    append_rclone_log(
-        &state,
-        format!(
-            "{} {}",
-            if mounted { "Unmounting" } else { "Mounting" },
-            remote.id
-        ),
-    );
-    let result: Result<(bool, Option<u32>), Failure> =
-        tauri::async_runtime::spawn_blocking(move || {
-            if mounted {
-                #[cfg(target_os = "windows")]
-                if let Some(pid) = tracked_pid {
-                    let _ = Command::new("taskkill")
-                        .args(["/PID", &pid.to_string(), "/T", "/F"])
-                        .status();
-                    for _ in 0..25 {
-                        if !path_is_mounted(&mount_path) {
-                            return Ok((false, None));
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(200));
-                    }
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = fs::remove_dir(&mount_path);
-                    if !path_is_mounted(&mount_path) {
-                        return Ok((false, None));
-                    }
-                }
-                #[cfg(target_os = "linux")]
-                let attempts: &[&str] = &[
-                    "/usr/bin/fusermount3",
-                    "/bin/fusermount3",
-                    "/usr/bin/fusermount",
-                    "/bin/fusermount",
-                    "fusermount3",
-                    "fusermount",
-                    "umount",
-                ];
-                #[cfg(target_os = "macos")]
-                let attempts: &[&str] = &["/sbin/umount"];
-                #[cfg(target_os = "windows")]
-                let attempts: &[&str] = &[];
-                let mut failures = Vec::new();
-                for program in attempts {
-                    let mut command = Command::new(program);
-                    if program.contains("fusermount") {
-                        command.args(["-u", "--"]);
-                    }
-                    match command.arg(&mount_path).output() {
-                        Ok(output) => {
-                            if !path_is_mounted(&mount_path) {
-                                return Ok((false, None));
-                            }
-                            let detail = String::from_utf8_lossy(&output.stderr);
-                            failures.push(format!(
-                                "{program}: {} {}",
-                                output.status,
-                                detail.trim()
-                            ));
-                            if detail.to_ascii_lowercase().contains("busy") {
-                                break;
-                            }
-                        }
-                        Err(error) => failures.push(format!("{program}: {error}")),
-                    }
-                }
-                #[cfg(target_os = "linux")]
-                if !failures
-                    .iter()
-                    .any(|failure| failure.to_ascii_lowercase().contains("busy"))
-                {
-                    // A daemon started by the desktop session may still be able
-                    // to release its own mount when this app cannot run FUSE.
-                    match signal_rclone_mount(&remote_source(&remote.id), &mount_path, "-TERM") {
-                        Ok(true) => {
-                            for _ in 0..25 {
-                                if !path_is_mounted(&mount_path) {
-                                    return Ok((false, None));
-                                }
-                                std::thread::sleep(Duration::from_millis(200));
-                            }
-                            failures.push(
-                                "rclone did not release the mount after a graceful stop".into(),
-                            );
-                        }
-                        Ok(false) => {
-                            failures.push("No unique rclone daemon matched the mount".into())
-                        }
-                        Err(error) => failures
-                            .push(format!("Could not request a graceful rclone stop: {error}")),
-                    }
-                }
-                return Err(format!("Unmount failed:\n{}", failures.join("\n")).into());
-            }
-            let rclone = rclone.ok_or("rclone is unavailable")?;
-            let config = config.ok_or("rclone configuration is unavailable")?;
-            #[cfg(target_os = "windows")]
-            {
-                if let Some(parent) = mount_path.parent() {
-                    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                }
-                if mount_path.is_dir() {
-                    if fs::read_dir(&mount_path)
-                        .map_err(|error| error.to_string())?
-                        .next()
-                        .is_some()
-                    {
-                        return Err(format!(
-                            "Mount folder {} contains local files. Move them before mounting.",
-                            mount_path.display()
-                        )
-                        .into());
-                    }
-                    fs::remove_dir(&mount_path).map_err(|error| error.to_string())?;
-                }
-            }
-            #[cfg(not(target_os = "windows"))]
-            fs::create_dir_all(&mount_path).map_err(|error| error.to_string())?;
-            let source = remote_source(&remote.id);
-            let flags = effective_mount_flags(&remote.id, &remote.provider);
-            let mut command = Command::new(rclone);
-            command.args(["--config"]).arg(&config);
-            // The daemon parent only reports its own exit code. Keep the child's
-            // ERROR/CRITICAL lines, then unlink the file so a healthy mount does
-            // not leave a growing log behind.
-            #[cfg(not(target_os = "windows"))]
-            let mount_log_dir = {
-                use std::os::unix::fs::DirBuilderExt;
-                let path =
-                    env::temp_dir().join(format!("mountlet-mount-{:016x}", rand::random::<u64>()));
-                fs::DirBuilder::new()
-                    .mode(0o700)
-                    .create(&path)
-                    .map_err(|error| error.to_string())?;
-                path
-            };
-            #[cfg(not(target_os = "windows"))]
-            let mount_log = mount_log_dir.join("rclone.log");
-            #[cfg(not(target_os = "windows"))]
-            {
-                command
-                    .arg("--log-file")
-                    .arg(&mount_log)
-                    .args(["--log-level", "ERROR"]);
-            }
-            command
-                .arg("mount")
-                .arg(source)
-                .arg(&mount_path)
-                .args(flags);
-            #[cfg(not(target_os = "windows"))]
-            command.arg("--daemon");
-            #[cfg(target_os = "windows")]
-            let pid = command.spawn().map_err(|error| error.to_string())?.id();
-            #[cfg(not(target_os = "windows"))]
-            let pid = {
-                let output = command.output();
-                let logged = if output.as_ref().is_ok_and(|output| !output.status.success()) {
-                    fs::read_to_string(&mount_log).unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                let _ = fs::remove_file(&mount_log);
-                let _ = fs::remove_dir(&mount_log_dir);
-                let output = output.map_err(|error| error.to_string())?;
-                if !output.status.success() {
-                    let detail = redaction::redact_sensitive_text(&format!(
-                        "{}\n{logged}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ));
-                    return Err(Failure::from_rclone(detail.trim()));
-                }
-                0
-            };
-            for _ in 0..50 {
-                if path_is_mounted(&mount_path) {
-                    return Ok((true, (pid != 0).then_some(pid)));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-            Err("rclone started but the mount did not become available".into())
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    match result {
-        Ok((mounted, pid)) => {
-            if let Ok(mut pids) = state.mount_pids.lock() {
-                if let Some(pid) = pid {
-                    pids.insert(remote_id.clone(), pid);
-                } else {
-                    pids.remove(&remote_id);
-                }
-            }
-            Ok(mounted)
-        }
-        Err(failure) => {
-            append_rclone_log(&state, failure.log_text());
-            Err(if mounted {
-                unmount_user_message(failure.log_text()).into()
-            } else {
-                failure
-            })
-        }
-    }
-}
-
-fn unmount_user_message(error: &str) -> String {
-    let text = error.to_ascii_lowercase();
-    if text.contains("busy") {
-        "The drive is in use. Close files, file manager windows, and terminals using it, then try unmounting again.".into()
-    } else if cfg!(target_os = "linux")
-        && fs::read_to_string("/proc/self/status").is_ok_and(|status| {
-            status.lines().any(|line| {
-                line.split_once(':')
-                    .is_some_and(|(key, value)| key == "NoNewPrivs" && value.trim() == "1")
-            })
-        })
-    {
-        "Linux blocked Mountlet from releasing this mount. The drive is still mounted. See Show rclone output for details.".into()
-    } else if [
-        "permission denied",
-        "operation not permitted",
-        "not authorized",
-        "not the owner",
-    ]
-    .iter()
-    .any(|marker| text.contains(marker))
-    {
-        "The system refused to unmount this drive. The drive is still mounted. See Show rclone output for details.".into()
-    } else {
-        "The system could not unmount the drive. See Show rclone output for details.".into()
-    }
-}
-
-#[tauri::command]
 async fn set_browser_window(enabled: bool, app: tauri::AppHandle) -> Result<(), String> {
     let ui = app.clone();
     run_on_main_async(app, move || set_browser_window_on_main(&ui, enabled)).await?
@@ -2032,7 +1541,7 @@ pub fn run() {
             // loop so a stale mount cannot leave a visible but inert webview.
             let cleanup_handle = app.handle().clone();
             std::thread::spawn(move || {
-                cleanup_stale_mounts(&cleanup_handle.state::<AppState>());
+                mounts::cleanup_stale_mounts(&cleanup_handle.state::<AppState>());
             });
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -2151,7 +1660,7 @@ pub fn run() {
             metadata_index::search_index,
             metadata_index::start_initial_metadata_index,
             browser_memory::remember_selection,
-            toggle_mount,
+            mounts::toggle_mount,
             desktop_shell::open_remote_web,
             sign_in::config_wizard_step,
             sign_in::reauthenticate_remote,
@@ -2180,7 +1689,7 @@ pub fn run() {
             offline_sync::detect_remote_cache_changes,
             offline_sync::resolve_offline_conflict,
             offline_files::open_entry,
-            open_mounted_folder,
+            mounts::open_mounted_folder,
             desktop_shell::check_prerequisites,
             desktop_shell::desktop_hints,
             sign_in::oauth_port_status,
@@ -2338,23 +1847,6 @@ mod tests {
         assert_eq!(focused_window_label(false, false), None);
         // Defensive priority if a backend transiently reports both focused.
         assert_eq!(focused_window_label(true, true), Some("browser"));
-    }
-
-    #[test]
-    fn stale_mount_cleanup_never_descends_into_live_mounts() {
-        let root = env::temp_dir().join(format!("mountlet-cleanup-{}", std::process::id()));
-        let mounted = root.join("mounted-remote");
-        let mounted_child = mounted.join("provider-folder");
-        let ordinary_child = root.join("ordinary").join("empty");
-        fs::create_dir_all(&mounted_child).unwrap();
-        fs::create_dir_all(&ordinary_child).unwrap();
-
-        let directories = cleanup_directories(&root, |path| path == mounted);
-        assert!(directories.contains(&mounted));
-        assert!(!directories.contains(&mounted_child));
-        assert!(directories.contains(&ordinary_child));
-
-        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

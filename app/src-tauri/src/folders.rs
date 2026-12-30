@@ -267,7 +267,7 @@ pub(crate) async fn invalidate_folder(
                 if path_is_mounted(&path) {
                     // A mount forgets its own listings on this signal. File managers
                     // then see the change too.
-                    let _ = crate::signal_rclone_mount(&remote_source(&remote_id), &path, "-HUP");
+                    let _ = crate::mounts::signal_mount(&remote_source(&remote_id), &path, "-HUP");
                 }
             }
         })
