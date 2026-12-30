@@ -92,12 +92,17 @@ It stays on. From its live configuration on 30 December:
 
 If a session must stop, return to the last compiling step and write down the next one. Do not leave unwired files.
 
-**Bugs** found on the way go in the ledger with file, line and evidence. Fix one in its own commit with a regression
-check, or list it as open. Never hide a fix inside a move.
+**Bugs** found on the way: if one is obvious and uncomplicated, fix it when you meet it, in its own commit with a
+regression check. Put others in the ledger with file, line and evidence. Never hide a fix inside a move.
 
 **Do not change:** IPC command and event names, serialized fields, storage keys, file formats, user-visible text, lock
 order, what runs off the main thread, timing constants, or the invariants in `DEVELOPMENT.md` and
 [desktop-remotes.md](../desktop-remotes.md). Add no dependency or framework.
+
+**Agreed exception: rclone errors.** A command that returns rclone's error text is changed to return a `Failure` from
+`rclone_messages.rs` when its module is moved (M05 to M10). This changes its error value and the visible text.
+Log the raw output, so that **Show rclone output** has the details. With the last command, delete the text classifier in
+`remote_auth.ts`.
 
 ### Gate
 
@@ -177,7 +182,7 @@ that to three small knots, each caused by one or two misplaced functions. This i
 
 | Module | Work | Done when | Level |
 | --- | --- | --- | --- |
-| M20 Review and handover | Fresh-session review of the whole change. Fill annotation gaps, including `web/` and `functions/`. Repeat the navigation tasks. Add ownership rules to `AGENTS.md`. Short final report. **Platform gate 4** | All checks pass, you have used the app normally, and open issues are listed. | Top |
+| M20 Review and handover | Fresh-session review of the whole change. Fill annotation gaps, including `web/` and `functions/`. Repeat the navigation tasks. Add ownership rules to `AGENTS.md`. Short final report. **Platform gate 4** | No text classifier is left in `remote_auth.ts`. All checks pass, you have used the app normally, and open issues are listed. | Top |
 
 M12 is a sound place to stop: the Rust side is then complete, and the frontend still works as before.
 

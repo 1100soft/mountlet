@@ -27,7 +27,7 @@ mod platform;
 mod rclone_messages;
 mod work_area;
 use child_process::Command;
-use rclone_messages::{browser_auth_line, icloud_access_message, rclone_user_message};
+use rclone_messages::{browser_auth_line, Failure, FailureKind};
 use work_area::WorkArea;
 
 const SECRET_FIELD_MASK: &str = "••••••";
@@ -303,7 +303,7 @@ struct SearchEntry {
 struct ConfigWizardStep {
     state: String,
     option: serde_json::Value,
-    error: String,
+    error: Option<Failure>,
     result: String,
 }
 
@@ -5632,15 +5632,14 @@ async fn list_folder(
                             let _ = app.emit("remote-usage-dirty", request_copy.remote_id.clone());
                         }
                     }
-                    Ok(Err(error)) => {
-                        append_rclone_log(&state_handle, &error);
-                        let message = rclone_user_message(&error);
-                        if !message.is_empty() {
+                    Ok(Err(failure)) => {
+                        append_rclone_log(&state_handle, failure.log_text());
+                        if failure.kind() != Some(FailureKind::OnlyNotices) {
                             let _ = app.emit(
                                 "remote-attention",
                                 serde_json::json!({
                                     "remoteId": request_copy.remote_id,
-                                    "message": message,
+                                    "failure": failure,
                                 }),
                             );
                         }
@@ -5681,7 +5680,7 @@ fn list_rclone_folder(
     config: &Path,
     remote_id: &str,
     path: &str,
-) -> Result<Vec<FileEntry>, String> {
+) -> Result<Vec<FileEntry>, Failure> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct RcloneEntry {
@@ -5747,12 +5746,15 @@ fn list_rclone_folder(
             let _ = child.kill();
             let _ = child.wait();
             return Err(if provider == "gphotos" {
-                format!("Google Photos did not return this virtual folder within {} seconds. Try Google Photos in your browser instead.", timeout.as_secs())
+                format!("Google Photos did not return this virtual folder within {} seconds. Try Google Photos in your browser instead.", timeout.as_secs()).into()
             } else {
-                format!(
-                    "Folder listing timed out after {} seconds",
-                    timeout.as_secs()
-                )
+                Failure::Rclone {
+                    kind: FailureKind::TimedOut,
+                    output: format!(
+                        "Folder listing timed out after {} seconds",
+                        timeout.as_secs()
+                    ),
+                }
             });
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -5766,20 +5768,23 @@ fn list_rclone_folder(
         .map_err(|_| "Could not join rclone error reader")?
         .map_err(|error| error.to_string())?;
     if !status.success() {
-        let detail = String::from_utf8_lossy(&stderr).trim().to_string();
-        if provider == "gphotos"
-            && (detail.to_lowercase().contains("resource_exhausted")
-                || detail.to_lowercase().contains("quota exceeded"))
-        {
-            return Err("Google Photos API request quota is exhausted. Google resets the quota daily; try again after the reset or raise the Photos Library API quota for this OAuth client.".into());
+        let output = String::from_utf8_lossy(&stderr).trim().to_string();
+        let failure = Failure::from_rclone(output);
+        if provider == "gphotos" {
+            match failure.kind() {
+                Some(FailureKind::TooManyRequests) => {
+                    return Err(Failure::Rclone {
+                        kind: FailureKind::GooglePhotosQuota,
+                        output: failure.log_text().into(),
+                    });
+                }
+                Some(FailureKind::NotFound) if relative.eq_ignore_ascii_case("upload") => {
+                    return Ok(Vec::new());
+                }
+                _ => {}
+            }
         }
-        if provider == "gphotos"
-            && relative.eq_ignore_ascii_case("upload")
-            && detail.to_lowercase().contains("directory not found")
-        {
-            return Ok(Vec::new());
-        }
-        return Err(detail);
+        return Err(failure);
     }
     let mut values: Vec<RcloneEntry> =
         serde_json::from_slice(&stdout).map_err(|error| error.to_string())?;
@@ -7323,7 +7328,7 @@ async fn remember_selection(
 async fn toggle_mount(
     remote_id: String,
     state: tauri::State<'_, AppState>,
-) -> Result<bool, String> {
+) -> Result<bool, Failure> {
     let remote = state
         .remotes
         .read()
@@ -7350,7 +7355,7 @@ async fn toggle_mount(
             remote.id
         ),
     );
-    let result: Result<(bool, Option<u32>), String> =
+    let result: Result<(bool, Option<u32>), Failure> =
         tauri::async_runtime::spawn_blocking(move || {
             if mounted {
                 #[cfg(target_os = "windows")]
@@ -7436,7 +7441,7 @@ async fn toggle_mount(
                             .push(format!("Could not request a graceful rclone stop: {error}")),
                     }
                 }
-                return Err(format!("Unmount failed:\n{}", failures.join("\n")));
+                return Err(format!("Unmount failed:\n{}", failures.join("\n")).into());
             }
             let rclone = rclone.ok_or("rclone is unavailable")?;
             let config = config.ok_or("rclone configuration is unavailable")?;
@@ -7454,7 +7459,8 @@ async fn toggle_mount(
                         return Err(format!(
                             "Mount folder {} contains local files. Move them before mounting.",
                             mount_path.display()
-                        ));
+                        )
+                        .into());
                     }
                     fs::remove_dir(&mount_path).map_err(|error| error.to_string())?;
                 }
@@ -7513,7 +7519,7 @@ async fn toggle_mount(
                         "{}\n{logged}",
                         String::from_utf8_lossy(&output.stderr).trim()
                     ));
-                    return Err(detail.trim().to_string());
+                    return Err(Failure::from_rclone(detail.trim()));
                 }
                 0
             };
@@ -7538,17 +7544,12 @@ async fn toggle_mount(
             }
             Ok(mounted)
         }
-        Err(error) => {
-            append_rclone_log(&state, &error);
-            let message = if mounted {
-                unmount_user_message(&error)
+        Err(failure) => {
+            append_rclone_log(&state, failure.log_text());
+            Err(if mounted {
+                unmount_user_message(failure.log_text()).into()
             } else {
-                rclone_user_message(&error)
-            };
-            Err(if message.is_empty() {
-                "The remote could not be mounted.".into()
-            } else {
-                message
+                failure
             })
         }
     }
@@ -7596,12 +7597,12 @@ fn open_remote_web(remote_id: String, state: tauri::State<'_, AppState>) -> Resu
     open_external_target(&url)
 }
 
-fn parse_wizard_step(output: &str) -> Result<ConfigWizardStep, String> {
+fn parse_wizard_step(output: &str) -> Result<ConfigWizardStep, Failure> {
     if output.trim().is_empty() {
         return Ok(ConfigWizardStep {
             state: String::new(),
             option: serde_json::json!({}),
-            error: String::new(),
+            error: None,
             result: String::new(),
         });
     }
@@ -7630,8 +7631,8 @@ fn parse_wizard_step(output: &str) -> Result<ConfigWizardStep, String> {
             error: value
                 .get("Error")
                 .and_then(|item| item.as_str())
-                .unwrap_or("")
-                .to_string(),
+                .filter(|error| !error.trim().is_empty())
+                .map(Failure::from_rclone),
             result: value
                 .get("Result")
                 .and_then(|item| item.as_str())
@@ -7639,7 +7640,7 @@ fn parse_wizard_step(output: &str) -> Result<ConfigWizardStep, String> {
                 .to_string(),
         });
     }
-    Err(output.trim().to_string())
+    Err(Failure::from_rclone(output.trim()))
 }
 
 #[tauri::command]
@@ -7647,7 +7648,7 @@ async fn config_wizard_step(
     request: ConfigWizardRequest,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<ConfigWizardStep, String> {
+) -> Result<ConfigWizardStep, Failure> {
     if !state
         .remotes
         .read()
@@ -7672,7 +7673,7 @@ async fn config_wizard_step(
         if is_icloud
             && output.status.success()
             && parse_wizard_step(&String::from_utf8_lossy(&output.stdout))
-                .is_ok_and(|step| step.state.is_empty() && step.error.is_empty())
+                .is_ok_and(|step| step.state.is_empty() && step.error.is_none())
         {
             // Apple accepting a verification code does not guarantee access to
             // the cloud service. Check before copying the session or dismissing
@@ -7682,22 +7683,16 @@ async fn config_wizard_step(
             }
             share_icloud_session(&config, &id, true)?;
         }
-        Ok::<_, String>((output, None))
+        Ok::<_, Failure>((output, None))
     })
     .await
     .map_err(|error| error.to_string())?;
-    let (output, icloud_listing_error) = result.map_err(|error| {
-        append_rclone_log(&state, &error);
-        let message = rclone_user_message(&error);
-        if message.is_empty() {
-            "Remote configuration failed.".into()
-        } else {
-            message
-        }
+    let (output, icloud_listing_failure) = result.inspect_err(|failure| {
+        append_rclone_log(&state, failure.log_text());
     })?;
-    if let Some(error) = icloud_listing_error {
-        append_rclone_log(&state, &error);
-        return Err(icloud_access_message(&error));
+    if let Some(failure) = icloud_listing_failure {
+        append_rclone_log(&state, failure.log_text());
+        return Err(failure.after_icloud_verification());
     }
     let combined = [
         String::from_utf8_lossy(&output.stdout),
@@ -7708,24 +7703,17 @@ async fn config_wizard_step(
     .map(|part| part.into_owned())
     .collect::<Vec<_>>()
     .join("\n");
-    if !output.status.success() {
-        append_rclone_log(&state, &combined);
-        let message = rclone_user_message(&combined);
-        return Err(if message.is_empty() {
-            "Remote configuration failed".into()
-        } else {
-            message
-        });
+    let step = if output.status.success() {
+        parse_wizard_step(&combined)
+    } else {
+        Err(Failure::from_rclone(combined))
+    };
+    if let Some(failure) = step.as_ref().map_or_else(Some, |step| step.error.as_ref()) {
+        // Output that is not a wizard step can repeat the settings with a token.
+        append_rclone_log(&state, redact_sensitive_text(failure.log_text()));
     }
-    let step = parse_wizard_step(&combined).map_err(|error| {
-        let message = rclone_user_message(&error);
-        if message.is_empty() {
-            "Remote configuration failed".into()
-        } else {
-            message
-        }
-    })?;
-    if step.state.is_empty() && step.error.is_empty() {
+    let step = step?;
+    if step.state.is_empty() && step.error.is_none() {
         refresh_remote_state(&state)?;
     }
     Ok(step)
@@ -7789,7 +7777,7 @@ fn config_wizard_output(
     config: &Path,
     request: ConfigWizardRequest,
     app: Option<tauri::AppHandle>,
-) -> Result<std::process::Output, String> {
+) -> Result<std::process::Output, Failure> {
     let ConfigWizardRequest {
         remote_id,
         state: mut wizard_state,
@@ -7866,7 +7854,7 @@ async fn reauthenticate_remote(
     remote_id: String,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     if !state
         .remotes
         .read()
@@ -7882,7 +7870,7 @@ async fn reauthenticate_remote(
         .clone()
         .ok_or("rclone configuration is unavailable")?;
     append_rclone_log(&state, format!("$ rclone config reconnect {remote_id}:"));
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let raw = read_rclone_section(&config, &remote_id)?;
         let provider = raw.get("type").map(String::as_str).unwrap_or_default();
         if !is_oauth_provider(provider) {
@@ -7912,25 +7900,11 @@ async fn reauthenticate_remote(
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-        Err(if detail.is_empty() {
-            "Reauthentication failed".into()
-        } else {
-            detail
-        })
+        Err(Failure::from_rclone(detail))
     })
     .await
-    .map_err(|error| error.to_string())?;
-    if let Err(error) = &result {
-        append_rclone_log(&state, error);
-    }
-    result.map_err(|error| {
-        let message = rclone_user_message(&error);
-        if message.is_empty() {
-            "Reauthentication failed".into()
-        } else {
-            message
-        }
-    })
+    .map_err(|error| error.to_string())?
+    .inspect_err(|failure: &Failure| append_rclone_log(&state, failure.log_text()))
 }
 
 #[tauri::command]
@@ -9002,7 +8976,7 @@ mod tests {
         let step = |name: &str, required: bool| ConfigWizardStep {
             state: "fixture".into(),
             option: serde_json::json!({"Name":name,"Required":required}),
-            error: String::new(),
+            error: None,
             result: String::new(),
         };
         assert_eq!(

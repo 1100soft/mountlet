@@ -26,7 +26,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | --- | --- |
 | `lib.rs` | Everything not listed below: state, settings, remotes, folders, search, offline files, mounts, windows, startup. Being divided |
 | `main.rs` | Command line options before the app starts |
-| `rclone_messages.rs` ✓ | What a person reads when rclone fails |
+| `rclone_messages.rs` ✓ | Why rclone failed (`Failure`), and what a person reads about it |
 | `child_process.rs` | Starting background programs without a console window on Windows |
 | `config_bundle.rs` | Encrypted `.mountlet` export and import |
 | `file_managers.rs` | Finding file managers and opening folders in them |
@@ -46,7 +46,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `add_remote_dialog.ts` | The form for creating and editing a remote |
 | `google_account_dialog.ts` | The shared settings form for a Google account |
 | `google_remotes.ts` | Which remotes share one card |
-| `remote_auth.ts` | OAuth client choices, and the frontend half of `rclone_messages.rs` |
+| `remote_auth.ts` | OAuth client choices, and a temporary second classifier for commands that still return rclone's text |
 | `dialogs.ts` | Dialog frame, focus trap, confirm and prompt, scaled menus |
 | `settings_dialog.ts`, `shortcuts_dialog.ts` | Their dialogs |
 | `shortcuts.ts` | The one list of keyboard shortcuts, and matching |

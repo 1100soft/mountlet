@@ -21,7 +21,22 @@ export function googleAccountValue(value: string): string {
   return account && !account.includes("@") ? `${account}@gmail.com` : account;
 }
 
-/** Password controls use a placeholder for an unchanged stored value. */
+/**
+ * Why a command failed, as `rclone_messages.rs` reports it. `message` is ready to
+ * show. React to `kind`, never to the wording. It is null for Mountlet's own
+ * messages.
+ */
+export interface Failure {
+  kind: string | null;
+  message: string;
+}
+
+export const SIGN_IN_REQUIRED = "signInRequired";
+
+function isFailure(error: unknown): error is Failure {
+  return typeof error === "object" && error !== null && "kind" in error && "message" in error;
+}
+
 const SIGN_IN_MESSAGE = "This remote needs to be signed in.";
 
 function needsSignIn(text: string): boolean {
@@ -52,8 +67,17 @@ function sharedClientNotice(text: string): boolean {
   return /client_id, which is being retired|making-your-own-client-id|shared google (?:photos|drive) client/i.test(text);
 }
 
-/** Turn rclone's log lines into one quiet, actionable result. Notices that do not require a decision are dropped. */
+/**
+ * What to show for an error, and whether signing in would solve it.
+ *
+ * TEMPORARY: everything after the first check classifies text, as
+ * `rclone_messages.rs` does. Some commands still return rclone's output as a
+ * string. Delete that part, and the helpers above that only it uses, when the
+ * last of them returns a `Failure`. The refactoring plan converts each command
+ * with its module, the last by the end of M10. Don't add markers here.
+ */
 export function describeRemoteFailure(error: unknown): { silent: boolean; signIn: boolean; message: string } {
+  if (isFailure(error)) return { silent: false, signIn: error.kind === SIGN_IN_REQUIRED, message: error.message };
   const original = (error instanceof Error ? error.message : String(error ?? "")).trim();
   if (!original) return { silent: true, signIn: false, message: "" };
   if (/connection reset by peer|connection refused|network is unreachable|unexpected eof/i.test(original)) {
@@ -88,6 +112,7 @@ export function describeRemoteFailure(error: unknown): { silent: boolean; signIn
   return { silent: false, signIn: false, message: plainFailure(actionable[actionable.length - 1]) };
 }
 
+/** Password controls use a placeholder for an unchanged stored value. */
 export function authenticationFieldChanged(value: string, previous: string, secret: boolean): boolean {
   if (secret) return Boolean(value && value !== "••••••");
   const normalize = (input: string) => input.trim();

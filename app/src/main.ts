@@ -1,6 +1,6 @@
 import "./style.css";
 import { bindLicenseKeyPaste } from "./license_key_paste.ts";
-import { authenticationFieldChanged, defaultOAuthClient, describeRemoteFailure, OAUTH_REMOTE_TYPES } from "./remote_auth.ts";
+import { authenticationFieldChanged, defaultOAuthClient, describeRemoteFailure, OAUTH_REMOTE_TYPES, SIGN_IN_REQUIRED } from "./remote_auth.ts";
 import { completeStartupSmoke, exportConfigBundle, importConfigBundle, markCrashReported, pullConfigSync, pushConfigSync, startupSmokeEnabled, submitBugReport, unreportedCrash } from "./backend.ts";
 import { changedOfflineRemotes } from "./backend.ts";
 import { refreshNativeTrayMenu } from "./backend.ts";
@@ -911,7 +911,7 @@ function fillBrowserStatus(status: HTMLElement): void {
 }
 
 function applyRemoteAttention(attention: RemoteAttention): void {
-  const failure = describeRemoteFailure(attention.message);
+  const failure = describeRemoteFailure(attention.failure);
   if (failure.silent) return;
   remoteErrors.set(attention.remoteId, failure.message);
   if (failure.signIn || attention.signInAttempt) remotesNeedingSignIn.add(attention.remoteId);
@@ -1064,10 +1064,7 @@ async function runRemoteConfigWizard(remoteId: string, localAuth?: boolean): Pro
   for (let count = 0; count < 64; count += 1) {
     browserAuthWaiting += 1;
     const step = await configWizardStep(remoteId, state, result, localAuth).finally(() => { browserAuthWaiting -= 1; hideBrowserAuthNotice(); });
-    if (step.error) {
-      const failure = describeRemoteFailure(step.error);
-      if (!failure.silent) throw new Error(failure.message);
-    }
+    if (step.error) throw step.error;
     if (!step.state) return true;
     state = step.state;
     const option = step.option;
@@ -1344,7 +1341,11 @@ async function signInToRemote(remoteId: string): Promise<boolean> {
   } catch (error) {
     const failure = describeRemoteFailure(error);
     if (!failure.silent) {
-      const attention = { remoteId, message: failure.message, signInAttempt: true };
+      const attention = {
+        remoteId,
+        failure: { kind: failure.signIn ? SIGN_IN_REQUIRED : null, message: failure.message },
+        signInAttempt: true,
+      };
       applyRemoteAttention(attention);
       void emitRemoteAttention(attention).catch(console.error);
     }
@@ -1385,7 +1386,7 @@ async function changeRemoteMount(remoteId: string, interactive = true): Promise<
           else await showRemoteConfig(remote);
         }
       }
-    } else if (interactive && !failure.silent) await showError("Mount remote", failure.message);
+    } else if (interactive && !failure.silent) await showError("Mount remote", error);
   } finally {
     pendingMounts.delete(remoteId);
     renderRemoteList();

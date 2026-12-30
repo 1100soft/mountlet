@@ -2,13 +2,13 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** the user reviews the style of `rclone_messages.rs`. Then start M03.
+**Next step:** M03.
 
 | Module | Status | Commit |
 | --- | --- | --- |
 | M00 | Verified | The commit that adds `app/scripts/gate.mjs` |
 | M01 | Verified | The commit that adds `app/scripts/test-preview.mjs` |
-| M02 | Verified, style not yet accepted | The commit that adds `rclone_messages.rs` |
+| M02 | Verified | The commit that adds `rclone_messages.rs`, and the six that follow it |
 | M03–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
@@ -17,6 +17,8 @@ Status is one of: not started, in progress, verified, integrated.
 
 - 30 December 2026: worktree, local commits, gate pushes and Cerberus handling agreed. See the
   [working agreement](README.md#2-working-agreement).
+- 30 December 2026, after a review of M02: obvious, uncomplicated bugs may be fixed when found. rclone errors get a
+  typed failure, which changes some error values and texts. See [the plan](README.md#5-how-each-module-is-done).
 
 ## M00, verified, 30 December 2026
 
@@ -48,13 +50,24 @@ Changed: 11 functions moved from `lib.rs` to `rclone_messages.rs`, then simplifi
 shorter. Added the code map and `docs/history/`. Corrected the Google wording in three documents.
 Checks: full gate passes, same 51 Rust tests. Old and new code gave the same result for 3 million generated logs that
 together produce every message; four inserted faults were detected.
-Bugs: open, number 7 in [Open bugs](#open-bugs). It is older than this work and was kept as it is.
+Bugs: padded `ERROR :` was not recognized. Fixed after the review.
 Kept in `lib.rs`: `unmount_user_message`, which reads the process state. It moves with the mounts in M10.
-Next: M03, after the style is accepted.
+Next: the review.
+
+## M02 review, verified, 30 December 2026
+
+Changed: one named test per behavior, with labelled rclone output (captured, reported, observed or constructed). Four
+parser faults fixed, each in its own commit. Folder refresh, mounting, sign-in and the wizard now send a `Failure` with
+a kind; no caller of these reads the wording. Unknown rclone errors get a general message and stay in the log.
+Checks: full gate passes. Each new parser case failed before its fix. New preview scenario: the kind decides about
+signing in, not the wording.
+Still open: 15 functions return rclone's text, so the text classifier in `remote_auth.ts` stays until they are converted.
+Not run: real Google, Apple and Windows error output; those cases are reported or constructed.
+Next: M03.
 
 ## Open bugs
 
-Fix these after the refactoring, each in its own commit with a test.
+Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
 
 1. `save_remote_order_file` adds one more `order` line for each remote on every reorder. Mountlet reads the file
    correctly, but it grows and is no longer valid TOML. The reorder test accepts duplicates; tighten it with the fix.
@@ -65,8 +78,6 @@ Fix these after the refactoring, each in its own commit with a test.
 5. `renderRemoteList` replaces the focused card when a usage reply arrives, so the focus falls back to the page. Arrow
    keys still work.
 6. `png` is an unused dependency on macOS (`app/src-tauri/Cargo.toml`).
-7. rclone writes `ERROR :` with a space, but `without_log_prefix` in `rclone_messages.rs` expects `ERROR:`. Some messages
-   therefore start with "ERROR : ".
 
 ## Entry format
 

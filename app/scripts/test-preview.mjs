@@ -33,6 +33,7 @@ function fakeNative(options) {
   // Each usage reply redraws the remote list and drops the focus from its card.
   // Held by default, so that this happens only in the scenario about usage.
   const held = new Map(["alpha", "beta", "gamma"].map(id => [`refresh_remote_usage:${id}`, { calls: Infinity, waiting: [] }]));
+  const failures = new Map();
   let nextId = 1;
   const remotes = [["alpha", "drive", "Drive"], ["beta", "dropbox", "Dropbox"], ["gamma", "onedrive", "OneDrive"]]
     .map(([id, provider, providerLabel]) => ({
@@ -98,8 +99,9 @@ function fakeNative(options) {
     async invoke(command, args) {
       if (command === "plugin:event|listen") { const id = nextId++; listeners.push({ id, event: args.event, handler: args.handler }); return id; }
       calls.push({ command, args: structuredClone(args ?? null), subject: subject(args) });
-      const reply = structuredClone(replies[command]?.(args) ?? null);
       const key = `${command}:${subject(args)}`;
+      if (failures.has(key)) throw structuredClone(failures.get(key));
+      const reply = structuredClone(replies[command]?.(args) ?? null);
       const hold = held.get(key);
       if (hold?.calls) { hold.calls -= 1; await new Promise(release => hold.waiting.push(release)); }
       return reply;
@@ -108,6 +110,7 @@ function fakeNative(options) {
   localStorage.setItem("mountlet-add-remote-tutorial-seen", "1");
   window.fake = {
     calls, deliver,
+    fail(key, error) { failures.set(key, error); },
     // Holds back the next reply only, so that a newer request can overtake it.
     hold(key) { held.set(key, { calls: 1, waiting: [] }); },
     waiting(key) { return held.get(key)?.waiting.length ?? 0; },
@@ -292,6 +295,27 @@ test("reopening from the tray restores the last owner of the focus", {}, async p
   await page.key("f");
   await page.run(() => window.fake.deliver("restore-keyboard-focus", true));
   await page.until({ focus: "card:beta" });
+});
+
+test("the kind of a failure decides about signing in, not its wording", {}, async page => {
+  const shown = () => page.run(() => ({
+    signIn: Boolean(document.querySelector(".browser-sign-in-layer")),
+    status: document.querySelector(".browser-status-text")?.textContent,
+    dialog: document.querySelector(".modal-dialog:not(.browser-sign-in-dialog)")?.textContent ?? "",
+  }));
+  const attention = (kind, message) => page.run(failure => window.fake.deliver("remote-attention", { remoteId: "alpha", failure }), { kind, message });
+  await attention(null, "Fixture: unauthorized, token expired");
+  await page.settle();
+  assert.deepEqual(await shown(), { signIn: false, status: "Fixture: unauthorized, token expired", dialog: "" });
+  await page.run(() => window.fake.fail("toggle_mount:alpha", { kind: "mountFolderNotEmpty", message: "Fixture: invalid token" }));
+  await page.click(".mount-toggle");
+  await page.settle();
+  const failed = await shown();
+  assert(!failed.signIn && failed.dialog.includes("Fixture: invalid token"), JSON.stringify(failed));
+  await page.key("Escape");
+  await attention("signInRequired", "Fixture: plain words");
+  await page.settle();
+  assert.equal((await shown()).signIn, true);
 });
 
 const main = { mode: "multiple" };

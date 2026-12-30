@@ -1,97 +1,348 @@
-//! Turns rclone output into the one sentence that a person sees.
+//! Turns the output of a failed rclone command into a [`Failure`]: what went
+//! wrong, and the one sentence that a person sees.
 //!
 //! Folder refresh, mounting, sign-in and the setup wizard pass rclone's errors
 //! through here before they reach the WebView. The raw text belongs in the rclone
 //! log, which **Show rclone output** displays.
 //!
-//! These functions only map text to text. Keep them free of state, files and
+//! Code that reacts to a failure uses its [`FailureKind`], never its wording. All
+//! wording is in [`FailureKind::message`].
+//!
+//! These functions only map text to values. Keep them free of state, files and
 //! processes, so that every message can be tested with a literal.
 //!
-//! `src/remote_auth.ts` classifies the same text again in the frontend, because
-//! some errors reach it unchanged. Change the markers in both files. The frontend
-//! also recognizes [`SIGN_IN_REQUIRED`] and offers to sign in, so its wording is
-//! part of the contract.
+//! Other commands still return rclone's text unchanged. For them,
+//! `describeRemoteFailure` in `src/remote_auth.ts` holds a second, temporary
+//! classifier. Delete it when the last of these commands returns a [`Failure`].
 
-const SIGN_IN_REQUIRED: &str = "This remote needs to be signed in.";
+use serde::{ser::SerializeStruct, Serialize, Serializer};
 
-/// Any of these means that the saved session is missing, expired or refused.
-const SIGN_IN_MARKERS: [&str; 18] = [
-    "empty token",
-    "rclone config reconnect",
-    "needs to be signed in",
-    "invalid_grant",
-    "unauthorized",
-    "unauthorised",
-    "login required",
-    "token expired",
-    "token invalid",
-    "invalid token",
-    "expired token",
-    "invalid credentials",
-    "invalid global session",
-    "missing x-apple-webauth-token cookie",
-    "invalidcredentials",
-    "interaction_required",
-    "authentication required",
-    "authentication is required",
+/// Why an operation failed. The frontend receives `{ kind, message }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// `output` is rclone's own text. It is for the log and is never sent.
+    Rclone { kind: FailureKind, output: String },
+    /// A sentence that Mountlet wrote itself, so nothing has to be recognized.
+    Mountlet(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum FailureKind {
+    SignInRequired,
+    WrongVerificationCode,
+    SignInAlreadyOpen,
+    BrowserSignInUnsupported,
+    ConnectionInterrupted,
+    TimedOut,
+    TooManyRequests,
+    GooglePhotosQuota,
+    ApiDisabled,
+    ServiceError,
+    ServiceTypeMissing,
+    RemoteNotConfigured,
+    ServiceNotSupported,
+    NotFound,
+    PermissionDenied,
+    StorageFull,
+    MountFolderNotEmpty,
+    MountSupportMissing,
+    MountProcessEnded,
+    IcloudConnectionDropped,
+    IcloudAccessNotGranted,
+    IcloudSessionRejected,
+    IcloudFilesUnavailable,
+    /// The output holds only information that asks for no decision.
+    OnlyNotices,
+    NoOutput,
+    Unrecognized,
+}
+
+impl FailureKind {
+    fn message(self) -> &'static str {
+        match self {
+            Self::SignInRequired => "This remote needs to be signed in.",
+            Self::WrongVerificationCode => "That verification code was incorrect. Try signing in again with a new code.",
+            Self::SignInAlreadyOpen => "Sign-in is already open in the browser. Finish that, then try again.",
+            Self::BrowserSignInUnsupported => "This service doesn't use browser sign-in. Change it from its settings instead.",
+            Self::ConnectionInterrupted => "The connection to the cloud service was interrupted. Check your network and try again.",
+            Self::TimedOut => "The cloud service took too long to answer. Check your network and try again.",
+            Self::TooManyRequests => "The cloud service is limiting requests at the moment. Wait a few minutes, then try again.",
+            Self::GooglePhotosQuota => "Google Photos API request quota is exhausted. Google resets the quota daily; try again after the reset or raise the Photos Library API quota for this OAuth client.",
+            Self::ApiDisabled => "The Google project of this remote's OAuth client doesn't have the required API turned on. Turn it on in Google Cloud, or choose another client in settings.",
+            Self::ServiceError => "The cloud service couldn't complete the request. Try again.",
+            Self::ServiceTypeMissing => "This remote has no service type, so it can't be signed in again.",
+            Self::RemoteNotConfigured => "This remote is missing from the saved configuration.",
+            Self::ServiceNotSupported => "This remote's service is not supported.",
+            Self::NotFound => "The file or folder was not found. It may have been moved or deleted.",
+            Self::PermissionDenied => "Access was denied. Check the permissions of the file or folder.",
+            Self::StorageFull => "There is not enough free space.",
+            Self::MountFolderNotEmpty => "The mount folder is not empty. Move its files elsewhere, then mount again.",
+            Self::MountSupportMissing => "The system component for mounting drives is missing. See Show rclone output for details.",
+            Self::MountProcessEnded => "The mount process quit before the drive was available.",
+            Self::IcloudConnectionDropped => "Apple accepted the verification code, but the connection dropped while checking file access. Check your connection and try again.",
+            Self::IcloudAccessNotGranted => "Apple accepted verification but did not grant file access. Open iCloud.com, open the affected service, and approve any access request on your trusted device before retrying.",
+            Self::IcloudSessionRejected => "Apple accepted verification but rejected the session when Mountlet tried to open your files. Check that the same service opens on iCloud.com before trying again.",
+            Self::IcloudFilesUnavailable => "Apple verification finished, but Mountlet could not list your iCloud files. Check that the same service opens on iCloud.com before trying again.",
+            Self::OnlyNotices | Self::NoOutput => "rclone stopped without giving a reason. Try again.",
+            Self::Unrecognized => "rclone reported a problem that Mountlet doesn't recognize. See Show rclone output for details.",
+        }
+    }
+}
+
+/// Lower-case text that identifies a kind.
+///
+/// The first match wins. The order matters where a comment says so.
+const MARKERS: &[(FailureKind, &[&str])] = &[
+    // Before the sign-in markers: rclone can advise a new sign-in here, which
+    // would need the same connection.
+    (
+        FailureKind::ConnectionInterrupted,
+        &[
+            "connection reset by peer",
+            "connection refused",
+            "network is unreachable",
+            "unexpected eof",
+            "no such host",
+            "no route to host",
+            "i/o timeout",
+            "handshake timeout",
+            "context deadline exceeded",
+            "temporary failure in name resolution",
+            // Windows words these errors in its own way.
+            "forcibly closed by the remote host",
+            "actively refused it",
+        ],
+    ),
+    // The saved session is missing, expired or refused.
+    (
+        FailureKind::SignInRequired,
+        &[
+            "empty token",
+            "rclone config reconnect",
+            "invalid_grant",
+            "unauthorized",
+            "unauthorised",
+            "login required",
+            "token expired",
+            "token invalid",
+            "invalid token",
+            "expired token",
+            "invalid access token",
+            "expired access token",
+            "invalid refresh token",
+            "expired refresh token",
+            "invalid trust token",
+            "expired trust token",
+            "invalid icloud trust token",
+            "expired icloud trust token",
+            "invalid credentials",
+            "invalidcredentials",
+            "invalid global session",
+            WEB_AUTH_COOKIE,
+            "interaction_required",
+            "authentication required",
+            "authentication is required",
+        ],
+    ),
+    // Port 53682 belongs to the sign-in that is still waiting.
+    (
+        FailureKind::SignInAlreadyOpen,
+        &[
+            "address already in use",
+            "only one usage of each socket address",
+        ],
+    ),
+    (
+        FailureKind::BrowserSignInUnsupported,
+        &["doesn't support reconnect", "does not support reconnect"],
+    ),
+    (
+        FailureKind::ServiceTypeMissing,
+        &["couldn't find type field", "could not find type field"],
+    ),
+    (
+        FailureKind::RemoteNotConfigured,
+        &["didn't find section", "did not find section"],
+    ),
+    (
+        FailureKind::ServiceNotSupported,
+        &["couldn't find backend", "didn't find backend"],
+    ),
+    (FailureKind::ApiDisabled, &["accessnotconfigured"]),
+    (
+        FailureKind::TooManyRequests,
+        &[
+            "ratelimitexceeded",
+            "resource_exhausted",
+            "quota exceeded",
+            "too many requests",
+        ],
+    ),
+    (
+        FailureKind::StorageFull,
+        &[
+            "no space left on device",
+            "not enough space on the disk",
+            "storagequotaexceeded",
+        ],
+    ),
+    (FailureKind::MountFolderNotEmpty, &["is not empty, use"]),
+    // Before `NotFound`: a missing program is also a file that was not found.
+    (
+        FailureKind::MountSupportMissing,
+        &[
+            "executable file not found",
+            "fuse device not found",
+            "cannot find fuse",
+            "cannot find winfsp",
+        ],
+    ),
+    (
+        FailureKind::NotFound,
+        &[
+            "directory not found",
+            "object not found",
+            "file not found",
+            "no such file or directory",
+            "cannot find the file specified",
+            "cannot find the path specified",
+        ],
+    ),
+    (
+        FailureKind::PermissionDenied,
+        &[
+            "permission denied",
+            "access is denied",
+            "insufficientpermissions",
+            "insufficientfilepermissions",
+            ", forbidden",
+        ],
+    ),
+    // Last: the web response can name one of the causes above.
+    (
+        FailureKind::ServiceError,
+        &[
+            "http error",
+            "returned body:",
+            "validate2facode",
+            "requestpcs(",
+        ],
+    ),
 ];
+
+const WEB_AUTH_COOKIE: &str = "missing x-apple-webauth-token cookie";
 
 fn contains_any(text: &str, markers: &[&str]) -> bool {
     markers.iter().any(|marker| text.contains(marker))
 }
 
-/// Translates the output of a failed rclone command.
-///
-/// Returns an empty string if the output holds only notices that need no
-/// decision. Each caller then chooses between staying silent and a general
-/// message.
-///
-/// Only the last error decides, because rclone states the final cause last.
-/// Errors before it can come from attempts that rclone repeated successfully.
-pub(crate) fn rclone_user_message(raw: &str) -> String {
-    if raw.trim().is_empty() {
-        return "The remote could not be opened.".into();
+impl Failure {
+    /// Classifies the output of a failed rclone command.
+    ///
+    /// Only the last error decides, because rclone states the final cause last.
+    /// Errors before it can come from attempts that rclone repeated successfully.
+    pub(crate) fn from_rclone(output: impl Into<String>) -> Self {
+        let output = output.into();
+        let records = records(&output);
+        let cause = records
+            .iter()
+            .filter(|record| !is_notice(record))
+            .map(|record| without_log_prefix(record))
+            .rfind(|message| !message.is_empty() && !is_daemon_status(message));
+        let kind = if let Some(message) = cause {
+            recognize(message)
+        } else if records.iter().any(|record| is_daemon_status(record)) {
+            FailureKind::MountProcessEnded
+        } else if records.is_empty() {
+            FailureKind::NoOutput
+        } else {
+            FailureKind::OnlyNotices
+        };
+        Self::Rclone { kind, output }
     }
-    let records = records(raw);
-    let cause = records
-        .iter()
-        .filter(|record| !is_notice(record))
-        .map(|record| without_log_prefix(record))
-        .rfind(|message| !message.is_empty() && !is_daemon_status(message));
-    if let Some(message) = cause {
-        return known_failure(message).unwrap_or(message).to_string();
+
+    /// `None` for Mountlet's own messages.
+    pub(crate) fn kind(&self) -> Option<FailureKind> {
+        match self {
+            Self::Rclone { kind, .. } => Some(*kind),
+            Self::Mountlet(_) => None,
+        }
     }
-    if records.iter().any(|record| is_daemon_status(record)) {
-        return "The mount process quit before the drive was available.".into();
+
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Rclone { kind, .. } => kind.message(),
+            Self::Mountlet(message) => message,
+        }
     }
-    String::new()
+
+    /// The most detailed text, for the rclone log.
+    pub(crate) fn log_text(&self) -> &str {
+        match self {
+            Self::Rclone { output, .. } => output,
+            Self::Mountlet(message) => message,
+        }
+    }
+
+    /// Explains why files are unavailable although Apple accepted the sign-in.
+    ///
+    /// Only for the listing that follows a successful iCloud verification. The
+    /// person has just entered a code, so "sign in again" would be misleading.
+    pub(crate) fn after_icloud_verification(self) -> Self {
+        let output = self.log_text().to_string();
+        // PCS is the extra approval of Advanced Data Protection. It is given on a
+        // trusted device, not with the verification code.
+        let needs_approval = contains_any(
+            &output.to_ascii_lowercase(),
+            &["requestpcs", "missing pcs cookies", WEB_AUTH_COOKIE],
+        );
+        let kind = match self.kind() {
+            Some(FailureKind::ConnectionInterrupted | FailureKind::TimedOut) => {
+                FailureKind::IcloudConnectionDropped
+            }
+            _ if needs_approval => FailureKind::IcloudAccessNotGranted,
+            Some(FailureKind::SignInRequired) => FailureKind::IcloudSessionRejected,
+            _ => FailureKind::IcloudFilesUnavailable,
+        };
+        Self::Rclone { kind, output }
+    }
 }
 
-/// Explains why files are unavailable although Apple accepted the sign-in.
-///
-/// Only for the listing that follows a successful iCloud verification. The person
-/// has just entered a code, so "sign in again" alone would be misleading.
-pub(crate) fn icloud_access_message(error: &str) -> String {
-    let text = error.to_ascii_lowercase();
-    if connection_interrupted(&text) || text.contains("timed out") {
-        "Apple accepted the verification code, but the connection dropped while checking file access. Check your connection and try again."
-    } else if contains_any(
-        &text,
-        &[
-            "requestpcs",
-            "missing pcs cookies",
-            "missing x-apple-webauth-token cookie",
-        ],
-    ) {
-        // PCS is the extra approval of Advanced Data Protection. It is given on
-        // a trusted device, not with the verification code.
-        "Apple accepted verification but did not grant file access. Open iCloud.com, open the affected service, and approve any access request on your trusted device before retrying."
-    } else if needs_sign_in(error) {
-        "Apple accepted verification but rejected the session when Mountlet tried to open your files. Check that the same service opens on iCloud.com before trying again."
-    } else {
-        "Apple verification finished, but Mountlet could not list your iCloud files. Check that the same service opens on iCloud.com before trying again."
+/// For errors of Mountlet itself. Pass rclone's text to [`Failure::from_rclone`].
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::Mountlet(message)
     }
-    .into()
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Self::Mountlet(message.into())
+    }
+}
+
+impl Serialize for Failure {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut value = serializer.serialize_struct("Failure", 2)?;
+        value.serialize_field("kind", &self.kind())?;
+        value.serialize_field("message", self.message())?;
+        value.end()
+    }
+}
+
+fn recognize(message: &str) -> FailureKind {
+    let text = message.to_ascii_lowercase();
+    // -21669 is Apple's code for a wrong two-factor code.
+    if text.contains("incorrect verification code")
+        || (text.contains("validate2facode") && text.contains("-21669"))
+    {
+        return FailureKind::WrongVerificationCode;
+    }
+    MARKERS
+        .iter()
+        .find(|(_, markers)| contains_any(&text, markers))
+        .map_or(FailureKind::Unrecognized, |(kind, _)| *kind)
 }
 
 /// Whether this line shows that rclone now waits for a sign-in in the browser.
@@ -105,25 +356,6 @@ pub(crate) fn browser_auth_line(line: &str) -> bool {
             "log in and authorize rclone",
         ],
     )
-}
-
-/// Expects lower-case text.
-fn connection_interrupted(text: &str) -> bool {
-    contains_any(
-        text,
-        &[
-            "connection reset by peer",
-            "connection refused",
-            "network is unreachable",
-            "unexpected eof",
-        ],
-    )
-}
-
-fn needs_sign_in(record: &str) -> bool {
-    let text = record.to_ascii_lowercase();
-    contains_any(&text, &SIGN_IN_MARKERS)
-        || (text.contains("trust token") && contains_any(&text, &["invalid", "expired"]))
 }
 
 /// Splits output into log records.
@@ -267,44 +499,6 @@ fn is_daemon_status(message: &str) -> bool {
     )
 }
 
-/// The first match wins, so the order matters. Others are shown as they are.
-fn known_failure(message: &str) -> Option<&'static str> {
-    let text = message.to_ascii_lowercase();
-    let has = |markers: &[&str]| contains_any(&text, markers);
-    // -21669 is Apple's code for a wrong two-factor code.
-    if has(&["incorrect verification code"]) || (has(&["validate2facode"]) && has(&["-21669"])) {
-        Some("That verification code was incorrect. Try signing in again with a new code.")
-    } else if connection_interrupted(&text) {
-        // Before the sign-in check: rclone can advise a new sign-in here, which
-        // would need the same connection.
-        Some("The connection to the cloud service was interrupted. Check your network and try again.")
-    } else if needs_sign_in(&text) {
-        // Before the web response check: the response can name the reason.
-        Some(SIGN_IN_REQUIRED)
-    } else if has(&[
-        "http error",
-        "returned body:",
-        "validate2facode",
-        "requestpcs(",
-    ]) {
-        // Responses from a web service are technical and can contain private data.
-        Some("The cloud service couldn't complete the request. Try again.")
-    } else if has(&["address already in use"]) {
-        // Port 53682 belongs to the sign-in that is still waiting.
-        Some("Sign-in is already open in the browser. Finish that, then try again.")
-    } else if has(&["doesn't support reconnect", "does not support reconnect"]) {
-        Some("This service doesn't use browser sign-in. Change it from its settings instead.")
-    } else if has(&["couldn't find type field", "could not find type field"]) {
-        Some("This remote has no service type, so it can't be signed in again.")
-    } else if has(&["didn't find section", "did not find section"]) {
-        Some("This remote is missing from the saved configuration.")
-    } else if has(&["couldn't find backend", "didn't find backend"]) {
-        Some("This remote's service is not supported.")
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! Where each rclone text comes from:
@@ -315,12 +509,11 @@ mod tests {
     //! - *Observed*: seen in Mountlet by a developer. The exact output was not kept.
     //! - *Constructed*: written for the test, because no real text was available.
 
-    use super::*;
+    use super::{FailureKind::*, *};
 
-    const SIGN_IN: &str = "This remote needs to be signed in.";
-    const INTERRUPTED: &str =
-        "The connection to the cloud service was interrupted. Check your network and try again.";
-    const SERVICE_REFUSED: &str = "The cloud service couldn't complete the request. Try again.";
+    fn kind(output: &str) -> FailureKind {
+        Failure::from_rclone(output).kind().unwrap()
+    }
 
     /// Captured: `lsjson` on a Google Drive remote without a token.
     const EMPTY_TOKEN: &str = r#"2026/12/30 21:58:06 NOTICE: nodrive: This remote uses rclone's shared Google Drive client_id, which is being retired and will stop working during 2026. Create your own client_id to avoid interruption: https://rclone.org/drive/#making-your-own-client-id
@@ -383,14 +576,14 @@ Use "rclone help backends" for a list of supported services.
 2026/12/30 21:58:17 NOTICE: Failed to copy: open /home/mountlet-test/dst/a.txt.64957beb.partial: permission denied"#;
 
     #[test]
-    fn padded_level_is_removed() {
-        let first = COPY_DENIED.lines().next().unwrap();
-        assert_eq!(
-            rclone_user_message(first),
-            "a.txt: Failed to copy: open /home/mountlet-test/dst/a.txt.64957beb.partial: permission denied"
-        );
-        // Constructed: rclone pads INFO and DEBUG as well.
-        assert_eq!(rclone_user_message("INFO  : a.txt: Copied (new)"), "");
+    fn padded_level_is_recognized() {
+        // Constructed: rclone pads INFO and DEBUG as well as ERROR.
+        for (level, expected) in [("INFO  ", OnlyNotices), ("ERROR ", PermissionDenied)] {
+            assert_eq!(
+                kind(&format!("{level}: a.txt: permission denied")),
+                expected
+            );
+        }
     }
 
     /// Captured: `lsjson` on a folder that does not exist.
@@ -400,8 +593,7 @@ Use "rclone help backends" for a list of supported services.
     #[test]
     fn failure_at_notice_level_is_reported() {
         // The line that rclone ends with, also when it logged no error before.
-        let last = FOLDER_MISSING.lines().last().unwrap();
-        assert!(rclone_user_message(last).ends_with("directory not found"));
+        assert_eq!(kind(FOLDER_MISSING.lines().last().unwrap()), NotFound);
     }
 
     /// Constructed: the message is from topic 2788 (reported). The layout with
@@ -436,16 +628,21 @@ Use "rclone help backends" for a list of supported services.
 
     #[test]
     fn continuation_lines_belong_to_their_record() {
-        let message = rclone_user_message(API_DISABLED);
-        assert!(
-            message.contains("has not been used in project"),
-            "{message}"
+        // The reason is on the last line, and the level on the first.
+        assert_eq!(kind(API_DISABLED), ApiDisabled);
+        assert_eq!(
+            kind(&API_DISABLED.replace("ERROR :", "DEBUG :")),
+            OnlyNotices
         );
     }
 
     #[test]
     fn command_help_is_never_the_cause() {
-        assert_eq!(rclone_user_message(UNKNOWN_FLAG), "unknown flag: --badflag");
+        assert_eq!(kind(UNKNOWN_FLAG), Unrecognized);
+        // Help about signing in is not a request to sign in.
+        let (_, help) = RECONNECT_UNSUPPORTED.split_once('\n').unwrap();
+        let help = &help[..help.find("2026/").unwrap()];
+        assert_eq!(kind(help), NoOutput);
     }
 
     /// Reported: topic 29779, a request that rclone then repeated. The date is
@@ -459,20 +656,21 @@ Use "rclone help backends" for a list of supported services.
     #[test]
     fn recovered_connection_does_not_hide_the_final_cause() {
         for recovered in [RESET_THEN_RETRIED, ATTEMPT_RESET] {
-            assert_eq!(
-                rclone_user_message(&format!("{recovered}\n{EMPTY_TOKEN}")),
-                SIGN_IN
-            );
-            assert!(rclone_user_message(&format!("{recovered}\n{COPY_DENIED}"))
-                .ends_with("permission denied"));
+            for (last, expected) in [
+                (EMPTY_TOKEN, SignInRequired),
+                (COPY_DENIED, PermissionDenied),
+                (UNKNOWN_FLAG, Unrecognized),
+            ] {
+                assert_eq!(kind(&format!("{recovered}\n{last}")), expected);
+            }
         }
     }
 
     #[test]
     fn earlier_web_response_does_not_hide_the_final_cause() {
-        assert!(
-            rclone_user_message(&format!("{MISSING_PCS_COOKIES}\n{COPY_DENIED}"))
-                .ends_with("permission denied")
+        assert_eq!(
+            kind(&format!("{MISSING_PCS_COOKIES}\n{COPY_DENIED}")),
+            PermissionDenied
         );
     }
 
@@ -480,42 +678,39 @@ Use "rclone help backends" for a list of supported services.
     fn debug_line_about_a_token_does_not_ask_for_sign_in() {
         // Reported: topic 30314. rclone then asks for a new token by itself.
         let ignored = "2022/04/20 20:48:03 DEBUG : GoogleDrive: Loaded invalid token from config file - ignoring";
-        assert!(rclone_user_message(&format!("{ignored}\n{FOLDER_MISSING}"))
-            .ends_with("directory not found"));
+        assert_eq!(kind(&format!("{ignored}\n{FOLDER_MISSING}")), NotFound);
     }
 
     #[test]
     fn lost_connection_wins_over_sign_in_advice_in_the_same_record() {
         // Constructed: signing in would need the same connection.
         assert_eq!(
-            rclone_user_message(
+            kind(
                 r#"2026/12/30 21:58:16 CRITICAL: couldn't fetch token - maybe it has expired? - refresh with "rclone config reconnect x:": dial tcp: connection refused"#
             ),
-            INTERRUPTED
+            ConnectionInterrupted
         );
     }
 
     #[test]
     fn missing_token_asks_for_sign_in() {
-        assert_eq!(rclone_user_message(EMPTY_TOKEN), SIGN_IN);
+        assert_eq!(kind(EMPTY_TOKEN), SignInRequired);
     }
 
     #[test]
     fn records_joined_without_a_line_break_are_separated() {
-        assert_eq!(
-            rclone_user_message(&EMPTY_TOKEN.replace('\n', " ")),
-            SIGN_IN
-        );
+        assert_eq!(kind(&EMPTY_TOKEN.replace('\n', " ")), SignInRequired);
     }
 
     #[test]
-    fn retirement_notice_alone_reports_nothing() {
-        assert_eq!(rclone_user_message(RETIREMENT_NOTICE), "");
+    fn output_without_an_error_is_told_apart() {
+        assert_eq!(kind(RETIREMENT_NOTICE), OnlyNotices);
+        assert_eq!(kind(" \n"), NoOutput);
     }
 
     #[test]
     fn revoked_token_asks_for_sign_in() {
-        assert_eq!(rclone_user_message(REVOKED_TOKEN), SIGN_IN);
+        assert_eq!(kind(REVOKED_TOKEN), SignInRequired);
     }
 
     #[test]
@@ -525,7 +720,7 @@ Use "rclone help backends" for a list of supported services.
             r#"ERROR : error listing: HTTP error 421 (421 Misdirected Request) returned body: "{\"reason\":\"Invalid global session\",\"error\":2}""#,
             "requestPCS(iclouddrive): Missing X-APPLE-WEBAUTH-TOKEN cookie",
         ] {
-            assert_eq!(rclone_user_message(raw), SIGN_IN, "{raw}");
+            assert_eq!(kind(raw), SignInRequired, "{raw}");
         }
     }
 
@@ -533,32 +728,30 @@ Use "rclone help backends" for a list of supported services.
     fn missing_icloud_trust_token_asks_for_sign_in() {
         // Captured: `lsjson` on an iCloud remote that was never signed in.
         assert_eq!(
-            rclone_user_message(
+            kind(
                 r#"2026/12/30 21:58:17 CRITICAL: Failed to create file system for "icl:": missing icloud trust token: try refreshing it with "rclone config reconnect icl:""#
             ),
-            SIGN_IN
+            SignInRequired
         );
     }
 
     #[test]
     fn service_response_is_not_shown() {
-        assert_eq!(rclone_user_message(MISSING_PCS_COOKIES), SERVICE_REFUSED);
+        assert_eq!(kind(MISSING_PCS_COOKIES), ServiceError);
         // Constructed: a status without a reason does not ask for sign-in.
         assert_eq!(
-            rclone_user_message("ERROR : HTTP error 421 (421 Misdirected Request)"),
-            SERVICE_REFUSED
+            kind("ERROR : HTTP error 421 (421 Misdirected Request)"),
+            ServiceError
         );
     }
 
     #[test]
     fn lost_connection_is_not_a_sign_in_problem() {
-        assert_eq!(rclone_user_message(OFFLINE), INTERRUPTED);
+        assert_eq!(kind(OFFLINE), ConnectionInterrupted);
         // Observed.
         assert_eq!(
-            rclone_user_message(
-                "authSRPInit: Post https://idmsa.apple.com: connection reset by peer"
-            ),
-            INTERRUPTED
+            kind("authSRPInit: Post https://idmsa.apple.com: connection reset by peer"),
+            ConnectionInterrupted
         );
     }
 
@@ -566,88 +759,149 @@ Use "rclone help backends" for a list of supported services.
     fn wrong_verification_code_is_named() {
         // Observed.
         assert_eq!(
-            rclone_user_message(
-                "validate2FACode failed: HTTP error 400\nIncorrect Verification Code"
-            ),
-            "That verification code was incorrect. Try signing in again with a new code."
+            kind("validate2FACode failed: HTTP error 400\nIncorrect Verification Code"),
+            WrongVerificationCode
         );
     }
 
     #[test]
     fn busy_sign_in_port_names_the_open_sign_in() {
-        assert_eq!(
-            rclone_user_message(PORT_BUSY),
-            "Sign-in is already open in the browser. Finish that, then try again."
-        );
+        assert_eq!(kind(PORT_BUSY), SignInAlreadyOpen);
     }
 
     #[test]
     fn service_without_browser_sign_in_is_named() {
-        assert_eq!(
-            rclone_user_message(RECONNECT_UNSUPPORTED),
-            "This service doesn't use browser sign-in. Change it from its settings instead."
-        );
+        assert_eq!(kind(RECONNECT_UNSUPPORTED), BrowserSignInUnsupported);
     }
 
     #[test]
     fn incomplete_configuration_is_named() {
         // Captured: `lsjson` on an unknown remote and on an unknown service.
         assert_eq!(
-            rclone_user_message(
+            kind(
                 r#"2026/12/30 21:58:17 CRITICAL: Failed to create file system for "missing:": didn't find section in config file ("missing")"#
             ),
-            "This remote is missing from the saved configuration."
+            RemoteNotConfigured
         );
         assert_eq!(
-            rclone_user_message(
+            kind(
                 r#"2026/12/30 21:58:17 CRITICAL: Failed to create file system for "weird:": didn't find backend called "nosuchbackend""#
             ),
-            "This remote's service is not supported."
+            ServiceNotSupported
         );
     }
 
     #[test]
     fn mount_failure_names_the_cause_instead_of_the_daemon() {
-        assert_eq!(
-            rclone_user_message(MOUNT_NOT_EMPTY),
-            r#"failed to mount FUSE fs: "/home/mountlet-test/mnt" is not empty, use --allow-non-empty to mount anyway"#
-        );
+        assert_eq!(kind(MOUNT_NOT_EMPTY), MountFolderNotEmpty);
     }
 
     #[test]
     fn daemon_status_is_used_if_no_cause_remains() {
         // Captured: the last two lines of `MOUNT_NOT_EMPTY`.
         let (_, status) = MOUNT_NOT_EMPTY.split_once('\n').unwrap();
+        assert_eq!(kind(status), MountProcessEnded);
+    }
+
+    #[test]
+    fn mountlet_wording_is_never_classified() {
+        let failure = Failure::from("permission denied: unauthorized");
+        assert_eq!(failure.kind(), None);
+        assert_eq!(failure.message(), "permission denied: unauthorized");
+    }
+
+    #[test]
+    fn missing_mount_support_is_not_a_missing_file() {
+        // Captured: `mount` without `fusermount3`.
         assert_eq!(
-            rclone_user_message(status),
-            "The mount process quit before the drive was available."
+            kind(
+                r#"2026/12/30 22:01:45 CRITICAL: Fatal error: failed to mount FUSE fs: fusermount: exec: "fusermount3": executable file not found in $PATH"#
+            ),
+            MountSupportMissing
         );
     }
 
     #[test]
-    fn mountlet_wording_passes_through() {
-        for message in ["The mounted filesystem could not be released", SIGN_IN] {
-            assert_eq!(rclone_user_message(message), message);
+    fn web_response_can_name_the_cause() {
+        // Constructed.
+        assert_eq!(
+            kind(r#"ERROR : HTTP error 429 (429 Too Many Requests) returned body: "{}""#),
+            TooManyRequests
+        );
+    }
+
+    #[test]
+    fn limits_of_the_service_are_named() {
+        // Reported: topic 11054.
+        assert_eq!(
+            kind("2019/07/29 15:02:23 Failed to copy with 2 errors: last error was: googleapi: Error 403: Forbidden, forbidden"),
+            PermissionDenied
+        );
+        // Constructed.
+        assert_eq!(
+            kind("ERROR : googleapi: Error 403: User Rate Limit Exceeded., userRateLimitExceeded"),
+            TooManyRequests
+        );
+        assert_eq!(
+            kind("ERROR : a.txt: Failed to copy: write /home/x/a.txt: no space left on device"),
+            StorageFull
+        );
+    }
+
+    #[test]
+    fn frontend_receives_the_kind_and_the_wording_only() {
+        // `scripts/test-remote-auth.mjs` reads the same shape.
+        assert_eq!(
+            serde_json::to_string(&Failure::from_rclone(EMPTY_TOKEN)).unwrap(),
+            r#"{"kind":"signInRequired","message":"This remote needs to be signed in."}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Failure::from("Remote not found")).unwrap(),
+            r#"{"kind":null,"message":"Remote not found"}"#
+        );
+        // rclone's own words can contain private data.
+        let unknown = Failure::from_rclone(UNKNOWN_FLAG);
+        assert!(!serde_json::to_string(&unknown).unwrap().contains("badflag"));
+        assert_eq!(unknown.log_text(), UNKNOWN_FLAG);
+    }
+
+    #[test]
+    fn every_marker_is_lower_case_and_listed_once() {
+        let all = MARKERS
+            .iter()
+            .flat_map(|(_, markers)| *markers)
+            .collect::<Vec<_>>();
+        for (index, marker) in all.iter().enumerate() {
+            assert_eq!(**marker, marker.to_ascii_lowercase());
+            assert!(!all[..index].contains(marker), "{marker}");
         }
     }
 
     #[test]
     fn icloud_listing_after_verification_names_the_obstacle() {
-        // Constructed, except for `MISSING_PCS_COOKIES`.
+        // Constructed, except for `MISSING_PCS_COOKIES` and `OFFLINE`.
         for (raw, expected) in [
-            (MISSING_PCS_COOKIES, "did not grant file access"),
+            (MISSING_PCS_COOKIES, IcloudAccessNotGranted),
             (
-                "requestPCS(iclouddrive): HTTP error 421",
-                "did not grant file access",
+                "requestPCS(iclouddrive): Missing X-APPLE-WEBAUTH-TOKEN cookie",
+                IcloudAccessNotGranted,
             ),
-            ("Folder listing timed out", "connection dropped"),
-            ("trust token expired", "rejected the session"),
-            ("directory not found", "could not list your iCloud files"),
+            (OFFLINE, IcloudConnectionDropped),
+            ("trust token expired", IcloudSessionRejected),
+            ("directory not found", IcloudFilesUnavailable),
         ] {
-            let message = icloud_access_message(raw);
-            assert!(message.contains(expected), "{raw}: {message}");
-            assert!(!message.contains("HTTP error"), "{raw}: {message}");
+            let failure = Failure::from_rclone(raw).after_icloud_verification();
+            assert_eq!(failure.kind(), Some(expected), "{raw}");
+            assert_eq!(failure.log_text(), raw);
         }
+        let timed_out = Failure::Rclone {
+            kind: TimedOut,
+            output: String::new(),
+        };
+        assert_eq!(
+            timed_out.after_icloud_verification().kind(),
+            Some(IcloudConnectionDropped)
+        );
     }
 
     #[test]

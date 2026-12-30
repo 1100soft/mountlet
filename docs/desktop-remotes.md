@@ -95,14 +95,24 @@ decisions the user can act on in Mountlet. Sign-in recovery must be obvious for
 OAuth providers and iCloud without dumping reconnect command text into the
 browser status line.
 
-**Owners.** Frontend translation and OAuth membership in
-`app/src/remote_auth.ts` (`describeRemoteFailure`); Rust translation in
-`app/src-tauri/src/rclone_messages.rs`; stream capture in
+**Owners.** Classification and wording in
+`app/src-tauri/src/rclone_messages.rs` (`Failure`); OAuth membership in
+`app/src/remote_auth.ts`; stream capture in
 `app/src-tauri/src/lib.rs` (`capture_rclone`); UI wiring in `app/src/main.ts`,
 `app/src/dialogs.ts`, and `app/src/backend.ts`.
 
 **Invariants.**
 
+- Folder refresh, mounting, sign-in and the setup wizard send a typed `Failure`
+  (`kind` and `message`). Code reacts to the kind and never to the wording.
+- The last error that rclone prints decides. Earlier ones can come from attempts
+  that rclone repeated successfully.
+- An error that Mountlet does not recognize gets a general message that points to
+  **Show rclone output**. rclone's own words go to that log only.
+- Mountlet's own messages are never classified.
+- **Temporary:** the other commands still return rclone's text, which
+  `describeRemoteFailure` in `app/src/remote_auth.ts` classifies a second time.
+  Delete that part when the last of them returns a `Failure`.
 - Shared Google client retirement notices alone produce no toast or status
   error.
 - Port `53682` already-in-use maps to “Sign-in is already open in the browser…”
@@ -111,9 +121,9 @@ browser status line.
 - Treat invalid global session and missing `X-APPLE-WEBAUTH-TOKEN` as sign-in
   required. Incorrect verification codes stay non-sign-in actionable messages.
   Generic HTTP/body dumps collapse to a retryable cloud-service failure unless
-  a sign-in marker is present.
-- Connection reset/refused/unreachable/EOF map to an interrupted-connection
-  message rather than a raw OS error.
+  they name a known cause.
+- Lost connections and timeouts map to an interrupted-connection message rather
+  than a raw OS error, also when the same line advises a new sign-in.
 - Prefer the rclone mount child's ERROR/CRITICAL log over the daemon parent's
   “daemon exited with error code …” wrapper. Strip wrapper-only lines when a
   real cause is present; otherwise show that the mount process quit before the
@@ -194,7 +204,7 @@ checks separately.
 ```bash
 (cd app && npm test)
 cargo test --locked --manifest-path app/src-tauri/Cargo.toml \
-  rclone_messages_hide_technical_logs_and_request_sign_in_once
+  rclone_messages
 cargo test --locked --manifest-path app/src-tauri/Cargo.toml \
   icloud_companion_keeps_its_service_and_settings_when_session_changes
 ```

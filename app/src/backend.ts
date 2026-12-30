@@ -1,4 +1,5 @@
 import type { AppSettings, FileEntry, FolderSnapshot, Notice, Preferences, Remote } from "./model.ts";
+import type { Failure } from "./remote_auth.ts";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 
 const inTauri = "__TAURI_INTERNALS__" in window;
@@ -329,7 +330,7 @@ export async function reauthenticateRemote(remoteId: string): Promise<void> {
 export interface ConfigWizardStep {
   state: string;
   option: Record<string, unknown>;
-  error: string;
+  error: Failure | null;
   result: string;
 }
 
@@ -538,7 +539,7 @@ export async function listenRemoteAuthenticated(handler: (remoteIds: string[]) =
 
 export interface RemoteAttention {
   remoteId: string;
-  message: string;
+  failure: Failure;
   signInAttempt?: boolean;
 }
 

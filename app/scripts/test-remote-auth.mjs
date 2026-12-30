@@ -26,6 +26,11 @@ for (const provider of OAUTH_REMOTE_TYPES) {
 assert.equal(googleAccountValue(" user "), "user@gmail.com");
 assert.equal(googleAccountValue(" user@example.com "), "user@example.com");
 assert.equal(googleAccountValue(" "), "");
+// The shape that `frontend_receives_the_kind_and_the_wording_only` in rclone_messages.rs pins down.
+assert.deepEqual(describeRemoteFailure({ kind: "signInRequired", message: "This remote needs to be signed in." }), { silent: false, signIn: true, message: "This remote needs to be signed in." });
+// The wording decides nothing.
+assert.deepEqual(describeRemoteFailure({ kind: null, message: "permission denied: unauthorized" }), { silent: false, signIn: false, message: "permission denied: unauthorized" });
+// Everything below goes with the temporary text classifier in remote_auth.ts.
 const photosLog = `2026/11/25 12:44:54 NOTICE: R Package__Google Photos: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026. Create your own client_id to avoid interruption: https://rclone.org/googlephotos/#making-your-own-client-id 2026/11/25 12:44:54 CRITICAL: Failed to create file system for "R Package__Google Photos:": failed to configure google photos: empty token found - please run "rclone config reconnect R Package__Google Photos:"`;
 assert.deepEqual(describeRemoteFailure(photosLog), { silent: false, signIn: true, message: "This remote needs to be signed in." });
 assert.deepEqual(describeRemoteFailure("2026/11/25 12:44:54 NOTICE: Example: This remote uses rclone's shared Google Photos client_id, which is being retired and will stop working during 2026."), { silent: true, signIn: false, message: "" });
