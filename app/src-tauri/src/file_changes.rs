@@ -230,7 +230,6 @@ pub(crate) async fn upload_local_paths(
     if request.local_paths.is_empty() {
         return Ok(());
     }
-    let destination_root = checked_remote_path(&request.remote_id, &request.destination_path)?;
     let (rclone, config) = state.rclone_command()?;
     tauri::async_runtime::spawn_blocking(move || {
         for local in request.local_paths {
@@ -242,7 +241,10 @@ pub(crate) async fn upload_local_paths(
                 .file_name()
                 .and_then(|value| value.to_str())
                 .ok_or_else(|| format!("Invalid local filename: {local}"))?;
-            let destination = format!("{}/{name}", destination_root.trim_end_matches('/'));
+            let destination = checked_remote_path(
+                &request.remote_id,
+                &format!("{}/{name}", request.destination_path),
+            )?;
             let operation = if source.is_dir() { "copy" } else { "copyto" };
             run_rclone(
                 &rclone,

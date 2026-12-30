@@ -48,8 +48,10 @@ pub(crate) fn checked_remote_path(remote_id: &str, path: &str) -> Result<String,
     }
     let base = remote_source(remote_id);
     let relative = path.trim_matches('/');
-    Ok(if relative.is_empty() {
-        base
+    // After the colon, a slash can mean the root of the server instead of the home
+    // folder, for example with SFTP.
+    Ok(if relative.is_empty() || base.ends_with(':') {
+        format!("{base}{relative}")
     } else {
         format!("{}/{relative}", base.trim_end_matches('/'))
     })
@@ -128,7 +130,11 @@ mod tests {
         assert!(checked_remote_path(" ", "a").is_err());
         assert_eq!(
             checked_remote_path("mountlet-test-remote", "/a..b/c/").unwrap(),
-            "mountlet-test-remote:/a..b/c"
+            "mountlet-test-remote:a..b/c"
+        );
+        assert_eq!(
+            checked_remote_path("mountlet-test-remote", "/").unwrap(),
+            "mountlet-test-remote:"
         );
     }
 
