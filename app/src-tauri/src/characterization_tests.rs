@@ -521,6 +521,25 @@ fn listing_replaces_only_its_own_folder_in_the_index() {
         assert_eq!(names(""), ["z", "a", "b"]);
         store("", &[listed("z", true, 0), listed("c", false, 1)]);
         assert_eq!(names(""), ["z", "c"]);
+        // "z" is gone, and with it what was in it. "zz" only starts like it.
+        store("z/deep", &[listed("z/deep/file", false, 1)]);
+        store("zz", &[listed("zz/file", false, 1)]);
+        store("", &[listed("zz", true, 0), listed("c", false, 1)]);
+        assert!(names("z").is_empty() && names("z/deep").is_empty());
+        assert_eq!(names("zz"), ["zz/file"]);
+    });
+}
+
+#[test]
+fn index_keeps_size_and_time() {
+    use metadata_index::{indexed_folder, store_indexed_folder};
+    in_private_home("index_keeps_size_and_time", |_| {
+        let mut remote = test_samples::sample_state()
+            .remote_list()
+            .unwrap()
+            .remove(0);
+        remote.id = "a".into();
+        store_indexed_folder(&remote, "z", &[listed("z/inside", false, 5)]).unwrap();
         let inside = indexed_folder("a", "z").unwrap().remove(0);
         assert_eq!((inside.size, inside.is_dir), (5, false));
         assert_eq!(inside.modified, "2026-01-02 03:04");

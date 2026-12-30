@@ -13,6 +13,7 @@ use crate::rclone_process::ListedEntry;
 use crate::remote_paths::checked_remote_path;
 use rusqlite::{params, Connection, OpenFlags, ToSql, Transaction};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -205,7 +206,8 @@ pub(crate) fn indexed_folder(remote_id: &str, path: &str) -> rusqlite::Result<Ve
     rows.collect()
 }
 
-/// Replaces what the index knows about one folder.
+/// Replaces what the index knows about one folder. Also forgets what was in its
+/// subfolders that no longer exist, or the search would still find those files.
 pub(crate) fn store_indexed_folder(
     remote: &Remote,
     path: &str,
@@ -217,6 +219,25 @@ pub(crate) fn store_indexed_folder(
     let mut connection = open_to_write(&database)?;
     (|| {
         let transaction = connection.transaction()?;
+        let known: Vec<String> = transaction
+            .prepare(
+                "SELECT path FROM entries
+                WHERE remote_name = ?1 AND parent_path = ?2 AND is_dir",
+            )?
+            .query_map([&remote.id, path], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let present: HashSet<&str> = entries
+            .iter()
+            .filter(|entry| entry.is_dir)
+            .map(|entry| entry.path.as_str())
+            .collect();
+        for gone in known.iter().filter(|path| !present.contains(path.as_str())) {
+            transaction.execute(
+                "DELETE FROM entries
+                WHERE remote_name = ?1 AND substr(path, 1, length(?2)) = ?2",
+                [&remote.id, &format!("{gone}/")],
+            )?;
+        }
         transaction.execute(
             "DELETE FROM entries WHERE remote_name = ?1 AND parent_path = ?2",
             [&remote.id, path],
