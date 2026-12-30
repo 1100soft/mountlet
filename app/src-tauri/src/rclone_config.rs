@@ -67,7 +67,7 @@ pub(crate) fn default_rclone_config_path() -> Option<PathBuf> {
 }
 
 fn section_name(line: &str) -> Option<&str> {
-    line.strip_prefix('[')?.strip_suffix(']')
+    Some(line.strip_prefix('[')?.strip_suffix(']')?.trim())
 }
 
 pub(crate) fn parse_rclone_config(config: &Path) -> Result<Vec<RcloneSection>, String> {
@@ -234,4 +234,34 @@ pub(crate) fn write_rclone_config_atomic(config: &Path, text: &str) -> Result<()
         .map_err(|error| error.to_string())?;
     drop(file);
     fs::rename(temporary, config).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn section_names_are_trimmed_as_in_rclone() {
+        assert_eq!(section_name("[ Work Drive ]"), Some("Work Drive"));
+        assert_eq!(section_name("key = [value]"), None);
+    }
+
+    #[test]
+    fn rclone_section_keeps_token_for_completeness_checks() {
+        let path = env::temp_dir().join(format!("mountlet-rclone-section-{}", std::process::id()));
+        fs::write(
+            &path,
+            "[drive]\ntype = drive\ntoken = {\"access_token\":\"x\"}\n",
+        )
+        .unwrap();
+        let values = read_rclone_section(&path, "drive").unwrap();
+        assert_eq!(values.get("type").map(String::as_str), Some("drive"));
+        assert!(values
+            .get("token")
+            .is_some_and(|value| value.contains("access_token")));
+        assert!(crate::platform::remote_section_is_configured(
+            "drive", &values
+        ));
+        let _ = fs::remove_file(path);
+    }
 }

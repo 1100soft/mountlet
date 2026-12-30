@@ -10,7 +10,7 @@
 //! changes. See `docs/oauth-clients.md` for how the builds get their clients.
 
 use crate::app_state::AppState;
-use crate::google_account;
+use crate::google_accounts::google_account;
 use crate::provider_fields::SECRET_FIELD_MASK;
 use crate::rclone_config::{parse_rclone_config, read_rclone_section, RcloneSection};
 use serde::Serialize;
@@ -224,7 +224,7 @@ pub(crate) fn apply_embedded_oauth_credentials(
     apply_oauth_credentials(fields, embedded_oauth_credentials(provider));
 }
 
-pub(crate) fn apply_oauth_credentials(
+fn apply_oauth_credentials(
     fields: &mut HashMap<String, String>,
     credentials: (Option<&str>, Option<&str>),
 ) {

@@ -559,7 +559,6 @@ export async function openAddRemoteDialog(options: AddRemoteDialogOptions = {}):
         providerLabel: suffix,
         fields,
         googleAccount: googleAccountValue(account.value),
-        mountAfter: mountAfter.checked,
         remotePath: selectedPath,
       });
       close({ remoteId, provider: backend, mountAfter: mountAfter.checked, localAuth: localAuth.checked });

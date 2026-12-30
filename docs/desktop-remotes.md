@@ -27,9 +27,9 @@ model without inventing a second OAuth client. Apple accepting a verification
 code does not guarantee Drive or Photos file access, especially under Advanced
 Data Protection.
 
-**Owners.** Rust remote config and discovery in `app/src-tauri/src/lib.rs`
-(`icloud_companion`, `share_icloud_session`, `config_wizard_step`,
-`discover_state`); frontend card grouping in `app/src/google_remotes.ts` and
+**Owners.** Pairing and session in `app/src-tauri/src/icloud_accounts.rs`
+(`icloud_companion`, `share_icloud_session`), sign-in in `sign_in.rs`
+(`config_wizard_step`), discovery in `remotes.rs` (`discover_state`); frontend card grouping in `app/src/google_remotes.ts` and
 service toggle in `app/src/main.ts`.
 
 **Invariants.**

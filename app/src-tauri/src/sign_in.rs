@@ -9,13 +9,15 @@
 
 use crate::app_state::{append_rclone_log, AppState};
 use crate::child_process::Command;
+use crate::icloud_accounts::share_icloud_session;
+use crate::list_rclone_folder;
 use crate::oauth_clients::is_oauth_provider;
 use crate::platform;
 use crate::rclone_config::read_rclone_section;
 use crate::rclone_messages::Failure;
 use crate::rclone_process::capture_rclone;
 use crate::redaction::redact_sensitive_text;
-use crate::{list_rclone_folder, refresh_remote_state, share_icloud_session};
+use crate::remotes::refresh_remote_state;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;

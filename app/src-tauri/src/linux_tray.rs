@@ -256,7 +256,7 @@ impl Tray for LinuxTray {
             .unwrap_or_default();
         let remotes = remotes
             .into_iter()
-            .filter(|remote| crate::remote_is_configured(&remote.id, &remote.provider))
+            .filter(|remote| crate::remotes::remote_is_configured(&remote.id, &remote.provider))
             .collect::<Vec<_>>();
         let status = self
             .tooltip

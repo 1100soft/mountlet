@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock as StdRwLock};
 use std::time::Instant;
 use tokio::sync::RwLock;
@@ -61,24 +61,32 @@ impl AppState {
     /// UI thread.
     pub(crate) fn rclone_command(&self) -> Result<(String, PathBuf), String> {
         let rclone = self.rclone.clone().ok_or("rclone is unavailable")?;
-        let config = self
-            .rclone_config
-            .clone()
-            .ok_or("rclone configuration is unavailable")?;
-        Ok((rclone, config))
+        Ok((rclone, self.config_file()?.to_path_buf()))
+    }
+
+    pub(crate) fn config_file(&self) -> Result<&Path, String> {
+        self.rclone_config
+            .as_deref()
+            .ok_or_else(|| "rclone configuration is unavailable".into())
+    }
+
+    /// A copy of the current list.
+    pub(crate) fn remote_list(&self) -> Result<Vec<Remote>, String> {
+        self.remotes
+            .read()
+            .map(|remotes| remotes.clone())
+            .map_err(|_| "Remote state is unavailable".into())
     }
 
     /// Commands check this before they pass an ID from the page to rclone.
-    pub(crate) fn require_remote(&self, remote_id: &str) -> Result<(), String> {
-        let remotes = self
-            .remotes
+    pub(crate) fn require_remote(&self, remote_id: &str) -> Result<Remote, String> {
+        self.remotes
             .read()
-            .map_err(|_| "Remote state is unavailable")?;
-        if remotes.iter().any(|remote| remote.id == remote_id) {
-            Ok(())
-        } else {
-            Err("Remote not found".into())
-        }
+            .map_err(|_| "Remote state is unavailable")?
+            .iter()
+            .find(|remote| remote.id == remote_id)
+            .cloned()
+            .ok_or_else(|| "Remote not found".into())
     }
 }
 

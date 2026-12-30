@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M06.
+**Next step:** platform gate 1, then M07.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -12,7 +12,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M03 | Verified | The commit that adds `app_state.rs` |
 | M04 | Verified | The commit that adds `app_settings.rs`, and the fixes after it |
 | M05 | Verified | The commit that adds `sign_in.rs`, and the fix after it |
-| M06–M20 | Not started | |
+| M06 | Verified | The commit that adds `remotes.rs`, and the fixes after it |
+| M07–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -108,6 +109,20 @@ read it, and a password that starts with `-` failed. Open: number 10.
 Not run: a real sign-in with Google, Apple or another service. Windows and macOS (platform gate 1).
 Next: M06.
 
+## M06, verified, 30 December 2026
+
+Changed: 30 items and 4 tests moved from `lib.rs` to `remotes.rs`, `remote_settings.rs`, `google_accounts.rs` and
+`icloud_accounts.rs`. `rclone.conf` is read once per discovery, not three times. Large commands are divided into what
+changes and how it is stored. Removed two request fields that the page never sent or Rust never read.
+Checks: full gate passes. **Compare:** old and new commands ran on about 9,000 generated configurations, half with
+built-in OAuth clients, and gave the same replies, files, database rows and lists. Of 12 inserted faults 10 were
+detected, one of them only by cases made for it. One cannot change anything, because a disabled remote cannot be
+edited. One was missed, in a function that was moved unchanged; a test covers that case now.
+Still pointing up: `remote_settings.rs` uses `metadata_database` (M08) and `offline_manifest_path` (M09) in `lib.rs`.
+Bugs: fixed after the move, see the commits. Open: numbers 11 and 12.
+Not run: signing in, or pairing two real accounts. Windows and macOS (platform gate 1).
+Next: platform gate 1, then M07.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
@@ -126,6 +141,11 @@ Numbers are not used again. 1, 2, 3, 6 and 8 are fixed.
 
 10. The wizard and `create_remote` pass passwords and client secrets to rclone as arguments, which other users of the
     computer can read while rclone runs. rclone offers no simple other way.
+
+11. A remote can reuse the OAuth client of another Google remote, stored by name. After that remote is renamed or
+    deleted, creating the missing service of the card fails at every start with "no matching service configuration".
+12. Deleting a remote leaves its offline files and their manifest. A new remote with the same name takes them over. No
+    document says whether this is intended. Decide in M09.
 
 ## Entry format
 

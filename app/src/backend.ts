@@ -131,7 +131,6 @@ export async function createRemote(request: {
   providerLabel: string;
   fields: Record<string, string>;
   googleAccount: string;
-  mountAfter?: boolean;
   remotePath?: string;
 }): Promise<string> {
   return invoke<string>("create_remote", { request });

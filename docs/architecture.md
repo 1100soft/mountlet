@@ -24,7 +24,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 
 | File | Owns |
 | --- | --- |
-| `lib.rs` | Everything not listed below: remotes, folders, search, offline files, mounts, windows, startup. Being divided |
+| `lib.rs` | Everything not listed below: folders, search, offline files, mounts, windows, startup. Being divided |
 | `app_state.rs` ✓ | `AppState`, the types it holds, the rclone log, and running work on the UI thread |
 | `paths.rs` ✓ | Mountlet's own folders |
 | `remote_paths.rs` ✓ | A remote's rclone address, its mount folder, and whether that is mounted |
@@ -34,6 +34,10 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `toml_text.rs` ✓ | The part of TOML that both settings files use, and replacing them safely |
 | `start_at_login.rs` ✓ | The entry that starts Mountlet when the person signs in |
 | `rclone_process.rs` ✓ | Finding the rclone program, running it, obscuring passwords |
+| `remotes.rs` ✓ | The list of remotes, with order, storage use and mount status |
+| `remote_settings.rs` ✓ | Creating, editing, renaming and deleting a remote |
+| `google_accounts.rs` ✓ | Which Google Drive and Photos remotes share a card, and creating the missing one |
+| `icloud_accounts.rs` ✓ | The same for iCloud, and sharing the Apple session |
 | `sign_in.rs` ✓ | Signing in again, and rclone's setup wizard |
 | `oauth_clients.rs` ✓ | Which OAuth client a remote uses, and changing it |
 | `provider_fields.rs` ✓ | Options that the settings form shows, and which are secret |

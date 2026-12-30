@@ -104,3 +104,27 @@ pub(crate) fn password_rclone_key(key: &str) -> bool {
         "pass" | "password" | "otp_secret_key" | "mailbox_password"
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensitive_tokens_and_application_secrets_are_not_rclone_passwords() {
+        for key in [
+            "client_secret",
+            "secret_access_key",
+            "bearer_token",
+            "session_token",
+            "trust_token",
+            "cookies",
+        ] {
+            assert!(secret_rclone_key(key));
+            assert!(!password_rclone_key(key));
+        }
+        for key in ["pass", "password", "otp_secret_key", "mailbox_password"] {
+            assert!(secret_rclone_key(key));
+            assert!(password_rclone_key(key));
+        }
+    }
+}

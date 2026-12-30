@@ -1,6 +1,8 @@
 //! Remotes and folders for tests.
 
 use super::*;
+use std::collections::HashMap;
+use std::sync::RwLock as StdRwLock;
 use tokio::sync::RwLock;
 
 pub(crate) fn entry(
