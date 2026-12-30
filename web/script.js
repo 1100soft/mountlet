@@ -955,9 +955,10 @@ function updateDownloadSelection() {
   if (aptInstall) aptInstall.hidden = !linuxSelected;
   if (aptVersionCommand) {
     const packageName = lean ? "mountlet-lean" : "mountlet";
-    aptVersionCommand.textContent = version
-      ? `sudo apt install ${packageName}=${version}`
-      : `sudo apt install ${packageName}`;
+    const selectedOption = document.querySelector("#release-version")?.selectedOptions?.[0];
+    aptVersionCommand.textContent = !version || selectedOption?.dataset.latest === "true"
+      ? `sudo apt install ${packageName}`
+      : `sudo apt install ${packageName}=${version}`;
   }
   if (aptPreviewCommand) {
     aptPreviewCommand.textContent = `sudo apt install ${lean ? "mountlet-lean-preview" : "mountlet-preview"}`;
@@ -1008,6 +1009,7 @@ async function initializeReleaseSelection() {
   select.replaceChildren(...catalog.releases.map((release, index) => {
     const option = document.createElement("option");
     option.value = release.version;
+    option.dataset.latest = String(release.version === catalog.latest);
     option.textContent = `v${release.version}${index === 0 ? " (latest)" : ""}`;
     return option;
   }));
