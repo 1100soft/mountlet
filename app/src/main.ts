@@ -13,49 +13,28 @@ import { openAddRemoteDialog } from "./add_remote_dialog.ts";
 import { openGoogleAccountDialog } from "./google_account_dialog.ts";
 import { emitRemoteAttention, type RemoteAttention, emitRemoteAuthenticated, listenRemoteAuthenticated, ensureGooglePair, reconcileGoogleRemotes, listenBrowserAuthStarted, listenGoogleService, listenRemoteAttention, requestGoogleService } from "./backend.ts";
 import { googleCards, isGoogle, sameRemoteCard } from "./google_remotes.ts";
+import { browserState, fileColumns, forgetShownFolder, isShown, rememberFolder, showFolder, shownRemote, showNoRemote } from "./browser_state.ts";
+import { licenseLocked, licenseState, setLicense } from "./license_state.ts";
+import { clearRemoteProblems, isOnCard, remoteById, remoteState, updateRemote } from "./remote_state.ts";
+import { finishSearch, searchHasResults, searchIsActive, searchState, type SearchScope } from "./search_state.ts";
+import { isBrowserWindow, preferences, settingsState } from "./settings_state.ts";
 import { resolveStartupLicense } from "./license_startup.ts";
 import { checkRemoteSettingsForm } from "./remote_dialog_smoke.ts";
-import { appVersion, applyWindowLayout, autoMountRemoteIds, bugReportPreview, checkPrerequisites, clearResolvedCache, configWizardStep, createRemoteFile, createRemoteFolder, deleteNotification, deleteRemote, deleteRemoteEntry, desktopHints, emitBrowserState, emitUiPreferences, focusNativeWindow, getBrowserState, invalidateFolder, listFileManagers, listFolder, listRemotes, listenBrowserState, listenFolderUpdated, listenNativeFileDrop, listenNativeLayout, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, loadAppSettings, loadBrowserMemory, loadPreferences, loadRemoteConfig, loadShortcuts, makeRemoteEntryOffline, markNotificationSeen, markNotificationsSeen, notificationHistory, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteEntry, openRemoteWeb, persistBrowserMemory, pickConfigBundlePath, pollNotifications, quitApp, reauthenticateRemote, refreshRemoteUsage, resolveOfflineConflict, rcloneOutput, rememberBrowserState, rememberSelection, remoteRegistrationOrder, removeOfflineCopies, removeRemoteEntryOffline, renameRemoteEntry, reorderRemotes, saveAppSettings, saveRemoteConfig, searchIndex, setDetachedBrowser, setWindowPinned, showDesktopNotification, showStartupWindows, startInitialMetadataIndex, syncOffline, toggleRemoteMount, transferRemoteEntry, uploadLocalPaths, type BrowserMemory, type DesktopHints, type OfflineConflict, type SearchEntry } from "./backend.ts";
+import { appVersion, applyWindowLayout, autoMountRemoteIds, bugReportPreview, checkPrerequisites, clearResolvedCache, configWizardStep, createRemoteFile, createRemoteFolder, deleteNotification, deleteRemote, deleteRemoteEntry, desktopHints, emitBrowserState, emitUiPreferences, focusNativeWindow, getBrowserState, invalidateFolder, listFileManagers, listFolder, listRemotes, listenBrowserState, listenFolderUpdated, listenNativeFileDrop, listenNativeLayout, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, loadAppSettings, loadBrowserMemory, loadPreferences, loadRemoteConfig, loadShortcuts, makeRemoteEntryOffline, markNotificationSeen, markNotificationsSeen, notificationHistory, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteEntry, openRemoteWeb, persistBrowserMemory, pickConfigBundlePath, pollNotifications, quitApp, reauthenticateRemote, refreshRemoteUsage, resolveOfflineConflict, rcloneOutput, rememberBrowserState, rememberSelection, remoteRegistrationOrder, removeOfflineCopies, removeRemoteEntryOffline, renameRemoteEntry, reorderRemotes, saveAppSettings, saveRemoteConfig, searchIndex, setDetachedBrowser, setWindowPinned, showDesktopNotification, showStartupWindows, startInitialMetadataIndex, syncOffline, toggleRemoteMount, transferRemoteEntry, uploadLocalPaths, type BrowserMemory, type OfflineConflict, type SearchEntry } from "./backend.ts";
 import { actionIcon, chromeIcon, fileIcon, providerIcon, refreshTintedIcons } from "./icons.ts";
 import { applyMetricVariables, metricsAt, scaledMetric } from "./geometry.ts";
-import { MAX_ZOOM_STEP, MIN_ZOOM_STEP, formatBytes, parentPath, zoomFactor, type AppSettings, type FileEntry, type FolderSnapshot, type Notice, type Preferences, type Remote } from "./model.ts";
+import { MAX_ZOOM_STEP, MIN_ZOOM_STEP, formatBytes, parentPath, zoomFactor, type FileEntry, type FolderSnapshot, type Notice, type Preferences, type Remote } from "./model.ts";
 import { openAppSettingsDialog } from "./settings_dialog.ts";
 import { openShortcutDialog } from "./shortcuts_dialog.ts";
 import { matchesShortcut as shortcutMatches, resolveShortcutSettings } from "./shortcuts.ts";
 import { confirmOwned, promptOwned, promptWizardOption, showError, trapModalFocus } from "./dialogs.ts";
 
-const isBrowserWindow = new URLSearchParams(location.search).has("browser");
-const preferences: Preferences = {
-  mode: (localStorage.getItem("mountlet-mode") as Preferences["mode"]) || "single",
-  theme: (localStorage.getItem("mountlet-theme") as Preferences["theme"]) || "system",
-  zoomStep: Number(localStorage.getItem("mountlet-zoom") || 0),
-  integratedFileEdits: false,
-  fileListMaxItems: 0,
-};
 
-let remotes: readonly Remote[] = [];
-let selectedRemote = ""; // Remote displayed by the file browser, including previews.
 // The browser can temporarily display a hover preview without changing selection.
-let activeRemote = "";
-let remoteSelectionTarget = "";
 let remoteSelectionRequest: Promise<void> = Promise.resolve();
-let currentPath = "";
-let snapshot: FolderSnapshot | null = null;
-const fileColumns = [["name", "Name"], ["size", "Size"], ["modified", "Modified"]] as const;
-type FileSortColumn = typeof fileColumns[number][0];
 const fileNameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-let fileSortColumn: FileSortColumn = "name";
-let fileSortAscending = true;
-let remoteFilter = "";
-let fileFilter = localStorage.getItem("mountlet-browser-query") || "";
-let requestGeneration = 0;
-let selectionGeneration = 0;
-let browserLoading = false;
 let outwardDragEntries: FileEntry[] = [];
 let outwardDragStarted = false;
-let browserError = "";
-const remotesNeedingSignIn = new Set<string>();
-const remoteSignInFailures = new Map<string, string>();
 let browserAuthWaiting = 0;
 let nativeLayoutTimer = 0;
 let modalMinHeight = 0;
@@ -68,29 +47,14 @@ let remoteHoverArmed = false;
 let lastPointer = { x: Number.NaN, y: Number.NaN };
 let lastFocusOwner: "main" | "browser" | "global-search" | "remote-search" = "main";
 let parkedFocusOwner: "main" | "browser" | "global-search" | "remote-search" | null = null;
-const searchTimers = { global: 0, remote: 0 };
-const searchGenerations = { global: 0, remote: 0 };
-let globalSearchResults: readonly SearchEntry[] = [];
-let remoteSearchResults: readonly SearchEntry[] = [];
-let globalSearchLoading = false;
-let remoteSearchLoading = false;
-let globalSearchSelected = 0;
-let remoteSearchSelected = 0;
 let globalPreviewGeneration = 0;
-const folderSnapshots = new Map<string, FolderSnapshot>();
-const pendingMounts = new Set<string>();
 const pendingReauthentication = new Set<string>();
-const remoteErrors = new Map<string, string>();
 const usageRefreshQueue = new Set<string>();
 let usageRefreshTimer = 0;
 let usageRefreshActive = 0;
 let folderPollTimer = 0;
 let browserMemory: BrowserMemory = {};
 let draggedRemote = "";
-let sortMode = "manual";
-let sortReverse = false;
-let shortcuts: Record<string, string[]> = {};
-let completeSettings: AppSettings | null = null;
 let cachedConfigSyncStatus = { localChanged: false, remoteChanged: false };
 const TUTORIAL_SEEN_KEY = "mountlet-add-remote-tutorial-seen";
 let addRemoteTutorialActive = false;
@@ -107,10 +71,7 @@ function currentConfigSyncStatus(): Promise<typeof cachedConfigSyncStatus> {
   }).finally(() => { configSyncStatusPending = null; });
   return configSyncStatusPending;
 }
-let currentHints: DesktopHints | null = null;
 let windowPinned = false;
-let registrationOrder: readonly string[] = [];
-let currentLicense: LicenseStatus | null = null;
 type FileClipboard = { entries: Array<{ remoteId: string; path: string }>; move: boolean };
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -127,14 +88,10 @@ function requireIntegratedEdits(): boolean {
   showToast("Integrated file edits are disabled. Enable them in App settings, or use the system file manager.");
   return false;
 }
-let licenseChecking = false;
 let startupLicenseRequest: Promise<LicenseStatus | null> | null = null;
-let licenseRevision = 0;
-function licenseLocked(): boolean { return licenseChecking || currentLicense?.state === "expired"; }
 
 function applyLicense(status: LicenseStatus | null): void {
-  if (currentLicense?.state !== status?.state || currentLicense?.licenseKey !== status?.licenseKey) ++licenseRevision;
-  currentLicense = status;
+  setLicense(status);
   render();
   scheduleNativeLayout(0);
 }
@@ -145,7 +102,7 @@ let browsingStarted = false;
 async function resumeLicensedUi(): Promise<void> {
   if (!isBrowserWindow && preferences.mode === "multiple") {
     await setDetachedBrowser(true);
-    if (selectedRemote) await emitBrowserState(selectedRemote, currentPath);
+    if (browserState.remoteId) await emitBrowserState(browserState.remoteId, browserState.path);
   }
   await startRemoteBrowsing();
   scheduleFolderPoll();
@@ -156,23 +113,23 @@ async function renewStoredLicense(): Promise<void> {
   licenseRenewalPending = true;
   try {
     const local = await licenseStatus();
-    if (local.state !== "expired" || !local.licenseKey || local.licenseKey !== currentLicense?.licenseKey) return;
+    if (local.state !== "expired" || !local.licenseKey || local.licenseKey !== licenseState.current?.licenseKey) return;
     const key = local.licenseKey;
     applyLicense(local);
     window.clearTimeout(folderPollTimer);
     const keyInput = document.querySelector<HTMLInputElement>(".license-key-controls input");
-    const revision = licenseRevision;
+    const revision = licenseState.revision;
     const renewed = await refreshLicense();
     // A user may have activated a different key or deactivated while HTTP was
     // pending. Do not replace that newer dialog/application state.
-    if (licenseRevision !== revision || currentLicense?.licenseKey !== key || currentLicense.state === "licensed") return;
+    if (licenseState.revision !== revision || licenseState.current?.licenseKey !== key || licenseState.current.state === "licensed") return;
     applyLicense(renewed);
     if (renewed.state === "licensed") await resumeLicensedUi();
     if (document.querySelector(".license-dialog") && (!keyInput || keyInput.value.trim() === key)) void showLicense();
   } catch {
     // Remain locked, retaining the key so offline/server failures are retryable.
     const keyInput = document.querySelector<HTMLInputElement>(".license-key-controls input");
-    if (keyInput && keyInput.value.trim() === currentLicense?.licenseKey && !document.activeElement?.closest(".license-form")) void showLicense();
+    if (keyInput && keyInput.value.trim() === licenseState.current?.licenseKey && !document.activeElement?.closest(".license-form")) void showLicense();
   } finally { licenseRenewalPending = false; }
 }
 
@@ -262,14 +219,6 @@ function rememberFocusOwner(target: EventTarget | null = document.activeElement)
   syncFocusChrome();
 }
 
-function globalSearchHasResults(): boolean {
-  return Boolean(remoteFilter.trim()) && globalSearchResults.length > 0;
-}
-
-function remoteSearchHasResults(): boolean {
-  return Boolean(fileFilter.trim()) && remoteSearchResults.length > 0;
-}
-
 function focusSearchField(scope: "global" | "remote"): boolean {
   const field = document.querySelector<HTMLInputElement>(scope === "remote" ? ".browser-pane .search-input" : ".remote-pane .search-input");
   if (!field) return false;
@@ -328,13 +277,13 @@ function rememberedFolderSelection(remoteId: string, folderPath: string): { path
 
 function fileViewportBudget(): number {
   const metrics = metricsAt(preferences.zoomStep);
-  const search = fileFilter.trim() ? metrics.searchHeader + 6 * metrics.searchRow + scaledMetric(5, preferences.zoomStep) : 0;
+  const search = searchIsActive("remote") ? metrics.searchHeader + 6 * metrics.searchRow + scaledMetric(5, preferences.zoomStep) : 0;
   const fromNative = nativeBrowserInnerHeight > 0 ? nativeBrowserInnerHeight - metrics.browserChrome - search : 0;
   return Math.max(window.innerHeight - metrics.browserChrome - search, fromNative, 0);
 }
 
 function matchesShortcut(event: KeyboardEvent, action: string): boolean {
-  return shortcutMatches(event, action, shortcuts);
+  return shortcutMatches(event, action, settingsState.shortcuts);
 }
 
 function applyPreferences(): void {
@@ -358,8 +307,8 @@ function persistLiveUi(): void {
     }
     void (async () => {
       try {
-        const current = completeSettings ?? await loadAppSettings();
-        completeSettings = await saveAppSettings({
+        const current = settingsState.saved ?? await loadAppSettings();
+        settingsState.saved = await saveAppSettings({
           ...current,
           windowMode: preferences.mode,
           theme: preferences.theme,
@@ -392,9 +341,9 @@ function availableDesktop() {
 
 async function layoutNativeWindows(): Promise<void> {
   const metrics = metricsAt(preferences.zoomStep);
-  const purchaseHeight = currentLicense && currentLicense.state !== "licensed" ? metrics.purchaseRow : 0;
-  const globalSearchHeight = remoteFilter.trim() ? metrics.searchHeader + 6 * metrics.searchRow + scaledMetric(4, preferences.zoomStep) : 0;
-  const browserSearchHeight = fileFilter.trim() ? metrics.searchHeader + 6 * metrics.searchRow + scaledMetric(5, preferences.zoomStep) : 0;
+  const purchaseHeight = licenseState.current && licenseState.current.state !== "licensed" ? metrics.purchaseRow : 0;
+  const globalSearchHeight = searchIsActive("global") ? metrics.searchHeader + 6 * metrics.searchRow + scaledMetric(4, preferences.zoomStep) : 0;
+  const browserSearchHeight = searchIsActive("remote") ? metrics.searchHeader + 6 * metrics.searchRow + scaledMetric(5, preferences.zoomStep) : 0;
   const remotePane = document.querySelector<HTMLElement>(".remote-pane");
   const remoteList = document.querySelector<HTMLElement>(".remote-list");
   let layoutGlobalSearchHeight = globalSearchHeight;
@@ -420,11 +369,11 @@ async function layoutNativeWindows(): Promise<void> {
   await applyWindowLayout({
     mode: licenseLocked() ? "single" : preferences.mode,
     // The detached browser follows the displayed remote, including previews.
-    selectedIndex: Math.max(0, visibleRemotes().findIndex(remote => sameRemoteCard(remote, remotes.find(item => item.id === selectedRemote)))),
+    selectedIndex: Math.max(0, visibleRemotes().findIndex(remote => isOnCard(remote, browserState.remoteId))),
     remoteCount: visibleRemotes().length,
     browserItems: preferences.fileListMaxItems > 0
-      ? Math.min(snapshot?.entries.length ?? 0, preferences.fileListMaxItems)
-      : snapshot?.entries.length ?? 0,
+      ? Math.min(browserState.snapshot?.entries.length ?? 0, preferences.fileListMaxItems)
+      : browserState.snapshot?.entries.length ?? 0,
     remoteCardTop,
     globalSearchHeight: layoutGlobalSearchHeight,
     browserSearchHeight,
@@ -575,8 +524,8 @@ async function pollNoticeServer(): Promise<void> {
     const notices = await pollNotifications();
     for (const notice of notices) {
       const display = notice.level === "important"
-        ? completeSettings?.noticeImportantDisplay
-        : completeSettings?.noticeInfoDisplay;
+        ? settingsState.saved?.noticeImportantDisplay
+        : settingsState.saved?.noticeInfoDisplay;
       if (notice.critical || display === "dialog") await showNoticeDetails(notice);
       else if (display === "off") await markNotificationSeen(notice.key);
       else if (display === "tray") {
@@ -587,8 +536,8 @@ async function pollNoticeServer(): Promise<void> {
     await refreshNotificationIndicator();
   } catch { /* Notice availability must never delay or interrupt the application. */ }
   finally { noticePollPending = false; }
-  const seconds = Math.max(60, completeSettings?.noticeCheckInterval ?? 14400);
-  if ((completeSettings?.noticeCheckInterval ?? 14400) > 0) noticePollTimer = window.setTimeout(pollNoticeServer, seconds * 1000);
+  const seconds = Math.max(60, settingsState.saved?.noticeCheckInterval ?? 14400);
+  if ((settingsState.saved?.noticeCheckInterval ?? 14400) > 0) noticePollTimer = window.setTimeout(pollNoticeServer, seconds * 1000);
 }
 
 async function bundlePassword(title: string, confirm = false): Promise<string | null> {
@@ -619,8 +568,8 @@ async function importBundle(): Promise<void> {
 }
 
 async function syncConfiguration(direction: "push" | "pull"): Promise<void> {
-  completeSettings ??= await loadAppSettings();
-  if (!completeSettings.configSyncRemote) { showToast("Set a config sync remote in App configuration first."); return; }
+  settingsState.saved ??= await loadAppSettings();
+  if (!settingsState.saved.configSyncRemote) { showToast("Set a config sync remote in App configuration first."); return; }
   if (direction === "pull" && !await confirmOwned("Pull synced config?", "Replace this device's shared Mountlet and rclone settings? A backup will be created first.", "Pull")) return;
   const password = await bundlePassword("Sync bundle password", direction === "push"); if (password === null) return;
   if (direction === "push" && !password && !await confirmOwned("Sync without password?", "The remote bundle contains cloud credentials and will not be encrypted. Continue?", "Push")) return;
@@ -633,7 +582,7 @@ async function syncConfiguration(direction: "push" | "pull"): Promise<void> {
 }
 
 async function showLicense(): Promise<void> {
-  if (licenseChecking && startupLicenseRequest) await startupLicenseRequest;
+  if (licenseState.checking && startupLicenseRequest) await startupLicenseRequest;
   document.querySelector(".modal-layer")?.remove();
   const layer = element("div", "modal-layer"); const dialog = element("section", "modal-dialog license-dialog");
   dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
@@ -696,22 +645,22 @@ async function showLicense(): Promise<void> {
       for (const item of devices) {
         const row = element("div", "license-device"); const label = String(item.deviceLabel ?? item.device_label ?? item.label ?? "Unnamed device"); const meta = [item.platform, formatLocalDate(String(item.activatedAt ?? item.activated_at ?? "")), item.current ? "current" : ""].filter(Boolean).join(" · ");
         const text = element("span"); text.append(element("strong", "", label)); if (meta) text.append(element("small", "", meta));
-        const remove = element("button", "", item.current ? "Deactivate this device" : "Deactivate"); remove.addEventListener("click", async () => { const id = String(item.deviceId ?? item.device_id ?? item.id ?? ""); if (!await confirmOwned("Deactivate device?", `Deactivate ${label} and free one device slot?`, "Deactivate")) return; await deactivateLicenseDevice(id); if (item.current) { currentLicense = await licenseStatus(); await setDetachedBrowser(false); render(); scheduleNativeLayout(0); } await renderLicense(currentLicense ?? await licenseStatus(), defaultDeviceLabel); }); row.append(text, remove); list.append(row);
+        const remove = element("button", "", item.current ? "Deactivate this device" : "Deactivate"); remove.addEventListener("click", async () => { const id = String(item.deviceId ?? item.device_id ?? item.id ?? ""); if (!await confirmOwned("Deactivate device?", `Deactivate ${label} and free one device slot?`, "Deactivate")) return; await deactivateLicenseDevice(id); if (item.current) { licenseState.current = await licenseStatus(); await setDetachedBrowser(false); render(); scheduleNativeLayout(0); } await renderLicense(licenseState.current ?? await licenseStatus(), defaultDeviceLabel); }); row.append(text, remove); list.append(row);
       }
       deviceSection.append(list);
     } catch (error) { deviceSection.append(element("p", "dialog-status error", String(error))); }
-    const deactivate = element("button", "", "Deactivate this device"); deactivate.addEventListener("click", async () => { if (!await confirmOwned("Deactivate this device?", "Deactivate this Mountlet installation and free one device slot?", "Deactivate")) return; await deactivateLicenseDevice(); const next = await licenseStatus(); currentLicense = next; await setDetachedBrowser(false); render(); scheduleNativeLayout(0); await renderLicense(next, defaultDeviceLabel); });
+    const deactivate = element("button", "", "Deactivate this device"); deactivate.addEventListener("click", async () => { if (!await confirmOwned("Deactivate this device?", "Deactivate this Mountlet installation and free one device slot?", "Deactivate")) return; await deactivateLicenseDevice(); const next = await licenseStatus(); licenseState.current = next; await setDetachedBrowser(false); render(); scheduleNativeLayout(0); await renderLicense(next, defaultDeviceLabel); });
     deviceSection.append(deactivate); content.append(deviceSection);
   };
-  const cached = currentLicense;
+  const cached = licenseState.current;
   if (cached) await renderLicense(cached, cached.deviceLabel || "This device");
-  const revision = licenseRevision;
+  const revision = licenseState.revision;
   try {
     const [status, defaultDeviceLabel] = await Promise.all([
       bounded(licenseStatus(), 15000, "License status timed out. Please try again."),
       defaultDeviceLabelPromise,
     ]);
-    if (revision === licenseRevision) await renderLicense(status, defaultDeviceLabel);
+    if (revision === licenseState.revision) await renderLicense(status, defaultDeviceLabel);
   }
   catch (error) {
     if (!content.querySelector(".license-summary")) {
@@ -739,7 +688,7 @@ function renderToolbar(): HTMLElement {
   pushConfig.addEventListener("click", () => void syncConfiguration("push"));
   const pullConfig = actionIcon("⇩", "Pull configuration");
   pullConfig.addEventListener("click", () => void syncConfiguration("pull"));
-  if (completeSettings?.configSyncRemote) void currentConfigSyncStatus().then(status => {
+  if (settingsState.saved?.configSyncRemote) void currentConfigSyncStatus().then(status => {
     if (!pushConfig.isConnected || !pullConfig.isConnected) return;
     pushConfig.classList.toggle("sync-dirty", status.localChanged);
     pushConfig.title = status.localChanged ? "Push configuration (local config changed)" : "Push configuration";
@@ -769,23 +718,23 @@ function renderToolbar(): HTMLElement {
       const option = element("button", "", label);
       option.type = "button";
       option.addEventListener("click", () => {
-        if (["size", "used", "remaining"].includes(value) && remotes.some(remote => remote.usedBytes == null || remote.totalBytes == null)) {
+        if (["size", "used", "remaining"].includes(value) && remoteState.all.some(remote => remote.usedBytes == null || remote.totalBytes == null)) {
           showToast("Storage usage is loading. Try again when the values appear.");
           popup.remove();
           return;
         }
-        const sorted = [...remotes];
+        const sorted = [...remoteState.all];
         if (value === "registration") {
-          const ranks = new Map(registrationOrder.map((id, index) => [id, index]));
+          const ranks = new Map(remoteState.registrationOrder.map((id, index) => [id, index]));
           sorted.sort((left, right) => (ranks.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (ranks.get(right.id) ?? Number.MAX_SAFE_INTEGER));
         } else if (value === "name") sorted.sort((left, right) => left.name.localeCompare(right.name));
         else if (value === "provider") sorted.sort((left, right) => left.providerLabel.localeCompare(right.providerLabel) || left.name.localeCompare(right.name));
         else if (value === "size") sorted.sort((left, right) => (right.totalBytes ?? 0) - (left.totalBytes ?? 0));
         else if (value === "used") sorted.sort((left, right) => (right.usedBytes ?? 0) - (left.usedBytes ?? 0));
         else if (value === "remaining") sorted.sort((left, right) => ((left.totalBytes ?? 0) - (left.usedBytes ?? 0)) - ((right.totalBytes ?? 0) - (right.usedBytes ?? 0)));
-        remotes = sorted;
-        sortMode = "manual";
-        sortReverse = false;
+        remoteState.all = sorted;
+        remoteState.sortMode = "manual";
+        remoteState.sortReverse = false;
         persistRemoteOrder();
         popup.remove();
         renderRemoteList();
@@ -795,9 +744,9 @@ function renderToolbar(): HTMLElement {
     const reverse = element("button", "", "Reverse order");
     reverse.type = "button";
     reverse.addEventListener("click", () => {
-      remotes = [...remotes].reverse();
-      sortMode = "manual";
-      sortReverse = false;
+      remoteState.all = [...remoteState.all].reverse();
+      remoteState.sortMode = "manual";
+      remoteState.sortReverse = false;
       persistRemoteOrder();
       popup.remove();
       renderRemoteList();
@@ -810,7 +759,7 @@ function renderToolbar(): HTMLElement {
   notifications.addEventListener("click", () => void showNotifications());
   const pin = actionIcon("⌖", "Keep window visible");
   pin.classList.toggle("active", windowPinned);
-  if (currentHints && !currentHints.pinSupported) {
+  if (settingsState.hints && !settingsState.hints.pinSupported) {
     pin.disabled = true;
     pin.title = "GNOME on Wayland does not allow apps to pin their own windows.";
   } else {
@@ -833,8 +782,8 @@ function showApplicationMenu(label: string, event: MouseEvent): void {
     { label: "Quit", run: () => void quitApp() },
   ]);
   else if (label === "Mount") showContextMenu(event, [
-    { label: "Mount all", enabled: remotes.length > 0, run: () => void setAllMounted(true) },
-    { label: "Unmount all", enabled: remotes.length > 0, run: () => void setAllMounted(false) }, separators,
+    { label: "Mount all", enabled: remoteState.all.length > 0, run: () => void setAllMounted(true) },
+    { label: "Unmount all", enabled: remoteState.all.length > 0, run: () => void setAllMounted(false) }, separators,
     { label: "Add remote", run: () => void showAddRemote() },
   ]);
   else if (label === "Config") showContextMenu(event, [
@@ -858,13 +807,13 @@ function showApplicationMenu(label: string, event: MouseEvent): void {
 async function showShortcuts(): Promise<void> {
   const settings = await loadAppSettings();
   openShortcutDialog(settings, async next => {
-    completeSettings = await saveAppSettings(next);
-    shortcuts = resolveShortcutSettings(completeSettings.shortcuts);
+    settingsState.saved = await saveAppSettings(next);
+    settingsState.shortcuts = resolveShortcutSettings(settingsState.saved.shortcuts);
   });
 }
 
 async function refreshRemoteStatus(): Promise<void> {
-  remotes = await listRemotes();
+  remoteState.all = await listRemotes();
   renderRemoteList();
   if (!isBrowserWindow) void refreshNativeTrayMenu();
 }
@@ -874,7 +823,7 @@ async function setAllMounted(mounted: boolean): Promise<void> {
   // snapshot stale. Refresh actual mount points before issuing toggle commands.
   await refreshRemoteStatus();
   const pending: string[] = [];
-  for (const remote of [...remotes]) {
+  for (const remote of [...remoteState.all]) {
     if (remote.mounted !== mounted && await changeRemoteMount(remote.id)) pending.push(remote.name);
   }
   if (pending.length === 1) showToast(`${pending[0]} needs to be signed in.`);
@@ -894,44 +843,44 @@ async function clearAllCache(): Promise<void> {
 }
 
 function clearBrowserProblem(): void {
-  browserError = "";
+  browserState.error = "";
 }
 
 function setBrowserProblem(error: unknown): void {
   const failure = describeRemoteFailure(error);
   if (failure.silent) { clearBrowserProblem(); return; }
-  browserError = failure.message;
-  if (failure.signIn && selectedRemote) remotesNeedingSignIn.add(selectedRemote);
+  browserState.error = failure.message;
+  if (failure.signIn && browserState.remoteId) remoteState.needSignIn.add(browserState.remoteId);
 }
 
 function fillBrowserStatus(status: HTMLElement): void {
-  status.classList.toggle("error", Boolean(browserError));
-  const text = browserError || (browserLoading ? "Checking cloud changes…" : snapshot ? `${snapshot.entries.length} items` : "Select a remote");
+  status.classList.toggle("error", Boolean(browserState.error));
+  const text = browserState.error || (browserState.loading ? "Checking cloud changes…" : browserState.snapshot ? `${browserState.snapshot.entries.length} items` : "Select a remote");
   status.replaceChildren(element("span", "browser-status-text", text));
 }
 
 function applyRemoteAttention(attention: RemoteAttention): void {
   const failure = describeRemoteFailure(attention.failure);
   if (failure.silent) return;
-  remoteErrors.set(attention.remoteId, failure.message);
-  if (failure.signIn || attention.signInAttempt) remotesNeedingSignIn.add(attention.remoteId);
-  if (attention.signInAttempt) remoteSignInFailures.set(attention.remoteId, failure.message);
-  if (attention.remoteId === selectedRemote) {
-    browserError = failure.message;
+  remoteState.errors.set(attention.remoteId, failure.message);
+  if (failure.signIn || attention.signInAttempt) remoteState.needSignIn.add(attention.remoteId);
+  if (attention.signInAttempt) remoteState.signInFailures.set(attention.remoteId, failure.message);
+  if (attention.remoteId === browserState.remoteId) {
+    browserState.error = failure.message;
     if (isBrowserWindow || preferences.mode === "single") applyBrowserFolderView({ keepFocus: fileListHasFocus(), reveal: false });
   }
   renderRemoteList();
 }
 
 function updateBrowserSignIn(pane: Element): void {
-  const remoteId = selectedRemote;
+  const remoteId = browserState.remoteId;
   const existing = pane.querySelector<HTMLElement>(".browser-sign-in-layer");
-  if (!remotesNeedingSignIn.has(remoteId)) {
+  if (!remoteState.needSignIn.has(remoteId)) {
     existing?.remove();
     for (const child of pane.children) if (child instanceof HTMLElement) child.inert = false;
     return;
   }
-  const failure = remoteSignInFailures.get(remoteId);
+  const failure = remoteState.signInFailures.get(remoteId);
   if (existing?.dataset.remoteId === remoteId) {
     const message = existing.querySelector<HTMLElement>(".browser-sign-in-error");
     if (message && message.textContent !== (failure ?? "")) {
@@ -944,7 +893,7 @@ function updateBrowserSignIn(pane: Element): void {
   }
   existing?.remove();
 
-  const remote = remotes.find(candidate => candidate.id === remoteId);
+  const remote = remoteById(remoteId);
   const canSignIn = remote && (OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive");
   const layer = element("div", "browser-sign-in-layer");
   layer.dataset.remoteId = remoteId;
@@ -979,7 +928,7 @@ function updateBrowserSignIn(pane: Element): void {
     button.disabled = true;
     try {
       if (!canSignIn) { if (remote) await showRemoteConfig(remote); return; }
-      if (await signInToRemote(remoteId) && selectedRemote === remoteId) await refreshFolder();
+      if (await signInToRemote(remoteId) && browserState.remoteId === remoteId) await refreshFolder();
     } finally {
       button.disabled = false;
       if (layer.isConnected && !document.querySelector(".modal-layer")) button.focus();
@@ -1020,14 +969,14 @@ function queueUsageRefresh(remoteId: string): void {
   if (usageRefreshTimer) return;
   usageRefreshTimer = window.setTimeout(async function drain() {
     usageRefreshTimer = 0;
-    if (pendingMounts.size) { usageRefreshTimer = window.setTimeout(drain, 250); return; }
+    if (remoteState.pendingMounts.size) { usageRefreshTimer = window.setTimeout(drain, 250); return; }
     while (usageRefreshActive < 2) {
       const next = usageRefreshQueue.values().next().value as string | undefined;
       if (!next) break;
       usageRefreshQueue.delete(next);
       usageRefreshActive += 1;
       void refreshRemoteUsage(next).then(updated => {
-        remotes = remotes.map(remote => remote.id === next ? updated : remote);
+        updateRemote(next, updated);
         renderRemoteList();
       }).catch(() => undefined).finally(() => {
         usageRefreshActive -= 1;
@@ -1040,20 +989,20 @@ function queueUsageRefresh(remoteId: string): void {
 function scheduleFolderPoll(): void {
   window.clearTimeout(folderPollTimer);
   if (!isBrowserWindow && preferences.mode === "multiple") return;
-  const seconds = completeSettings?.remoteCheckInterval ?? 30;
-  if (seconds <= 0 || !selectedRemote) return;
-  const remoteId = selectedRemote; const path = currentPath;
+  const seconds = settingsState.saved?.remoteCheckInterval ?? 30;
+  if (seconds <= 0 || !browserState.remoteId) return;
+  const remoteId = browserState.remoteId; const path = browserState.path;
   folderPollTimer = window.setTimeout(async () => {
-    if (selectedRemote !== remoteId || currentPath !== path || browserLoading || remotesNeedingSignIn.has(remoteId)) { scheduleFolderPoll(); return; }
+    if (!isShown(remoteId, path) || browserState.loading || remoteState.needSignIn.has(remoteId)) { scheduleFolderPoll(); return; }
     try {
       await listFolder(remoteId, path);
     } catch (error) {
-      if (selectedRemote === remoteId && currentPath === path) {
+      if (isShown(remoteId, path)) {
         setBrowserProblem(error);
         applyBrowserFolderView({ reveal: false });
       }
     } finally {
-      if (selectedRemote === remoteId && currentPath === path) scheduleFolderPoll();
+      if (isShown(remoteId, path)) scheduleFolderPoll();
     }
   }, Math.max(1, seconds) * 1000);
 }
@@ -1156,30 +1105,30 @@ async function maybePromptCrashReport(): Promise<void> {
 }
 
 function persistRemoteOrder(): void {
-  const order = remotes.map(remote => remote.id);
+  const order = remoteState.all.map(remote => remote.id);
   localStorage.setItem("mountlet-remote-order", JSON.stringify(order));
   void reorderRemotes(order);
 }
 
 async function showAppSettings(initialPage?: string): Promise<void> {
-  completeSettings = await loadAppSettings();
+  settingsState.saved = await loadAppSettings();
   const managers = await listFileManagers().catch(() => []);
-  openAppSettingsDialog({ ...completeSettings, zoomSteps: preferences.zoomStep }, remotes, async next => {
+  openAppSettingsDialog({ ...settingsState.saved, zoomSteps: preferences.zoomStep }, remoteState.all, async next => {
     const previousMode = preferences.mode;
-    completeSettings = await saveAppSettings(next);
-    preferences.mode = completeSettings.windowMode;
-    preferences.theme = completeSettings.theme;
-    preferences.zoomStep = completeSettings.zoomSteps;
-    preferences.integratedFileEdits = completeSettings.integratedFileEdits;
-    preferences.fileListMaxItems = completeSettings.fileListMaxItems;
-    shortcuts = resolveShortcutSettings(completeSettings.shortcuts);
+    settingsState.saved = await saveAppSettings(next);
+    preferences.mode = settingsState.saved.windowMode;
+    preferences.theme = settingsState.saved.theme;
+    preferences.zoomStep = settingsState.saved.zoomSteps;
+    preferences.integratedFileEdits = settingsState.saved.integratedFileEdits;
+    preferences.fileListMaxItems = settingsState.saved.fileListMaxItems;
+    settingsState.shortcuts = resolveShortcutSettings(settingsState.saved.shortcuts);
     applyPreferences();
     if (previousMode !== preferences.mode) await setDetachedBrowser(preferences.mode === "multiple");
     render();
-    if (preferences.mode === "multiple" && selectedRemote) await emitBrowserState(selectedRemote, currentPath);
+    if (preferences.mode === "multiple" && browserState.remoteId) await emitBrowserState(browserState.remoteId, browserState.path);
     await emitUiPreferences(preferences);
     scheduleNativeLayout(0);
-  }, { fileManagers: managers, wayland: Boolean(currentHints?.wayland), initialPage });
+  }, { fileManagers: managers, wayland: Boolean(settingsState.hints?.wayland), initialPage });
 }
 
 function usage(remote: Remote): HTMLElement {
@@ -1204,9 +1153,9 @@ function usage(remote: Remote): HTMLElement {
 }
 
 function updateRemoteCardState(card: HTMLElement): void {
-  const representative = remotes.find(remote => remote.id === card.dataset.remoteId);
-  const active = sameRemoteCard(representative, remotes.find(remote => remote.id === activeRemote));
-  const previewing = !active && sameRemoteCard(representative, remotes.find(remote => remote.id === remoteSelectionTarget));
+  const representative = remoteById(card.dataset.remoteId);
+  const active = isOnCard(representative, remoteState.active);
+  const previewing = !active && isOnCard(representative, remoteState.target);
   card.classList.toggle("selected", active);
   card.classList.toggle("previewing", previewing);
   card.setAttribute("aria-current", String(active));
@@ -1221,12 +1170,12 @@ function remoteCard(representative: Remote): HTMLElement {
   card.disabled = licenseLocked();
   card.dataset.remoteId = representative.id;
   updateRemoteCardState(card);
-  card.draggable = sortMode === "manual" && !sortReverse;
-  const state = element("img", `mount-state${remote.mounted ? " mounted" : ""}${pendingMounts.has(remote.id) ? " working" : ""}${remoteErrors.has(remote.id) ? " error" : ""}`) as HTMLImageElement;
+  card.draggable = remoteState.sortMode === "manual" && !remoteState.sortReverse;
+  const state = element("img", `mount-state${remote.mounted ? " mounted" : ""}${remoteState.pendingMounts.has(remote.id) ? " working" : ""}${remoteState.errors.has(remote.id) ? " error" : ""}`) as HTMLImageElement;
   state.src = remote.mounted ? "/assets/status-mounted.svg" : "/assets/status-cloud.svg";
-  state.alt = pendingMounts.has(remote.id) ? "Working" : remoteErrors.has(remote.id) ? "Error" : remote.mounted ? "Mounted" : "Cloud only";
+  state.alt = remoteState.pendingMounts.has(remote.id) ? "Working" : remoteState.errors.has(remote.id) ? "Error" : remote.mounted ? "Mounted" : "Cloud only";
   state.classList.add("row-control");
-  state.title = remoteErrors.get(remote.id) ?? (pendingMounts.has(remote.id) ? `${remote.name} (${remote.providerLabel}) is working…` : remote.mounted
+  state.title = remoteState.errors.get(remote.id) ?? (remoteState.pendingMounts.has(remote.id) ? `${remote.name} (${remote.providerLabel}) is working…` : remote.mounted
     ? `${remote.name} (${remote.providerLabel}) is mounted. Click to open in the system file manager.`
     : `${remote.name} (${remote.providerLabel}) is available in the cloud.`);
   if (remote.mounted) state.addEventListener("click", event => { event.stopPropagation(); void openMountedFolder(remote.id, ""); });
@@ -1261,14 +1210,14 @@ function remoteCard(representative: Remote): HTMLElement {
       { label: "Open in web", run: () => void openRemoteWeb(remote.id) },
       { separator: true },
       { label: "Config", run: () => void showRemoteConfig(remote) },
-      { label: "Move up", enabled: sortMode === "manual" && !sortReverse && index > 0, run: () => moveSelectedRemote(-1) },
-      { label: "Move down", enabled: sortMode === "manual" && !sortReverse && index >= 0 && index < visibleRemotes().length - 1, run: () => moveSelectedRemote(1) },
+      { label: "Move up", enabled: remoteState.sortMode === "manual" && !remoteState.sortReverse && index > 0, run: () => moveSelectedRemote(-1) },
+      { label: "Move down", enabled: remoteState.sortMode === "manual" && !remoteState.sortReverse && index >= 0 && index < visibleRemotes().length - 1, run: () => moveSelectedRemote(1) },
       { separator: true },
       ...(OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive" ? [{ label: "Reauthenticate", run: () => void reauthenticateFromMenu(remote.id) }] : []),
     ]);
   });
   card.addEventListener("pointerenter", () => {
-    if (!remoteHoverArmed || remote.id === remoteSelectionTarget) return;
+    if (!remoteHoverArmed || remote.id === remoteState.target) return;
     void selectRemote(remote.id, true);
   });
   card.addEventListener("click", () => void selectRemote(remote.id));
@@ -1282,7 +1231,7 @@ function remoteCard(representative: Remote): HTMLElement {
     if (!draggedRemote || draggedRemote === remote.id) return;
     event.preventDefault();
     card.classList.add("drop-target");
-    card.title = `Move ${remotes.find(candidate => candidate.id === draggedRemote)?.name ?? "remote"} here`;
+    card.title = `Move ${remoteById(draggedRemote)?.name ?? "remote"} here`;
   });
   card.addEventListener("dragleave", () => card.classList.remove("drop-target"));
   card.addEventListener("drop", event => {
@@ -1290,13 +1239,13 @@ function remoteCard(representative: Remote): HTMLElement {
     card.classList.remove("drop-target");
     const source = draggedRemote || event.dataTransfer?.getData("text/plain") || "";
     const cards = [...visibleRemotes()];
-    const from = cards.findIndex(candidate => sameRemoteCard(candidate, remotes.find(item => item.id === source)));
+    const from = cards.findIndex(candidate => isOnCard(candidate, source));
     const to = cards.findIndex(candidate => sameRemoteCard(candidate, remote));
     if (from >= 0 && to >= 0 && from !== to) {
       const reordered = cards;
       const [moved] = reordered.splice(from, 1);
       reordered.splice(to, 0, moved);
-      remotes = reordered.flatMap(card => googleServices(card));
+      remoteState.all = reordered.flatMap(card => googleServices(card));
       persistRemoteOrder();
       renderRemoteList();
       scheduleNativeLayout(0);
@@ -1309,14 +1258,12 @@ function remoteCard(representative: Remote): HTMLElement {
 
 async function reauthenticateFromMenu(remoteId: string): Promise<void> {
   const signedIn = await signInToRemote(remoteId);
-  if (signedIn && selectedRemote === remoteId) await refreshFolder();
+  if (signedIn && browserState.remoteId === remoteId) await refreshFolder();
 }
 
 function clearRemoteSignIn(remoteIds: string[]): void {
   for (const id of remoteIds) {
-    remotesNeedingSignIn.delete(id);
-    remoteSignInFailures.delete(id);
-    remoteErrors.delete(id);
+    clearRemoteProblems(id);
   }
   renderRemoteList();
 }
@@ -1326,13 +1273,13 @@ async function signInToRemote(remoteId: string): Promise<boolean> {
   pendingReauthentication.add(remoteId);
   browserAuthWaiting += 1;
   try {
-    if (remotes.find(remote => remote.id === remoteId)?.provider === "iclouddrive") {
+    if (remoteById(remoteId)?.provider === "iclouddrive") {
       if (!await runRemoteConfigWizard(remoteId)) return false;
-      remotes = await listRemotes();
+      remoteState.all = await listRemotes();
     } else {
       await reauthenticateRemote(remoteId);
     }
-    const remote = remotes.find(candidate => candidate.id === remoteId);
+    const remote = remoteById(remoteId);
     const authenticated = remote?.provider === "iclouddrive" ? googleServices(remote) : [];
     const ids = [remoteId, ...authenticated.map(service => service.id)];
     clearRemoteSignIn(ids);
@@ -1359,26 +1306,26 @@ async function signInToRemote(remoteId: string): Promise<boolean> {
 
 async function changeRemoteMount(remoteId: string, interactive = true): Promise<boolean> {
   if (licenseLocked()) { void showLicense(); return false; }
-  if (pendingMounts.has(remoteId)) return false;
-  pendingMounts.add(remoteId);
-  remoteErrors.delete(remoteId);
+  if (remoteState.pendingMounts.has(remoteId)) return false;
+  remoteState.pendingMounts.add(remoteId);
+  remoteState.errors.delete(remoteId);
   renderRemoteList();
   let retryAfterAuthentication = false;
   let needsSignIn = false;
   try {
     const mounted = await toggleRemoteMount(remoteId);
-    remotes = remotes.map(remote => remote.id === remoteId ? { ...remote, mounted } : remote);
+    updateRemote(remoteId, { mounted });
     renderRemoteList();
     void refreshNativeTrayMenu();
-    if (selectedRemote === remoteId) renderBrowserOnly();
+    if (browserState.remoteId === remoteId) renderBrowserOnly();
   } catch (error) {
     const failure = describeRemoteFailure(error);
-    const remote = remotes.find(candidate => candidate.id === remoteId);
-    if (!failure.silent) remoteErrors.set(remoteId, failure.message);
+    const remote = remoteById(remoteId);
+    if (!failure.silent) remoteState.errors.set(remoteId, failure.message);
     if (failure.signIn) {
       needsSignIn = true;
-      remotesNeedingSignIn.add(remoteId);
-      if (selectedRemote === remoteId) applyBrowserFolderView({ reveal: false });
+      remoteState.needSignIn.add(remoteId);
+      if (browserState.remoteId === remoteId) applyBrowserFolderView({ reveal: false });
       if (interactive && remote) {
         const canSignIn = OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive";
         if (await confirmOwned("Sign in required", `${remote.name} (${remote.providerLabel}) needs to be signed in.`, canSignIn ? "Sign in" : "Settings")) {
@@ -1388,7 +1335,7 @@ async function changeRemoteMount(remoteId: string, interactive = true): Promise<
       }
     } else if (interactive && !failure.silent) await showError("Mount remote", error);
   } finally {
-    pendingMounts.delete(remoteId);
+    remoteState.pendingMounts.delete(remoteId);
     renderRemoteList();
   }
   if (retryAfterAuthentication) return changeRemoteMount(remoteId, false);
@@ -1405,16 +1352,16 @@ const REMOTE_AUTH_FIELDS: Record<string, readonly string[]> = {
 
 async function prepareGoogleAccount(remoteId: string, authenticate = false): Promise<void> {
   const ids = await ensureGooglePair(remoteId);
-  remotes = await listRemotes();
+  remoteState.all = await listRemotes();
   renderRemoteList();
   if (!authenticate) return;
   for (const id of ids) {
-    const service = remotes.find(remote => remote.id === id);
+    const service = remoteById(id);
     if (service?.configured !== false) continue;
     const settings = await loadRemoteConfig(id);
     try { if (!await runRemoteConfigWizard(id, settings.fields.config_is_local !== "false")) break; }
     catch (error) { await showError("Google sign-in", error); }
-    remotes = await listRemotes();
+    remoteState.all = await listRemotes();
   }
 }
 
@@ -1425,7 +1372,7 @@ async function switchGoogleService(remote: Remote): Promise<void> {
     if (remote.configured === false) {
       const config = await loadRemoteConfig(remote.id);
       if (!await runRemoteConfigWizard(remote.id, config.fields.config_is_local !== "false")) return;
-      remotes = await listRemotes();
+      remoteState.all = await listRemotes();
     }
     await selectRemote(remote.id);
     renderRemoteList(); renderBrowserOnly();
@@ -1434,7 +1381,7 @@ async function switchGoogleService(remote: Remote): Promise<void> {
 
 async function showRemoteConfig(remote: Remote): Promise<void> {
   if (isGoogle(remote)) {
-    try { await prepareGoogleAccount(remote.id); remote = remotes.find(item => item.id === remote.id) ?? remote; }
+    try { await prepareGoogleAccount(remote.id); remote = remoteById(remote.id) ?? remote; }
     catch (error) { await showError("Google setup", error); return; }
   }
   let config;
@@ -1466,15 +1413,14 @@ async function showRemoteConfig(remote: Remote): Promise<void> {
             if (change.authChanged) await runRemoteConfigWizard(id, change.request.fields.config_is_local !== "false");
             if (change.remount) await toggleRemoteMount(id);
           }
-          remotes = await listRemotes(); renderRemoteList(); return selected;
+          remoteState.all = await listRemotes(); renderRemoteList(); return selected;
         },
         remove: async () => {
           if (!await confirmOwned("Delete remote?", "Remove this Google account's Drive and Photos from Mountlet? Cloud files are not deleted.", "Delete")) return false;
           for (const service of services) if (service.mounted) await toggleRemoteMount(service.id);
           for (const service of services) await deleteRemote(service.id);
-          remotes = await listRemotes(); activeRemote = selectedRemote = remoteSelectionTarget = "";
-          ++selectionGeneration; ++requestGeneration; currentPath = ""; snapshot = null; render();
-          if (remotes[0]) await selectRemote(remotes[0].id); return true;
+          remoteState.all = await listRemotes(); showNoRemote(); render();
+          if (remoteState.all[0]) await selectRemote(remoteState.all[0].id); return true;
         },
       });
       if (result) await selectRemote(result);
@@ -1501,7 +1447,7 @@ async function showRemoteConfig(remote: Remote): Promise<void> {
       const newId = await saveRemoteConfig(request);
       if (authChanged) await runRemoteConfigWizard(newId, request.fields.config_is_local !== "false");
       if (remount) await toggleRemoteMount(newId);
-      remotes = await listRemotes(); renderRemoteList();
+      remoteState.all = await listRemotes(); renderRemoteList();
       return newId;
     },
     remove: async () => {
@@ -1511,10 +1457,9 @@ async function showRemoteConfig(remote: Remote): Promise<void> {
       // cannot leave half of the account's settings removed.
       for (const service of services) if (service.mounted) await toggleRemoteMount(service.id);
       for (const service of services) await deleteRemote(service.id);
-      remotes = await listRemotes();
-      activeRemote = selectedRemote = remoteSelectionTarget = ""; ++selectionGeneration; ++requestGeneration;
-      currentPath = ""; snapshot = null; render();
-      if (remotes[0]) await selectRemote(remotes[0].id);
+      remoteState.all = await listRemotes();
+      showNoRemote(); render();
+      if (remoteState.all[0]) await selectRemote(remoteState.all[0].id);
       return true;
     },
   } });
@@ -1550,16 +1495,16 @@ async function showAddRemote(tutorial = addRemoteTutorialActive): Promise<void> 
   document.querySelector('[data-tutorial="add-remote"]')?.classList.remove("tutorial-highlight");
   const result = await openAddRemoteDialog({ tutorial, onTutorialSkip: finishAddRemoteTutorial });
   if (!result) { if (tutorial && addRemoteTutorialActive) startAddRemoteTutorial(); return; }
-  remotes = await listRemotes();
+  remoteState.all = await listRemotes();
   if (result === "external") {
     render();
     if (tutorial) finishAddRemoteTutorial();
     return;
   }
-  remoteSelectionTarget = ""; ++selectionGeneration;
-  activeRemote = selectedRemote = result.remoteId;
+  remoteState.target = ""; ++browserState.selectionGeneration;
+  remoteState.active = browserState.remoteId = result.remoteId;
   render();
-  const created = remotes.find(remote => remote.id === result.remoteId);
+  const created = remoteById(result.remoteId);
   if (OAUTH_REMOTE_TYPES.has(result.provider)) {
     if (result.provider === "drive" || result.provider === "gphotos") {
       await prepareGoogleAccount(result.remoteId, true).catch(error => showError("Google setup", error));
@@ -1567,10 +1512,10 @@ async function showAddRemote(tutorial = addRemoteTutorialActive): Promise<void> 
   } else if (created) {
     await showRemoteConfig(created);
   }
-  remotes = await listRemotes();
+  remoteState.all = await listRemotes();
   render();
-  if (remotes.some(remote => remote.id === result.remoteId)) await selectRemote(result.remoteId);
-  if (result.mountAfter && remotes.find(remote => remote.id === result.remoteId)?.configured !== false) await changeRemoteMount(result.remoteId);
+  if (remoteState.all.some(remote => remote.id === result.remoteId)) await selectRemote(result.remoteId);
+  if (result.mountAfter && remoteById(result.remoteId)?.configured !== false) await changeRemoteMount(result.remoteId);
   if (tutorial) finishAddRemoteTutorial();
 }
 
@@ -1578,7 +1523,7 @@ function selectAdjacentRemote(delta: number): void {
   suppressRemoteHover();
   const visible = visibleRemotes();
   if (!visible.length) return;
-  const current = visible.findIndex(remote => sameRemoteCard(remote, remotes.find(item => item.id === activeRemote)));
+  const current = visible.findIndex(remote => isOnCard(remote, remoteState.active));
   const index = Math.min(visible.length - 1, Math.max(0, (current < 0 ? 0 : current) + delta));
   const card = document.querySelector<HTMLElement>(`.remote-card[data-remote-id="${CSS.escape(visible[index].id)}"]`);
   card?.focus({ preventScroll: true });
@@ -1586,14 +1531,14 @@ function selectAdjacentRemote(delta: number): void {
 }
 
 function moveSelectedRemote(delta: number): void {
-  if (sortMode !== "manual" || sortReverse) return;
+  if (remoteState.sortMode !== "manual" || remoteState.sortReverse) return;
   const cards = [...visibleRemotes()];
-  const from = cards.findIndex(remote => sameRemoteCard(remote, remotes.find(item => item.id === activeRemote)));
+  const from = cards.findIndex(remote => isOnCard(remote, remoteState.active));
   const to = Math.min(cards.length - 1, Math.max(0, from + delta));
   if (from < 0 || from === to) return;
   const [moved] = cards.splice(from, 1);
   cards.splice(to, 0, moved);
-  remotes = cards.flatMap(card => googleServices(card));
+  remoteState.all = cards.flatMap(card => googleServices(card));
   persistRemoteOrder();
   renderGlobalResults();
   focusRemoteList();
@@ -1606,7 +1551,7 @@ function focusRemoteList(): void {
     return;
   }
   suppressRemoteHover();
-  const cardId = visibleRemotes().find(remote => sameRemoteCard(remote, remotes.find(item => item.id === activeRemote)))?.id ?? activeRemote;
+  const cardId = visibleRemotes().find(remote => isOnCard(remote, remoteState.active))?.id ?? remoteState.active;
   document.querySelector<HTMLElement>(`.remote-card[data-remote-id="${CSS.escape(cardId)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -1646,7 +1591,7 @@ function scheduleFocusRestore(forceMain = false): void {
 
 function renderRemotePane(): HTMLElement {
   const pane = element("section", "remote-pane");
-  if (!licenseChecking && currentLicense && currentLicense.state !== "licensed") {
+  if (!licenseState.checking && licenseState.current && licenseState.current.state !== "licensed") {
     const purchase = element("div", "purchase-row"); const button = element("button", "primary purchase-button", "Buy license");
     button.title = "Open the Mountlet license purchase page."; button.addEventListener("click", () => void openExternal("https://mountlet.app/#pricing")); purchase.append(button); pane.append(purchase);
   }
@@ -1655,29 +1600,29 @@ function renderRemotePane(): HTMLElement {
   const search = element("input", "search-input") as HTMLInputElement;
   search.type = "search";
   search.placeholder = "Search all remotes";
-  search.value = remoteFilter;
+  search.value = searchState.global.query;
   search.addEventListener("input", () => {
-    const wasActive = Boolean(remoteFilter.trim());
-    remoteFilter = search.value;
-    globalSearchLoading = Boolean(remoteFilter.trim());
+    const wasActive = searchIsActive("global");
+    searchState.global.query = search.value;
+    searchState.global.loading = searchIsActive("global");
     renderRemoteList();
     renderGlobalResults();
     scheduleSearch("global");
-    if (wasActive !== Boolean(remoteFilter.trim())) scheduleNativeLayout(0);
+    if (wasActive !== searchIsActive("global")) scheduleNativeLayout(0);
   });
   search.addEventListener("keydown", event => {
     if (event.key === "ArrowDown") {
-      if (globalSearchHasResults()) moveGlobalSearchSelection(1);
+      if (searchHasResults("global")) moveGlobalSearchSelection(1);
       else selectAdjacentRemote(1);
       event.preventDefault();
     }
     if (event.key === "ArrowUp") {
-      if (globalSearchHasResults()) moveGlobalSearchSelection(-1);
+      if (searchHasResults("global")) moveGlobalSearchSelection(-1);
       else selectAdjacentRemote(-1);
       event.preventDefault();
     }
     if (event.key === "Enter") {
-      const result = globalSearchHasResults() ? globalSearchResults[Math.min(globalSearchSelected, 79)] : undefined;
+      const result = searchHasResults("global") ? searchState.global.results[searchState.global.selected] : undefined;
       if (result) void openSearchResult(result);
       event.preventDefault();
     }
@@ -1690,14 +1635,14 @@ function renderRemotePane(): HTMLElement {
   const searchStatus = element("span", "global-search-status");
   searchRow.append(searchIcon, search, searchStatus);
   pane.append(searchRow);
-  if (licenseLocked()) pane.append(element("div", "license-lock-banner", licenseChecking ? "Checking license…" : currentLicense?.summary || "A license is required to continue."));
+  if (licenseLocked()) pane.append(element("div", "license-lock-banner", licenseState.checking ? "Checking license…" : licenseState.current?.summary || "A license is required to continue."));
   const results = element("div", "global-results");
   results.id = "global-results";
   pane.append(results);
   const list = element("div", "remote-list");
   list.id = "remote-list";
   list.setAttribute("aria-label", "Configured remotes");
-  list.addEventListener("pointerleave", () => void selectRemote(activeRemote, true));
+  list.addEventListener("pointerleave", () => void selectRemote(remoteState.active, true));
   pane.append(list);
   const footer = element("footer", "main-footer");
   footer.id = "main-footer";
@@ -1716,20 +1661,20 @@ function renderGlobalResults(): void {
   const list = document.querySelector<HTMLDivElement>("#global-results");
   const status = document.querySelector<HTMLElement>(".global-search-status");
   if (!list || !status) return;
-  const query = remoteFilter.trim();
+  const query = searchState.global.query.trim();
   list.classList.toggle("active", Boolean(query));
   if (!query) { list.replaceChildren(); status.textContent = ""; return; }
   const header = element("div", "search-result-header");
   header.append(element("span", "", "Name"), element("span", "", "Remote"));
-  if (globalSearchLoading) {
+  if (searchState.global.loading) {
     list.replaceChildren(header);
     status.textContent = "Searching…";
     return;
   }
-  const capped = globalSearchResults.length > 80;
-  const rows: HTMLElement[] = globalSearchResults.slice(0, 80).map((result, index) => {
-    const remote = remotes.find(candidate => candidate.id === result.remoteId);
-    const row = element("button", `search-result quality-${result.quality}${index === globalSearchSelected ? " selected" : ""}`);
+  const capped = searchState.global.results.length > searchState.global.limit;
+  const rows: HTMLElement[] = searchState.global.results.slice(0, searchState.global.limit).map((result, index) => {
+    const remote = remoteById(result.remoteId);
+    const row = element("button", `search-result quality-${result.quality}${index === searchState.global.selected ? " selected" : ""}`);
     row.type = "button";
     row.tabIndex = -1;
     row.dataset.resultIndex = String(index);
@@ -1752,34 +1697,34 @@ function renderGlobalResults(): void {
     return row;
   });
   list.replaceChildren(header, ...rows);
-  const count = Math.min(80, globalSearchResults.length);
+  const count = Math.min(searchState.global.limit, searchState.global.results.length);
   status.textContent = `${count}${capped ? "+" : ""} result${count === 1 ? "" : "s"}`;
 }
 
-function visibleRemotes(): readonly Remote[] { return googleCards(remotes); }
+function visibleRemotes(): readonly Remote[] { return googleCards(remoteState.all); }
 
 function googleServices(remote: Remote): readonly Remote[] {
-  return remote.googleGroup ? remotes.filter(candidate => sameRemoteCard(candidate, remote)).sort((a, b) => Number(b.provider === "drive") - Number(a.provider === "drive")) : [remote];
+  return remote.googleGroup ? remoteState.all.filter(candidate => sameRemoteCard(candidate, remote)).sort((a, b) => Number(b.provider === "drive") - Number(a.provider === "drive")) : [remote];
 }
 
 function googleCardService(remote: Remote): Remote {
   if (!remote.googleGroup) return remote;
-  const active = remotes.find(service => service.id === activeRemote);
+  const active = remoteById(remoteState.active);
   if (sameRemoteCard(active, remote)) return active!;
   const saved = localStorage.getItem(`mountlet-google-service:${remote.googleGroup}`);
   return googleServices(remote).find(service => service.id === saved) ?? remote;
 }
 
 function moveGlobalSearchSelection(delta: number): void {
-  const count = Math.min(80, globalSearchResults.length);
+  const count = Math.min(searchState.global.limit, searchState.global.results.length);
   if (!count) return;
-  setGlobalSearchSelection(Math.min(count - 1, Math.max(0, globalSearchSelected + delta)));
-  const result = globalSearchResults[globalSearchSelected];
+  setGlobalSearchSelection(Math.min(count - 1, Math.max(0, searchState.global.selected + delta)));
+  const result = searchState.global.results[searchState.global.selected];
   if (result) void previewGlobalSearchResult(result);
 }
 
 function setGlobalSearchSelection(index: number): void {
-  globalSearchSelected = index;
+  searchState.global.selected = index;
   document.querySelectorAll<HTMLElement>(".search-result").forEach(row => {
     row.classList.toggle("selected", Number(row.dataset.resultIndex) === index);
   });
@@ -1788,27 +1733,24 @@ function setGlobalSearchSelection(index: number): void {
 
 async function revealSearchResult(result: SearchEntry, focusBrowser: boolean): Promise<void> {
   const generation = ++globalPreviewGeneration;
-  ++selectionGeneration;
-  remoteSelectionTarget = result.remoteId;
-  activeRemote = selectedRemote = result.remoteId;
-  currentPath = result.parentPath;
+  ++browserState.selectionGeneration;
+  remoteState.target = result.remoteId;
+  remoteState.active = result.remoteId;
+  showFolder(result.remoteId, result.parentPath);
   localStorage.setItem(`mountlet-path:${result.remoteId}`, result.parentPath);
   localStorage.setItem(`mountlet-selection:${result.remoteId}:${result.parentPath}`, result.path);
   localStorage.removeItem(`mountlet-selection-index:${result.remoteId}:${result.parentPath}`);
   await persistBrowserFolder(result.remoteId, result.parentPath, result.path, 0);
-  snapshot = folderSnapshots.get(`${result.remoteId}:${result.parentPath}`) ?? null;
-  browserLoading = !snapshot;
-  clearBrowserProblem();
   renderRemoteList();
-  if (!snapshot) await loadSnapshot();
+  if (!browserState.snapshot) await loadSnapshot();
   if (generation !== globalPreviewGeneration) return;
   applyBrowserFolderView({ keepFocus: focusBrowser, reveal: true });
   if (focusBrowser) suppressRemoteHover();
   if (isBrowserWindow) {
-    await rememberBrowserState(selectedRemote, currentPath);
+    await rememberBrowserState(browserState.remoteId, browserState.path);
     if (focusBrowser) fileList?.focus();
   } else if (preferences.mode === "multiple") {
-    await emitBrowserState(selectedRemote, currentPath, focusBrowser);
+    await emitBrowserState(browserState.remoteId, browserState.path, focusBrowser);
     if (focusBrowser) await focusNativeWindow("browser");
   } else if (focusBrowser) {
     fileList?.focus();
@@ -1820,27 +1762,19 @@ async function previewGlobalSearchResult(result: SearchEntry): Promise<void> {
   await revealSearchResult(result, false);
 }
 
-function scheduleSearch(scope: "global" | "remote"): void {
-  window.clearTimeout(searchTimers[scope]);
-  const query = scope === "global" ? remoteFilter.trim() : fileFilter.trim();
-  if (!query) {
-    searchGenerations[scope] += 1;
-    if (scope === "global") { globalSearchResults = []; globalSearchLoading = false; renderGlobalResults(); }
-    else { remoteSearchResults = []; remoteSearchLoading = false; renderRemoteSearchResults(); }
-    return;
-  }
-  const generation = ++searchGenerations[scope];
-  searchTimers[scope] = window.setTimeout(async () => {
-    try {
-      const results = await searchIndex(query, scope === "remote" ? selectedRemote : null, scope === "global" ? 80 : 50);
-      if (generation !== searchGenerations[scope]) return;
-      if (scope === "global") { globalSearchResults = results; globalSearchSelected = 0; globalSearchLoading = false; renderGlobalResults(); }
-      else { remoteSearchResults = results; remoteSearchSelected = 0; remoteSearchLoading = false; renderRemoteSearchResults(); }
-    } catch {
-      if (generation !== searchGenerations[scope]) return;
-      if (scope === "global") { globalSearchResults = []; globalSearchLoading = false; renderGlobalResults(); }
-      else { remoteSearchResults = []; remoteSearchLoading = false; renderRemoteSearchResults(); }
-    }
+function scheduleSearch(scope: SearchScope): void {
+  const search = searchState[scope];
+  const show = scope === "global" ? renderGlobalResults : renderRemoteSearchResults;
+  window.clearTimeout(search.timer);
+  const generation = ++search.generation;
+  const query = search.query.trim();
+  if (!query) { finishSearch(scope, []); show(); return; }
+  search.timer = window.setTimeout(async () => {
+    const results = await searchIndex(query, scope === "remote" ? browserState.remoteId : null, search.limit).catch(() => null);
+    if (generation !== search.generation) return;
+    if (results) search.selected = 0;
+    finishSearch(scope, results ?? []);
+    show();
   }, 120);
 }
 
@@ -1903,7 +1837,7 @@ class VirtualFileList {
   }
 
   select(index: number, extend = false, toggle = false): void {
-    if (!snapshot || !this.entries.length) return;
+    if (!browserState.snapshot || !this.entries.length) return;
     this.selected = Math.min(Math.max(index, 0), this.entries.length - 1);
     index = this.selected;
     if (extend) {
@@ -1917,12 +1851,12 @@ class VirtualFileList {
       this.selectedIndexes = new Set([index]); this.anchor = index;
     }
     const entry = this.entries[index];
-    const sourceIndex = snapshot.entries.indexOf(entry);
-    snapshot = { ...snapshot, selectedIndex: Math.max(0, sourceIndex) };
-    localStorage.setItem(`mountlet-selection:${snapshot.remoteId}:${snapshot.path}`, entry.path);
-    localStorage.setItem(`mountlet-selection-index:${snapshot.remoteId}:${snapshot.path}`, String(sourceIndex));
-    rememberSelection(snapshot.remoteId, snapshot.path, Math.max(0, sourceIndex), entry.path);
-    persistBrowserFolder(snapshot.remoteId, snapshot.path, entry.path, Math.max(0, sourceIndex));
+    const sourceIndex = browserState.snapshot.entries.indexOf(entry);
+    browserState.snapshot = { ...browserState.snapshot, selectedIndex: Math.max(0, sourceIndex) };
+    localStorage.setItem(`mountlet-selection:${browserState.snapshot.remoteId}:${browserState.snapshot.path}`, entry.path);
+    localStorage.setItem(`mountlet-selection-index:${browserState.snapshot.remoteId}:${browserState.snapshot.path}`, String(sourceIndex));
+    rememberSelection(browserState.snapshot.remoteId, browserState.snapshot.path, Math.max(0, sourceIndex), entry.path);
+    persistBrowserFolder(browserState.snapshot.remoteId, browserState.snapshot.path, entry.path, Math.max(0, sourceIndex));
     this.revealSelection();
     this.paint();
     updateFileActionButtons();
@@ -2035,7 +1969,7 @@ class VirtualFileList {
           newFileActions(),
           { separator: true },
           { label: entry.isDir ? "Open" : "Open / download", run: () => void openEntry(entry) },
-          { label: "Open mounted folder", enabled: Boolean(remotes.find(remote => remote.id === entry.remoteId)?.mounted), run: () => void openMountedFolder(entry.remoteId, entry.isDir ? entry.path : parentPath(entry.path)) },
+          { label: "Open mounted folder", enabled: Boolean(remoteById(entry.remoteId)?.mounted), run: () => void openMountedFolder(entry.remoteId, entry.isDir ? entry.path : parentPath(entry.path)) },
           { separator: true },
           { label: "Copy", enabled: preferences.integratedFileEdits, run: () => rememberFileClipboard(false) },
           { label: "Cut", enabled: preferences.integratedFileEdits, run: () => rememberFileClipboard(true) },
@@ -2063,7 +1997,7 @@ function fileClipboard(): FileClipboard | null {
 }
 
 function canMutateEntries(entries: readonly FileEntry[]): boolean {
-  const remote = remotes.find(candidate => candidate.id === selectedRemote);
+  const remote = shownRemote();
   if (!remote || !entries.length) return false;
   if (remote.provider !== "gphotos") return true;
   return entries.every(entry => {
@@ -2102,21 +2036,21 @@ function updateFileActionButtons(): void {
 }
 
 async function dropRemoteEntries(payload: string, destinationPath: string, move: boolean): Promise<void> {
-  if (!preferences.integratedFileEdits || !selectedRemote) return;
+  if (!preferences.integratedFileEdits || !browserState.remoteId) return;
   let entries: Array<{ remoteId: string; path: string }>;
   try { entries = JSON.parse(payload); } catch { return; }
-  const usable = entries.filter(entry => entry.path && !(entry.remoteId === selectedRemote && (destinationPath === entry.path || destinationPath.startsWith(`${entry.path}/`))));
+  const usable = entries.filter(entry => entry.path && !(entry.remoteId === browserState.remoteId && (destinationPath === entry.path || destinationPath.startsWith(`${entry.path}/`))));
   if (!usable.length) return;
   try {
     for (const entry of usable) {
       const name = entry.path.split("/").pop()!;
-      await transferRemoteEntry(entry.remoteId, entry.path, selectedRemote, [destinationPath, name].filter(Boolean).join("/"), move);
+      await transferRemoteEntry(entry.remoteId, entry.path, browserState.remoteId, [destinationPath, name].filter(Boolean).join("/"), move);
     }
     await refreshFolder();
   } catch (error) { await showError(move ? "Move files" : "Copy files", error); }
 }
 
-async function synchronizeOffline(remoteId = selectedRemote): Promise<void> {
+async function synchronizeOffline(remoteId = browserState.remoteId): Promise<void> {
   if (!remoteId) return;
   try {
     const conflicts = await syncOffline(remoteId);
@@ -2126,7 +2060,7 @@ async function synchronizeOffline(remoteId = selectedRemote): Promise<void> {
 }
 
 async function resolveOfflineConflicts(remoteId: string, conflicts: OfflineConflict[]): Promise<void> {
-  const remote = remotes.find(candidate => candidate.id === remoteId);
+  const remote = remoteById(remoteId);
   for (const conflict of conflicts) {
       const choice = await promptWizardOption(
         "Offline file conflict",
@@ -2143,22 +2077,22 @@ async function resolveOfflineConflicts(remoteId: string, conflicts: OfflineConfl
 async function synchronizeAllOffline(): Promise<void> {
   // Deliberately sequential: rclone work stays out of the UI path and does not
   // create a process burst on machines with many configured remotes.
-  for (const remote of remotes) await synchronizeOffline(remote.id);
+  for (const remote of remoteState.all) await synchronizeOffline(remote.id);
 }
 
 let offlineReconcileTimer = 0;
 let offlineReconcileRunning = false;
 async function scanOfflineChanges(): Promise<void> {
-  if (isBrowserWindow || offlineReconcileRunning || pendingMounts.size || browserLoading) {
+  if (isBrowserWindow || offlineReconcileRunning || remoteState.pendingMounts.size || browserState.loading) {
     offlineReconcileTimer = window.setTimeout(scanOfflineChanges, 2000); return;
   }
   offlineReconcileRunning = true;
   try {
     for (const remoteId of await changedOfflineRemotes()) {
-      const generation = selectionGeneration;
+      const generation = browserState.selectionGeneration;
       const conflicts = await syncOffline(remoteId);
       if (conflicts.length) await resolveOfflineConflicts(remoteId, conflicts);
-      if (generation === selectionGeneration && remoteId === selectedRemote && !browserLoading) {
+      if (generation === browserState.selectionGeneration && remoteId === browserState.remoteId && !browserState.loading) {
         await refreshFolder();
       }
     }
@@ -2169,8 +2103,8 @@ async function scanOfflineChanges(): Promise<void> {
 function renderBrowserPane(): HTMLElement {
   const pane = element("section", "browser-pane");
   pane.id = "browser-pane";
-  pane.dataset.remoteId = selectedRemote;
-  const remote = remotes.find(candidate => candidate.id === selectedRemote);
+  pane.dataset.remoteId = browserState.remoteId;
+  const remote = shownRemote();
   const title = element("div", "browser-title");
   title.append(element("strong", "", remote ? `${remote.name} (${remote.providerLabel})` : "File browser"));
   if (remote?.googleGroup) {
@@ -2210,46 +2144,46 @@ function renderBrowserPane(): HTMLElement {
   const pathbar = element("div", "path-bar");
   const up = actionIcon("↑", "Parent folder");
   up.dataset.browserNav = "up";
-  up.disabled = !currentPath;
-  up.addEventListener("click", () => void navigate(parentPath(currentPath)));
+  up.disabled = !browserState.path;
+  up.addEventListener("click", () => void navigate(parentPath(browserState.path)));
   const home = actionIcon("⌂", "Remote root");
   home.dataset.browserNav = "root";
-  home.disabled = !currentPath;
+  home.disabled = !browserState.path;
   home.addEventListener("click", () => void navigate(""));
   const refresh = actionIcon("↻", "Refresh folder");
   refresh.addEventListener("click", () => void refreshFolder());
   const openMounted = actionIcon("▰", "Open mounted folder");
   openMounted.addEventListener("click", async () => {
-    try { await openMountedFolder(selectedRemote, currentPath); }
+    try { await openMountedFolder(browserState.remoteId, browserState.path); }
     catch (error) { setBrowserProblem(error); renderBrowserOnly(); }
   });
-  pathbar.append(up, home, element("span", "path-text", currentPath || "Remote root"), refresh, openMounted);
+  pathbar.append(up, home, element("span", "path-text", browserState.path || "Remote root"), refresh, openMounted);
   pane.append(pathbar);
   const searchRow = element("div", "search-row browser-search");
   const search = element("input", "search-input") as HTMLInputElement;
   search.type = "search";
   search.placeholder = "Search this remote";
-  search.value = fileFilter;
+  search.value = searchState.remote.query;
   search.addEventListener("input", () => {
-    const wasActive = Boolean(fileFilter.trim());
-    fileFilter = search.value;
-    localStorage.setItem("mountlet-browser-query", fileFilter);
-    remoteSearchLoading = Boolean(fileFilter.trim());
+    const wasActive = Boolean(searchState.remote.query.trim());
+    searchState.remote.query = search.value;
+    localStorage.setItem("mountlet-browser-query", searchState.remote.query);
+    searchState.remote.loading = Boolean(searchState.remote.query.trim());
     renderRemoteSearchResults();
     scheduleSearch("remote");
-    if (wasActive !== Boolean(fileFilter.trim())) scheduleNativeLayout(0);
+    if (wasActive !== Boolean(searchState.remote.query.trim())) scheduleNativeLayout(0);
   });
   search.addEventListener("keydown", event => {
     if (event.key === "ArrowDown") {
-      if (remoteSearchHasResults()) moveRemoteSearchSelection(1);
+      if (searchHasResults("remote")) moveRemoteSearchSelection(1);
       event.preventDefault();
     }
     if (event.key === "ArrowUp") {
-      if (remoteSearchHasResults()) moveRemoteSearchSelection(-1);
+      if (searchHasResults("remote")) moveRemoteSearchSelection(-1);
       event.preventDefault();
     }
     if (event.key === "Enter") {
-      const result = remoteSearchHasResults() ? remoteSearchResults[Math.min(remoteSearchSelected, 49)] : undefined;
+      const result = searchHasResults("remote") ? searchState.remote.results[Math.min(searchState.remote.selected, 49)] : undefined;
       if (result) void previewRemoteSearchResult(result, true);
       event.preventDefault();
     }
@@ -2292,8 +2226,8 @@ function renderBrowserPane(): HTMLElement {
     indicator.setAttribute("aria-hidden", "true");
     button.append(label, indicator);
     button.addEventListener("click", () => {
-      fileSortAscending = column !== fileSortColumn || !fileSortAscending;
-      fileSortColumn = column;
+      browserState.sortAscending = column !== browserState.sortColumn || !browserState.sortAscending;
+      browserState.sortColumn = column;
       updateHeadings();
       updateVisibleEntries(true, true);
     });
@@ -2302,10 +2236,10 @@ function renderBrowserPane(): HTMLElement {
   });
   function updateHeadings(): void {
     for (const { column, label, button, indicator } of headings) {
-      const active = column === fileSortColumn;
-      const direction = fileSortAscending ? "ascending" : "descending";
+      const active = column === browserState.sortColumn;
+      const direction = browserState.sortAscending ? "ascending" : "descending";
       button.setAttribute("aria-label", active ? `${label}, sorted ${direction}` : `Sort by ${label}`);
-      indicator.textContent = active ? (fileSortAscending ? "▲" : "▼") : "";
+      indicator.textContent = active ? (browserState.sortAscending ? "▲" : "▼") : "";
     }
   }
   updateHeadings();
@@ -2323,9 +2257,9 @@ function renderBrowserPane(): HTMLElement {
   viewport.addEventListener("drop", event => {
     const payload = event.dataTransfer?.getData("application/x-mountlet-entries") || "";
     if (!payload) return;
-    event.preventDefault(); void dropRemoteEntries(payload, currentPath, !event.ctrlKey);
+    event.preventDefault(); void dropRemoteEntries(payload, browserState.path, !event.ctrlKey);
   });
-  const status = element("div", `browser-status${browserError ? " error" : ""}`);
+  const status = element("div", `browser-status${browserState.error ? " error" : ""}`);
   fillBrowserStatus(status);
   pane.append(viewport, status);
   updateBrowserSignIn(pane);
@@ -2347,7 +2281,7 @@ function renderBrowserPane(): HTMLElement {
       if (matchesShortcut(event, "common_previous")) { fileList.select(fileList.currentIndex() - 1); event.preventDefault(); }
       if (matchesShortcut(event, "browser_first_last")) { fileList.select(event.key === "Home" ? 0 : Number.MAX_SAFE_INTEGER); event.preventDefault(); }
       if (matchesShortcut(event, "browser_page")) { fileList.select(fileList.currentIndex() + (event.key === "PageDown" ? 1 : -1) * fileList.pageSize()); event.preventDefault(); }
-      if (matchesShortcut(event, "browser_parent")) { void navigate(parentPath(currentPath)); event.preventDefault(); }
+      if (matchesShortcut(event, "browser_parent")) { void navigate(parentPath(browserState.path)); event.preventDefault(); }
       if (matchesShortcut(event, "browser_root")) { void navigate(""); event.preventDefault(); }
       if (matchesShortcut(event, "browser_refresh")) { void refreshFolder(); event.preventDefault(); }
       if (matchesShortcut(event, "browser_rename")) { if (requireIntegratedEdits()) fileList.renameCurrent(); event.preventDefault(); }
@@ -2357,7 +2291,7 @@ function renderBrowserPane(): HTMLElement {
       if (matchesShortcut(event, "browser_paste")) { if (requireIntegratedEdits()) void pasteFileClipboard(); event.preventDefault(); }
       if (matchesShortcut(event, "browser_delete")) { if (requireIntegratedEdits()) void deleteCurrentEntry(); event.preventDefault(); }
       if (matchesShortcut(event, "browser_new_folder")) { if (requireIntegratedEdits()) void makeFolder(); event.preventDefault(); }
-      if (matchesShortcut(event, "browser_open_folder")) { void openMountedFolder(selectedRemote, currentPath); event.preventDefault(); }
+      if (matchesShortcut(event, "browser_open_folder")) { void openMountedFolder(browserState.remoteId, browserState.path); event.preventDefault(); }
       else if (matchesShortcut(event, "browser_open")) { const current = fileList.current(); if (current) void openEntry(current); event.preventDefault(); }
       if (matchesShortcut(event, "common_escape")) { focusRemoteList(); event.preventDefault(); }
       if (matchesShortcut(event, "common_search")) {
@@ -2370,19 +2304,19 @@ function renderBrowserPane(): HTMLElement {
 }
 
 function updateVisibleEntries(reveal = false, preserveSelection = false): void {
-  if (!fileList || !snapshot) { fileList?.setEntries([]); updateFileActionButtons(); return; }
-  const remembered = rememberedFolderSelection(snapshot.remoteId, snapshot.path);
+  if (!fileList || !browserState.snapshot) { fileList?.setEntries([]); updateFileActionButtons(); return; }
+  const remembered = rememberedFolderSelection(browserState.snapshot.remoteId, browserState.snapshot.path);
   const selectedPaths = preserveSelection ? new Set(fileList.selectedEntries().map(entry => entry.path)) : undefined;
   const current = preserveSelection ? fileList.current()?.path : undefined;
-  const path = current || remembered.path || snapshot.entries[snapshot.selectedIndex]?.path || "";
-  const direction = fileSortAscending ? 1 : -1;
-  const entries = [...snapshot.entries].sort((left, right) => {
+  const path = current || remembered.path || browserState.snapshot.entries[browserState.snapshot.selectedIndex]?.path || "";
+  const direction = browserState.sortAscending ? 1 : -1;
+  const entries = [...browserState.snapshot.entries].sort((left, right) => {
     if (left.isDir !== right.isDir) return left.isDir ? -1 : 1;
     const byName = fileNameOrder.compare(left.name, right.name);
-    if (fileSortColumn === "name") return direction * byName;
+    if (browserState.sortColumn === "name") return direction * byName;
     // Folder listings supply fixed-width ISO dates. Keep unknown dates last.
-    if (fileSortColumn === "modified" && Boolean(left.modified) !== Boolean(right.modified)) return left.modified ? -1 : 1;
-    const order = fileSortColumn === "size"
+    if (browserState.sortColumn === "modified" && Boolean(left.modified) !== Boolean(right.modified)) return left.modified ? -1 : 1;
+    const order = browserState.sortColumn === "size"
       ? left.size - right.size
       : left.modified.localeCompare(right.modified);
     return direction * order || byName;
@@ -2394,14 +2328,14 @@ function renderRemoteSearchResults(): void {
   const list = document.querySelector<HTMLElement>("#remote-search-results");
   const status = document.querySelector<HTMLElement>(".remote-search-status");
   if (!list || !status) return;
-  const query = fileFilter.trim();
+  const query = searchState.remote.query.trim();
   list.classList.toggle("active", Boolean(query));
   if (!query) { list.replaceChildren(); status.textContent = ""; return; }
   const header = element("div", "remote-search-header");
   header.append(element("span", "", "Name"), element("span", "", "Path"), element("span", "", "Modified"));
-  if (remoteSearchLoading) { list.replaceChildren(header); status.textContent = "Searching…"; return; }
-  const rows = remoteSearchResults.slice(0, 50).map((result, index) => {
-    const row = element("button", `remote-search-result quality-${result.quality}${index === remoteSearchSelected ? " selected" : ""}`);
+  if (searchState.remote.loading) { list.replaceChildren(header); status.textContent = "Searching…"; return; }
+  const rows = searchState.remote.results.slice(0, searchState.remote.limit).map((result, index) => {
+    const row = element("button", `remote-search-result quality-${result.quality}${index === searchState.remote.selected ? " selected" : ""}`);
     row.type = "button";
     row.tabIndex = -1;
     row.dataset.resultIndex = String(index);
@@ -2412,21 +2346,21 @@ function renderRemoteSearchResults(): void {
     return row;
   });
   list.replaceChildren(header, ...rows);
-  const count = Math.min(50, remoteSearchResults.length);
-  status.textContent = `${count}${remoteSearchResults.length > 50 ? "+" : ""} indexed result${count === 1 ? "" : "s"}`;
+  const count = Math.min(searchState.remote.limit, searchState.remote.results.length);
+  status.textContent = `${count}${searchState.remote.results.length > searchState.remote.limit ? "+" : ""} indexed result${count === 1 ? "" : "s"}`;
 }
 
 function setRemoteSearchSelection(index: number): void {
-  remoteSearchSelected = index;
+  searchState.remote.selected = index;
   document.querySelectorAll<HTMLElement>(".remote-search-result").forEach(row => row.classList.toggle("selected", Number(row.dataset.resultIndex) === index));
   document.querySelector<HTMLElement>(`.remote-search-result[data-result-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
 }
 
 function moveRemoteSearchSelection(delta: number): void {
-  const count = Math.min(50, remoteSearchResults.length);
+  const count = Math.min(searchState.remote.limit, searchState.remote.results.length);
   if (!count) return;
-  setRemoteSearchSelection(Math.min(count - 1, Math.max(0, remoteSearchSelected + delta)));
-  const result = remoteSearchResults[remoteSearchSelected];
+  setRemoteSearchSelection(Math.min(count - 1, Math.max(0, searchState.remote.selected + delta)));
+  const result = searchState.remote.results[searchState.remote.selected];
   if (result) void previewRemoteSearchResult(result, false);
 }
 
@@ -2436,34 +2370,34 @@ async function previewRemoteSearchResult(result: SearchEntry, focusBrowser: bool
 
 async function openEntry(entry: FileEntry): Promise<void> {
   if (entry.isDir) { await navigate(entry.path); return; }
-  if (fileFilter.trim()) {
+  if (searchIsActive("remote")) {
     localStorage.setItem(`mountlet-selection:${entry.remoteId}:${parentPath(entry.path)}`, entry.path);
-    fileFilter = "";
+    searchState.remote.query = "";
     localStorage.removeItem("mountlet-browser-query");
-    remoteSearchResults = [];
+    searchState.remote.results = [];
     await navigate(parentPath(entry.path));
     return;
   }
-  browserLoading = true;
+  browserState.loading = true;
   clearBrowserProblem();
   renderBrowserOnly();
   try {
     await openRemoteEntry(entry.remoteId, entry.path);
-    if (snapshot?.remoteId === entry.remoteId) {
-      snapshot = { ...snapshot, entries: snapshot.entries.map(item => item.path === entry.path ? { ...item, cache: { ...item.cache, cached: true } } : item) };
-      folderSnapshots.set(`${snapshot.remoteId}:${snapshot.path}`, snapshot);
+    if (browserState.snapshot?.remoteId === entry.remoteId) {
+      browserState.snapshot = { ...browserState.snapshot, entries: browserState.snapshot.entries.map(item => item.path === entry.path ? { ...item, cache: { ...item.cache, cached: true } } : item) };
+      rememberFolder(browserState.snapshot);
     }
   }
-  catch (error) { if (selectedRemote === entry.remoteId) setBrowserProblem(error); }
-  finally { browserLoading = false; renderBrowserOnly(); }
+  catch (error) { if (browserState.remoteId === entry.remoteId) setBrowserProblem(error); }
+  finally { browserState.loading = false; renderBrowserOnly(); }
 }
 
 async function mutateFolder(operation: () => Promise<void>): Promise<void> {
   clearBrowserProblem();
   try {
     await operation();
-    await invalidateFolder(selectedRemote, currentPath);
-    folderSnapshots.delete(`${selectedRemote}:${currentPath}`);
+    await invalidateFolder(browserState.remoteId, browserState.path);
+    forgetShownFolder();
     await loadSnapshot();
     renderBrowserOnly();
   } catch (error) {
@@ -2489,8 +2423,8 @@ async function pasteFileClipboard(): Promise<void> {
     for (const entry of clipboard!.entries) {
       const name = entry.path.split("/").filter(Boolean).pop();
       if (!name) continue;
-      const destination = [currentPath, name].filter(Boolean).join("/");
-      await transferRemoteEntry(entry.remoteId, entry.path, selectedRemote, destination, clipboard!.move);
+      const destination = [browserState.path, name].filter(Boolean).join("/");
+      await transferRemoteEntry(entry.remoteId, entry.path, browserState.remoteId, destination, clipboard!.move);
     }
   });
   if (clipboard.move) localStorage.removeItem("mountlet-file-clipboard");
@@ -2500,8 +2434,8 @@ async function deleteCurrentEntry(): Promise<void> {
   const entries = fileList?.selectedEntries() ?? [];
   if (!entries.length) return;
   const description = entries.length === 1 ? entries[0].name : `${entries.length} selected items`;
-  const remote = remotes.find(candidate => candidate.id === selectedRemote);
-  const albumPath = currentPath.trim().replace(/^\/+|\/+$/g, "");
+  const remote = shownRemote();
+  const albumPath = browserState.path.trim().replace(/^\/+|\/+$/g, "");
   const albumWritable = remote?.provider === "gphotos"
     && albumPath.toLowerCase().startsWith("album/")
     && albumPath.split("/").filter(Boolean).length >= 2;
@@ -2515,7 +2449,7 @@ async function deleteCurrentEntry(): Promise<void> {
 async function makeFolder(): Promise<void> {
   const name = (await promptOwned("New folder", "Folder name", "New folder"))?.trim();
   if (!name || name.includes("/") || name === "." || name === "..") return;
-  await mutateFolder(() => createRemoteFolder(selectedRemote, [currentPath, name].filter(Boolean).join("/")));
+  await mutateFolder(() => createRemoteFolder(browserState.remoteId, [browserState.path, name].filter(Boolean).join("/")));
 }
 
 const NEW_FILE_TYPES = [
@@ -2527,7 +2461,7 @@ const NEW_FILE_TYPES = [
 ];
 
 function newFileActions(): ContextAction {
-  const enabled = preferences.integratedFileEdits && !browserLoading && Boolean(selectedRemote);
+  const enabled = preferences.integratedFileEdits && !browserState.loading && Boolean(browserState.remoteId);
   return {
     label: "New",
     enabled,
@@ -2541,7 +2475,7 @@ function newFileActions(): ContextAction {
 
 /** rclone would replace the other item without asking. */
 async function refuseTakenName(title: string, name: string, renamed?: FileEntry): Promise<boolean> {
-  const taken = snapshot?.entries.some(entry => entry.path !== renamed?.path && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  const taken = browserState.snapshot?.entries.some(entry => entry.path !== renamed?.path && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
   if (taken) await showError(title, `An item named ${name} already exists in this folder.`);
   return Boolean(taken);
 }
@@ -2550,7 +2484,7 @@ async function makeFile(suggestedName: string, contents: string): Promise<void> 
   const name = (await promptOwned("New file", "File name", suggestedName))?.trim();
   if (!name || name.includes("/") || name === "." || name === "..") return;
   if (await refuseTakenName("New file", name)) return;
-  await mutateFolder(() => createRemoteFile(selectedRemote, [currentPath, name].filter(Boolean).join("/"), contents));
+  await mutateFolder(() => createRemoteFile(browserState.remoteId, [browserState.path, name].filter(Boolean).join("/"), contents));
 }
 
 async function openSearchResult(result: SearchEntry): Promise<void> {
@@ -2558,54 +2492,51 @@ async function openSearchResult(result: SearchEntry): Promise<void> {
 }
 
 async function navigate(path: string): Promise<void> {
-  if (!selectedRemote) return;
+  if (!browserState.remoteId) return;
   const keepFocus = fileListHasFocus();
-  const previousPath = currentPath;
-  currentPath = path;
-  localStorage.setItem(`mountlet-path:${selectedRemote}`, currentPath);
-  if (path === parentPath(previousPath) && previousPath) await persistBrowserFolder(selectedRemote, path, previousPath, 0);
-  else await persistBrowserPath(selectedRemote, currentPath);
-  snapshot = folderSnapshots.get(`${selectedRemote}:${currentPath}`) ?? null;
-  clearBrowserProblem();
-  browserLoading = !snapshot;
+  const previousPath = browserState.path;
+  showFolder(browserState.remoteId, path);
+  localStorage.setItem(`mountlet-path:${browserState.remoteId}`, browserState.path);
+  if (path === parentPath(previousPath) && previousPath) await persistBrowserFolder(browserState.remoteId, path, previousPath, 0);
+  else await persistBrowserPath(browserState.remoteId, browserState.path);
   applyBrowserFolderView({ keepFocus, reveal: true });
   await loadSnapshot();
   applyBrowserFolderView({ keepFocus, reveal: true });
-  if (isBrowserWindow) await rememberBrowserState(selectedRemote, currentPath);
-  else if (preferences.mode === "multiple") await emitBrowserState(selectedRemote, currentPath);
+  if (isBrowserWindow) await rememberBrowserState(browserState.remoteId, browserState.path);
+  else if (preferences.mode === "multiple") await emitBrowserState(browserState.remoteId, browserState.path);
   scheduleNativeLayout(0);
   scheduleFolderPoll();
 }
 
 async function refreshFolder(): Promise<void> {
-  if (!selectedRemote) return;
+  if (!browserState.remoteId) return;
   const keepFocus = fileListHasFocus();
-  folderSnapshots.delete(`${selectedRemote}:${currentPath}`);
-  await invalidateFolder(selectedRemote, currentPath);
-  browserLoading = true;
+  forgetShownFolder();
+  await invalidateFolder(browserState.remoteId, browserState.path);
+  browserState.loading = true;
   clearBrowserProblem();
   applyBrowserFolderView({ keepFocus, reveal: false });
   await loadSnapshot();
   applyBrowserFolderView({ keepFocus, reveal: true });
-  if (isBrowserWindow) await rememberBrowserState(selectedRemote, currentPath);
-  else if (preferences.mode === "multiple") await emitBrowserState(selectedRemote, currentPath);
+  if (isBrowserWindow) await rememberBrowserState(browserState.remoteId, browserState.path);
+  else if (preferences.mode === "multiple") await emitBrowserState(browserState.remoteId, browserState.path);
   scheduleNativeLayout(0);
 }
 
 async function loadSnapshot(): Promise<void> {
-  const generation = ++requestGeneration;
-  browserLoading = true;
+  const generation = ++browserState.requestGeneration;
+  browserState.loading = true;
   clearBrowserProblem();
   try {
-    const result = await listFolder(selectedRemote, currentPath);
-    if (generation !== requestGeneration || result.remoteId !== selectedRemote || result.path !== currentPath) return;
-    snapshot = result;
-    folderSnapshots.set(`${result.remoteId}:${result.path}`, result);
+    const result = await listFolder(browserState.remoteId, browserState.path);
+    if (generation !== browserState.requestGeneration || !isShown(result.remoteId, result.path)) return;
+    browserState.snapshot = result;
+    rememberFolder(result);
     if (!isBrowserWindow) queueRemoteMetadataReconcile(result, generation);
   } catch (error) {
-    if (generation === requestGeneration) setBrowserProblem(error);
+    if (generation === browserState.requestGeneration) setBrowserProblem(error);
   } finally {
-    if (generation === requestGeneration) browserLoading = false;
+    if (generation === browserState.requestGeneration) browserState.loading = false;
   }
 }
 
@@ -2613,64 +2544,60 @@ let remoteMetadataTimer = 0;
 function queueRemoteMetadataReconcile(result: FolderSnapshot, generation: number): void {
   window.clearTimeout(remoteMetadataTimer);
   remoteMetadataTimer = window.setTimeout(async () => {
-    if (generation !== requestGeneration || browserLoading || result.remoteId !== selectedRemote || result.path !== currentPath) return;
+    if (generation !== browserState.requestGeneration || browserState.loading || !isShown(result.remoteId, result.path)) return;
     try {
       const changed = await detectRemoteCacheChanges(result.remoteId, result.entries);
-      if (!changed.length || generation !== requestGeneration) return;
+      if (!changed.length || generation !== browserState.requestGeneration) return;
       const conflicts = await syncOffline(result.remoteId);
-      if (conflicts.length && generation === requestGeneration) await resolveOfflineConflicts(result.remoteId, conflicts);
+      if (conflicts.length && generation === browserState.requestGeneration) await resolveOfflineConflicts(result.remoteId, conflicts);
       await detectRemoteCacheChanges(result.remoteId, result.entries, true);
     } catch { /* Remote cache verification is retried by the next folder poll. */ }
   }, 500);
 }
 
 function selectRemote(remoteId: string, preview = false): Promise<void> {
-  const remote = remotes.find(item => item.id === remoteId);
+  const remote = remoteById(remoteId);
   if (!preview && remote?.googleGroup) localStorage.setItem(`mountlet-google-service:${remote.googleGroup}`, remoteId);
-  if (!preview) activeRemote = remoteId;
-  const targetChanged = Boolean(remoteId && remoteId !== remoteSelectionTarget);
-  if (targetChanged) remoteSelectionTarget = remoteId;
+  if (!preview) remoteState.active = remoteId;
+  const targetChanged = Boolean(remoteId && remoteId !== remoteState.target);
+  if (targetChanged) remoteState.target = remoteId;
   // Change the highlight in place: replacing hovered cards generates synthetic
   // pointer/focus transitions and can turn a preview into a selection.
   document.querySelectorAll<HTMLElement>(".remote-card").forEach(updateRemoteCardState);
   if (!remoteId) return Promise.resolve();
   if (!targetChanged) return remoteSelectionRequest;
-  remoteSelectionRequest = displayRemote(remoteId, ++selectionGeneration);
+  remoteSelectionRequest = displayRemote(remoteId, ++browserState.selectionGeneration);
   return remoteSelectionRequest;
 }
 
 async function displayRemote(remoteId: string, generation: number): Promise<void> {
   await syncBrowserMemory();
-  if (generation !== selectionGeneration) return;
-  ++requestGeneration;
-  selectedRemote = remoteId;
-  currentPath = rememberedFolderPath(remoteId);
-  const selectedPath = currentPath;
-  snapshot = folderSnapshots.get(`${remoteId}:${currentPath}`) ?? null;
-  browserLoading = !snapshot;
-  clearBrowserProblem();
-  if (fileFilter.trim()) {
-    remoteSearchLoading = true;
-    remoteSearchResults = [];
+  if (generation !== browserState.selectionGeneration) return;
+  ++browserState.requestGeneration;
+  const selectedPath = rememberedFolderPath(remoteId);
+  showFolder(remoteId, selectedPath);
+  if (searchIsActive("remote")) {
+    searchState.remote.loading = true;
+    searchState.remote.results = [];
     scheduleSearch("remote");
   }
   if (preferences.mode === "single") applyBrowserFolderView({ reveal: true });
-  else await emitBrowserState(selectedRemote, currentPath);
-  if (generation !== selectionGeneration) return;
+  else await emitBrowserState(browserState.remoteId, browserState.path);
+  if (generation !== browserState.selectionGeneration) return;
   scheduleNativeLayout(0);
   scheduleFolderPoll();
   await loadSnapshot();
-  if (generation !== selectionGeneration || selectedRemote !== remoteId || currentPath !== selectedPath) return;
+  if (generation !== browserState.selectionGeneration || !isShown(remoteId, selectedPath)) return;
   localStorage.setItem(`mountlet-path:${remoteId}`, selectedPath);
   await persistBrowserPath(remoteId, selectedPath);
-  if (preferences.mode === "multiple") await emitBrowserState(selectedRemote, currentPath);
+  if (preferences.mode === "multiple") await emitBrowserState(browserState.remoteId, browserState.path);
   else applyBrowserFolderView({ reveal: true });
   scheduleNativeLayout(0);
 }
 
 function applyBrowserFolderView(options: { keepFocus?: boolean; reveal?: boolean } = {}): void {
   const pane = document.querySelector("#browser-pane");
-  if (pane instanceof HTMLElement && pane.dataset.remoteId !== selectedRemote) {
+  if (pane instanceof HTMLElement && pane.dataset.remoteId !== browserState.remoteId) {
     renderBrowserOnly();
     if (options.keepFocus) queueMicrotask(() => fileList?.focus());
     return;
@@ -2681,13 +2608,13 @@ function applyBrowserFolderView(options: { keepFocus?: boolean; reveal?: boolean
     if (options.keepFocus) queueMicrotask(() => fileList?.focus());
     return;
   }
-  const remote = remotes.find(candidate => candidate.id === selectedRemote);
+  const remote = shownRemote();
   const title = pane.querySelector(".browser-title strong");
   if (title) title.textContent = remote ? `${remote.name} (${remote.providerLabel})` : "File browser";
   const pathText = pane.querySelector(".path-text");
-  if (pathText) pathText.textContent = currentPath || "Remote root";
+  if (pathText) pathText.textContent = browserState.path || "Remote root";
   pane.querySelectorAll<HTMLButtonElement>("[data-browser-nav]").forEach(button => {
-    if (button.dataset.browserNav === "up" || button.dataset.browserNav === "root") button.disabled = !currentPath;
+    if (button.dataset.browserNav === "up" || button.dataset.browserNav === "root") button.disabled = !browserState.path;
   });
   const status = pane.querySelector<HTMLElement>(".browser-status");
   if (status) fillBrowserStatus(status);
@@ -2763,7 +2690,7 @@ document.addEventListener("keydown", event => {
   if (!editing && matchesShortcut(event, "common_context_menu")) {
     const candidate = (isBrowserWindow || inBrowser)
       ? document.querySelector<HTMLElement>(`.file-row[data-index="${fileList?.currentIndex() ?? -1}"]`) ?? document.querySelector<HTMLElement>(".file-viewport")
-      : document.querySelector<HTMLElement>(`.remote-card[data-remote-id="${CSS.escape(activeRemote)}"]`);
+      : document.querySelector<HTMLElement>(`.remote-card[data-remote-id="${CSS.escape(remoteState.active)}"]`);
     if (candidate) {
       const rect = candidate.getBoundingClientRect();
       candidate.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rect.left + Math.min(24, rect.width / 2), clientY: rect.top + Math.min(24, rect.height / 2) }));
@@ -2783,21 +2710,21 @@ document.addEventListener("keydown", event => {
     moveSelectedRemote(-1); event.preventDefault(); return;
   }
   if (!isBrowserWindow && !editing && !inBrowser && event.key === "ArrowDown") {
-    if (inGlobalResults && globalSearchHasResults()) moveGlobalSearchSelection(1);
+    if (inGlobalResults && searchHasResults("global")) moveGlobalSearchSelection(1);
     else selectAdjacentRemote(1);
     event.preventDefault(); return;
   }
   if (!isBrowserWindow && !editing && !inBrowser && event.key === "ArrowUp") {
-    if (inGlobalResults && globalSearchHasResults()) moveGlobalSearchSelection(-1);
+    if (inGlobalResults && searchHasResults("global")) moveGlobalSearchSelection(-1);
     else selectAdjacentRemote(-1);
     event.preventDefault(); return;
   }
   if ((isBrowserWindow || inBrowser) && !editing && inRemoteResults && event.key === "ArrowDown") {
-    if (remoteSearchHasResults()) moveRemoteSearchSelection(1);
+    if (searchHasResults("remote")) moveRemoteSearchSelection(1);
     event.preventDefault(); return;
   }
   if ((isBrowserWindow || inBrowser) && !editing && inRemoteResults && event.key === "ArrowUp") {
-    if (remoteSearchHasResults()) moveRemoteSearchSelection(-1);
+    if (searchHasResults("remote")) moveRemoteSearchSelection(-1);
     event.preventDefault(); return;
   }
   if (!editing && matchesShortcut(event, "common_search")) {
@@ -2816,13 +2743,13 @@ document.addEventListener("keydown", event => {
     focusBrowserList(); event.preventDefault(); return;
   }
   if (!isBrowserWindow && !editing && !inBrowser && matchesShortcut(event, "remote_toggle_mount")) {
-    if (activeRemote) void changeRemoteMount(activeRemote); event.preventDefault(); return;
+    if (remoteState.active) void changeRemoteMount(remoteState.active); event.preventDefault(); return;
   }
   if (!isBrowserWindow && !editing && !inBrowser && matchesShortcut(event, "remote_config")) {
-    const remote = remotes.find(candidate => candidate.id === activeRemote); if (remote) void showRemoteConfig(remote); event.preventDefault(); return;
+    const remote = remoteById(remoteState.active); if (remote) void showRemoteConfig(remote); event.preventDefault(); return;
   }
   if (!isBrowserWindow && !editing && !inBrowser && matchesShortcut(event, "remote_open_browser")) {
-    if (activeRemote) void openRemoteWeb(activeRemote); event.preventDefault(); return;
+    if (remoteState.active) void openRemoteWeb(remoteState.active); event.preventDefault(); return;
   }
   if (matchesShortcut(event, "common_zoom_in")) { setZoom(1); event.preventDefault(); return; }
   if (matchesShortcut(event, "common_zoom_out")) { setZoom(-1); event.preventDefault(); return; }
@@ -2867,9 +2794,9 @@ window.addEventListener("focus", () => {
   if (document.querySelector(".modal-layer")) return;
   window.clearTimeout(focusRefreshTimer);
   focusRefreshTimer = window.setTimeout(() => {
-    if (!selectedRemote || browserLoading || !document.querySelector("#browser-pane")) return;
-    const remoteId = selectedRemote;
-    const path = currentPath;
+    if (!browserState.remoteId || browserState.loading || !document.querySelector("#browser-pane")) return;
+    const remoteId = browserState.remoteId;
+    const path = browserState.path;
     void invalidateFolder(remoteId, path)
       .then(() => listFolder(remoteId, path))
       .catch(() => undefined);
@@ -2938,32 +2865,32 @@ async function ensurePrerequisites(): Promise<boolean> {
 /** Exercise real row events and asynchronous preview cancellation without cloud accounts. */
 async function checkRemoteHoverSelection(mode: Preferences["mode"]): Promise<void> {
   preferences.mode = mode;
-  remotes = ["a", "b", "c"].map(id => ({
+  remoteState.all = ["a", "b", "c"].map(id => ({
     id: `mountlet-smoke-${id}`, name: `Smoke ${id}`, provider: "drive", providerLabel: "Drive",
     mounted: false, usedBytes: null, totalBytes: null,
   }));
-  const [a, b, c] = remotes.map(remote => remote.id);
-  for (const remote of remotes) await persistBrowserPath(remote.id, `folder-${remote.id}`);
-  activeRemote = selectedRemote = a;
-  currentPath = rememberedFolderPath(a);
+  const [a, b, c] = remoteState.all.map(remote => remote.id);
+  for (const remote of remoteState.all) await persistBrowserPath(remote.id, `folder-${remote.id}`);
+  remoteState.active = browserState.remoteId = a;
+  browserState.path = rememberedFolderPath(a);
   render();
   await Promise.resolve();
   const list = document.querySelector<HTMLElement>("#remote-list")!;
   const card = (id: string) => list.querySelector<HTMLButtonElement>(`[data-remote-id="${id}"]`)!;
   const settle = async (id: string) => {
-    if (remoteSelectionTarget !== id) throw new Error(`Remote event did not request ${id}`);
+    if (remoteState.target !== id) throw new Error(`Remote event did not request ${id}`);
     await bounded(remoteSelectionRequest, 8000, `Remote preview did not settle on ${id}`);
-    if (selectedRemote !== id || browserLoading) throw new Error(`Remote preview did not finish on ${id}`);
+    if (browserState.remoteId !== id || browserState.loading) throw new Error(`Remote preview did not finish on ${id}`);
     if (mode === "multiple") {
       const state = await getBrowserState();
-      if (state?.remoteId !== id || state.path !== currentPath) throw new Error("Separate browser preview did not follow the remote list");
+      if (state?.remoteId !== id || state.path !== browserState.path) throw new Error("Separate browser preview did not follow the remote list");
     }
   };
   const assertState = (active: string, displayed: string) => {
-    if (activeRemote !== active || selectedRemote !== displayed || currentPath !== `folder-${displayed}`
+    if (remoteState.active !== active || browserState.remoteId !== displayed || browserState.path !== `folder-${displayed}`
       || list.querySelector(".selected")?.getAttribute("data-remote-id") !== active
       || card(active).getAttribute("aria-current") !== "true") {
-      throw new Error(`Remote selection mismatch: expected ${active}/${displayed}, got ${activeRemote}/${selectedRemote}`);
+      throw new Error(`Remote selection mismatch: expected ${active}/${displayed}, got ${remoteState.active}/${browserState.remoteId}`);
     }
     const previewCard = list.querySelector<HTMLElement>(".previewing");
     if (active === displayed ? previewCard !== null : previewCard?.dataset.remoteId !== displayed) {
@@ -3000,7 +2927,7 @@ async function checkRemoteHoverSelection(mode: Preferences["mode"]): Promise<voi
   await settle(a);
   assertState(a, a);
   // Explicit Google links collapse only the row, never service IDs or paths.
-  remotes = remotes.map((remote, index) => index < 2 ? {
+  remoteState.all = remoteState.all.map((remote, index) => index < 2 ? {
     ...remote, provider: index === 0 ? "drive" : "gphotos", googleGroup: "smoke-google", configured: true,
   } : remote);
   render();
@@ -3010,17 +2937,15 @@ async function checkRemoteHoverSelection(mode: Preferences["mode"]): Promise<voi
     || document.querySelectorAll(`.remote-card[data-remote-id="${a}"] .provider-icon`).length !== 2) {
     throw new Error("Google services did not share a card with two web icons");
   }
-  await switchGoogleService(remotes[1]);
-  if (selectedRemote !== b || currentPath !== `folder-${b}`) throw new Error("Photos did not restore its own location");
+  await switchGoogleService(remoteState.all[1]);
+  if (browserState.remoteId !== b || browserState.path !== `folder-${b}`) throw new Error("Photos did not restore its own location");
   if (mode === "multiple" && (await getBrowserState())?.remoteId !== b) throw new Error("Detached browser did not switch Google services");
-  await switchGoogleService(remotes[0]);
-  if (selectedRemote !== a || currentPath !== `folder-${a}`) throw new Error("Drive did not restore its own location");
+  await switchGoogleService(remoteState.all[0]);
+  if (browserState.remoteId !== a || browserState.path !== `folder-${a}`) throw new Error("Drive did not restore its own location");
   localStorage.removeItem("mountlet-google-service:smoke-google");
   window.clearTimeout(folderPollTimer);
-  remotes = [];
-  activeRemote = selectedRemote = remoteSelectionTarget = "";
-  currentPath = "";
-  snapshot = null;
+  remoteState.all = [];
+  showNoRemote();
 }
 
 async function start(): Promise<void> {
@@ -3114,7 +3039,7 @@ async function start(): Promise<void> {
   if (!isBrowserWindow) await showStartupWindows();
   const licenseRequest = licenseStatus();
   startupLicenseRequest = licenseRequest.then(status => {
-    licenseChecking = Boolean(status.state === "expired" && status.licenseKey);
+    licenseState.checking = Boolean(status.state === "expired" && status.licenseKey);
     return resolveStartupLicense(status, refreshLicense);
   }).catch(() => null);
   const [saved, savedSettings, savedBrowserMemory, savedShortcuts, savedRegistrationOrder] = await Promise.all([loadPreferences(), loadAppSettings(), loadBrowserMemory(), loadShortcuts(), remoteRegistrationOrder()]);
@@ -3122,17 +3047,17 @@ async function start(): Promise<void> {
   // Start daily renewal before prerequisites/listeners or any expired-license
   // dialog. The saved activation is checking, not missing, while HTTP runs.
   const startupLicense = startupLicenseRequest;
-  registrationOrder = savedRegistrationOrder;
-  completeSettings = savedSettings;
+  remoteState.registrationOrder = savedRegistrationOrder;
+  settingsState.saved = savedSettings;
   browserMemory = savedBrowserMemory;
-  shortcuts = resolveShortcutSettings(savedShortcuts);
-  currentLicense = savedLicense;
+  settingsState.shortcuts = resolveShortcutSettings(savedShortcuts);
+  licenseState.current = savedLicense;
   if (saved) Object.assign(preferences, saved);
   applyPreferences();
-  if (licenseChecking) {
+  if (licenseState.checking) {
     applyLicense(savedLicense);
     const renewed = await startupLicense;
-    licenseChecking = false;
+    licenseState.checking = false;
     applyLicense(renewed);
   }
   await listenNativeLayout(event => {
@@ -3147,10 +3072,10 @@ async function start(): Promise<void> {
     fileList?.paint();
   });
   if (!isBrowserWindow) {
-    currentHints = await desktopHints();
-    if (currentHints.wayland) {
+    settingsState.hints = await desktopHints();
+    if (settingsState.hints.wayland) {
       preferences.mode = "single";
-      if (completeSettings) completeSettings.windowMode = "single";
+      if (settingsState.saved) settingsState.saved.windowMode = "single";
     }
     if (!await ensurePrerequisites()) {
       await quitApp();
@@ -3159,35 +3084,35 @@ async function start(): Promise<void> {
   }
   await listenBrowserAuthStarted(() => { if (browserAuthWaiting > 0) showBrowserAuthNotice(); });
   await listenRemoteAuthenticated(ids => {
-    const refresh = ids.includes(selectedRemote) && remotesNeedingSignIn.has(selectedRemote);
+    const refresh = ids.includes(browserState.remoteId) && remoteState.needSignIn.has(browserState.remoteId);
     clearRemoteSignIn(ids);
     if (refresh) void refreshFolder();
   });
   await listenRemoteAttention(applyRemoteAttention);
   await listenFolderUpdated(async (remoteId, path) => {
     const refreshed = await listFolder(remoteId, path, true);
-    folderSnapshots.set(`${remoteId}:${path}`, refreshed);
-    if (remoteId === selectedRemote && path === currentPath) {
-      snapshot = refreshed; browserLoading = false; applyBrowserFolderView({ keepFocus: fileListHasFocus(), reveal: false }); scheduleNativeLayout(0);
+    rememberFolder(refreshed);
+    if (isShown(remoteId, path)) {
+      browserState.snapshot = refreshed; browserState.loading = false; applyBrowserFolderView({ keepFocus: fileListHasFocus(), reveal: false }); scheduleNativeLayout(0);
     }
   });
   if (!isBrowserWindow) await listenRemoteUsageDirty(queueUsageRefresh);
   await listenNativeFileDrop(drop => {
     const { paths, clientX, clientY } = drop;
-    if (!paths.length || !selectedRemote || !preferences.integratedFileEdits) return;
+    if (!paths.length || !browserState.remoteId || !preferences.integratedFileEdits) return;
     void (async () => {
       const target = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
       const targetCard = target?.closest<HTMLElement>(".remote-card");
       const targetRow = target?.closest<HTMLElement>(".file-row[data-entry-directory=true]");
-      const cardRemote = remotes.find(remote => remote.id === targetCard?.dataset.remoteId);
-      const destinationRemote = cardRemote ? googleCardService(cardRemote).id : selectedRemote;
+      const cardRemote = remoteById(targetCard?.dataset.remoteId);
+      const destinationRemote = cardRemote ? googleCardService(cardRemote).id : browserState.remoteId;
       const destinationPath = targetRow?.dataset.entryPath
-        || (targetCard ? rememberedFolderPath(destinationRemote) : currentPath);
-      const remote = remotes.find(candidate => candidate.id === destinationRemote);
+        || (targetCard ? rememberedFolderPath(destinationRemote) : browserState.path);
+      const remote = remoteById(destinationRemote);
       if (!remote || !await confirmOwned("Upload local items?", `Upload ${paths.length} local item${paths.length === 1 ? "" : "s"} to ${remote.name}${destinationPath ? `/${destinationPath}` : ""}?`, "Upload")) return;
       try {
         await uploadLocalPaths(destinationRemote, destinationPath, paths);
-        if (destinationRemote === selectedRemote && destinationPath === currentPath) await refreshFolder();
+        if (destinationRemote === browserState.remoteId && destinationPath === browserState.path) await refreshFolder();
         else await invalidateFolder(destinationRemote, destinationPath);
       } catch (error) { await showError("Upload files", error); }
     })();
@@ -3214,7 +3139,7 @@ async function start(): Promise<void> {
         const payload = command.slice("remote-action:".length);
         const separator = payload.indexOf(":");
         const action = payload.slice(0, separator);
-        const remote = remotes.find(candidate => candidate.id === payload.slice(separator + 1));
+        const remote = remoteById(payload.slice(separator + 1));
         if (!remote) return;
         if (action === "select") void selectRemote(remote.id);
         else if (action === "mount") void changeRemoteMount(remote.id);
@@ -3226,11 +3151,11 @@ async function start(): Promise<void> {
         else if (action === "remove-offline") void (async () => {
           if (!await confirmOwned("Remove offline files?", `Remove files saved for offline use from ${remote.name}?`, "Remove")) return;
           await removeOfflineCopies(remote.id);
-          if (selectedRemote === remote.id) await refreshFolder();
+          if (browserState.remoteId === remote.id) await refreshFolder();
         })();
         else if (action === "clear-cache") void (async () => {
           await clearResolvedCache(remote.id);
-          if (selectedRemote === remote.id) await refreshFolder();
+          if (browserState.remoteId === remote.id) await refreshFolder();
         })();
       }
     });
@@ -3238,42 +3163,39 @@ async function start(): Promise<void> {
   if (!isBrowserWindow) {
     await reconcileGoogleRemotes().catch(error => showError("Google setup", error));
   }
-  remotes = await listRemotes();
-  activeRemote = selectedRemote = remotes[0] ? googleCardService(remotes[0]).id : "";
+  remoteState.all = await listRemotes();
+  remoteState.active = browserState.remoteId = remoteState.all[0] ? googleCardService(remoteState.all[0]).id : "";
   if (!isBrowserWindow) await listenGoogleService(id => {
-    const service = remotes.find(remote => remote.id === id && remote.googleGroup);
+    const service = remoteState.all.find(remote => remote.id === id && remote.googleGroup);
     if (service) void switchGoogleService(service);
   });
-  currentPath = rememberedFolderPath(selectedRemote);
+  browserState.path = rememberedFolderPath(browserState.remoteId);
   if (isBrowserWindow) {
     const initial = await getBrowserState();
     if (initial) {
-      activeRemote = selectedRemote = initial.remoteId;
-      currentPath = initial.path;
+      remoteState.active = browserState.remoteId = initial.remoteId;
+      browserState.path = initial.path;
     }
     await listenBrowserState(async state => {
-      const generation = ++selectionGeneration;
+      const generation = ++browserState.selectionGeneration;
       const refreshedRemotes = await listRemotes();
-      if (generation !== selectionGeneration) return;
-      remotes = refreshedRemotes;
+      if (generation !== browserState.selectionGeneration) return;
+      remoteState.all = refreshedRemotes;
       const focus = Boolean(state.focus);
       await syncBrowserMemory();
-      if (generation !== selectionGeneration) return;
-      ++requestGeneration;
-      activeRemote = selectedRemote = state.remoteId;
-      currentPath = state.path || rememberedFolderPath(state.remoteId);
-      snapshot = folderSnapshots.get(`${selectedRemote}:${currentPath}`) ?? null;
-      browserLoading = !snapshot;
-      clearBrowserProblem();
+      if (generation !== browserState.selectionGeneration) return;
+      ++browserState.requestGeneration;
+      remoteState.active = state.remoteId;
+      showFolder(state.remoteId, state.path || rememberedFolderPath(state.remoteId));
       applyBrowserFolderView({ reveal: true, keepFocus: focus });
-      if (fileFilter.trim()) {
-        remoteSearchLoading = true;
-        remoteSearchResults = [];
+      if (searchIsActive("remote")) {
+        searchState.remote.loading = true;
+        searchState.remote.results = [];
         scheduleSearch("remote");
       }
       scheduleNativeLayout(0);
       await loadSnapshot();
-      if (generation !== selectionGeneration) return;
+      if (generation !== browserState.selectionGeneration) return;
       applyBrowserFolderView({ reveal: true, keepFocus: focus });
       if (focus) fileList?.focus();
       scheduleNativeLayout(0);
@@ -3289,7 +3211,7 @@ async function start(): Promise<void> {
   if (!isBrowserWindow) window.setInterval(() => void renewStoredLicense(), 60_000);
   if (!isBrowserWindow && preferences.mode === "multiple" && !licenseLocked()) {
     await setDetachedBrowser(true);
-    await emitBrowserState(selectedRemote, currentPath);
+    await emitBrowserState(browserState.remoteId, browserState.path);
   } else if (!isBrowserWindow && licenseLocked()) {
     void setDetachedBrowser(false);
     void showLicense();
@@ -3302,22 +3224,22 @@ async function start(): Promise<void> {
 async function startRemoteBrowsing(): Promise<void> {
   if (browsingStarted) return;
   browsingStarted = true;
-  if (selectedRemote) {
+  if (browserState.remoteId) {
     await loadSnapshot();
     if (preferences.mode === "single" || isBrowserWindow) renderBrowserOnly();
-    else await emitBrowserState(selectedRemote, currentPath);
+    else await emitBrowserState(browserState.remoteId, browserState.path);
   }
   scheduleFolderPoll();
   if (!isBrowserWindow) {
-    for (const remote of remotes) queueUsageRefresh(remote.id);
+    for (const remote of remoteState.all) queueUsageRefresh(remote.id);
     window.setTimeout(() => void startInitialMetadataIndex(), 4000);
   }
   if (!isBrowserWindow) {
     await layoutNativeWindows();
     await showStartupWindows();
   }
-  if ((isBrowserWindow || preferences.mode === "single") && fileFilter.trim()) {
-    remoteSearchLoading = true;
+  if ((isBrowserWindow || preferences.mode === "single") && searchIsActive("remote")) {
+    searchState.remote.loading = true;
     scheduleSearch("remote");
   }
   if (!isBrowserWindow) window.setTimeout(async () => {
@@ -3327,7 +3249,7 @@ async function startRemoteBrowsing(): Promise<void> {
       console.error("Auto-mount failed", error);
       showToast("Auto-mount could not start. Try Mount all or check the remote list.");
     }
-  }, Math.max(0, (completeSettings?.autoMountDelay ?? 2) * 1000));
+  }, Math.max(0, (settingsState.saved?.autoMountDelay ?? 2) * 1000));
   if (!isBrowserWindow) {
     window.clearTimeout(noticePollTimer);
     noticePollTimer = window.setTimeout(pollNoticeServer, 2500);

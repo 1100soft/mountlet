@@ -79,8 +79,13 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 
 | File | Owns |
 | --- | --- |
-| `main.ts` | Everything not listed below: state, both panes, search, keyboard, startup. Will be divided |
+| `main.ts` | Everything not listed below: both panes, search, keyboard, startup. Will be divided |
 | `backend.ts` | Every command and event. Returns sample data in a plain browser |
+| `remote_state.ts` ✓ | The list of remotes, which one is chosen, and what is wrong with each |
+| `browser_state.ts` ✓ | What the file browser shows, and the last listing of each folder |
+| `search_state.ts` ✓ | Text and results of the two searches |
+| `settings_state.ts` ✓ | The settings that apply now, and which window this page is |
+| `license_state.ts` ✓ | The license, and whether the app is locked |
 | `model.ts` | Shared types and small formatters |
 | `add_remote_dialog.ts` | The form for creating and editing a remote |
 | `google_account_dialog.ts` | The shared settings form for a Google account |

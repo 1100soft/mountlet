@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M13.
+**Next step:** M14.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -19,7 +19,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M10 | Verified | The commit that adds `mounts.rs`, and the fixes after it |
 | M11 | Verified | The commit that adds `windows.rs` |
 | M12 | Verified | The commit that adds `tray.rs`, and the fixes after it |
-| M13–M20 | Not started | |
+| M13 | Verified | The commit that adds `browser_state.ts` |
+| M14–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -231,6 +232,17 @@ path with `%`, quoted or not. A program that connected to the port of the runnin
 Also: every command now sends a `Failure`, so the text classifier in `remote_auth.ts` is deleted (planned for M20).
 Not yet observed: the tray menu on a real desktop, and anything on Windows and macOS beyond Clippy.
 Next: platform gate 3, then M13.
+
+## M13, verified, 31 December 2026
+
+Changed: 34 loose variables of `main.ts` belong to five state files. The variables were renamed by symbol with the
+TypeScript language service, not by text. `showFolder` and `showNoRemote` replace seven copies of the same assignments, and
+one `scheduleSearch` serves both searches.
+Checks: gate passed, with 19 preview scenarios and the startup smoke.
+Different on purpose: opening a folder sets the path and its listing in one step. Before, a pause to save the path was in
+between, so the page could hold the listing of the old folder under the new path.
+Not yet observed: ordinary use.
+Next: M14.
 
 ## Open bugs
 
