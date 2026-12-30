@@ -275,12 +275,7 @@ pub(crate) fn create_remote(
         format!("{alias}__{service}")
     };
     let config = state.config_file()?;
-    if let Some(parent) = config.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    if !config.exists() {
-        fs::write(config, "").map_err(|error| error.to_string())?;
-    }
+    create_rclone_config(config)?;
     if !read_rclone_section(config, &remote_id)?.is_empty() {
         return Err(format!("{remote_id} already exists in rclone.conf."));
     }
@@ -380,28 +375,11 @@ pub(crate) fn delete_remote(
     remote_id: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    if remote_mount_path(&remote_id)
-        .map(|path| path_is_mounted(&path))
-        .unwrap_or(false)
-    {
+    if remote_mount_path(&remote_id).is_ok_and(|path| path_is_mounted(&path)) {
         return Err("Unmount this remote before deleting it.".into());
     }
     let config = state.config_file()?;
-    let source = fs::read_to_string(config).map_err(|error| error.to_string())?;
-    let mut output = Vec::new();
-    let mut current = false;
-    for raw in source.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            current = line[1..line.len() - 1] == remote_id;
-        }
-        if !current {
-            output.push(raw);
-        }
-    }
-    let temporary = config.with_extension("conf.tmp");
-    fs::write(&temporary, output.join("\n")).map_err(|error| error.to_string())?;
-    fs::rename(temporary, config).map_err(|error| error.to_string())?;
+    remove_rclone_section(config, &remote_id)?;
     remove_mount_section(&remote_id)?;
     remove_persistent_remote(&remote_id)?;
     refresh_remote_state(&state)

@@ -194,6 +194,42 @@ fn edit_section(
     found.then(|| output.join("\n"))
 }
 
+/// Creates an empty file if there is none.
+pub(crate) fn create_rclone_config(config: &Path) -> Result<(), String> {
+    if config.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = config.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // rclone keeps the permissions of a file that it finds, and stores tokens in it.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(config)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn remove_rclone_section(config: &Path, remote_id: &str) -> Result<(), String> {
+    let source = fs::read_to_string(config).map_err(|error| error.to_string())?;
+    let mut output = Vec::new();
+    let mut current = false;
+    for raw in source.lines() {
+        if let Some(name) = section_name(raw.trim()) {
+            current = name == remote_id;
+        }
+        if !current {
+            output.push(raw);
+        }
+    }
+    // The empty line ends the file with a line break.
+    output.push("");
+    write_rclone_config_atomic(config, &output.join("\n"))
+}
+
 /// Refuses names and values that could add further lines to the file.
 pub(crate) fn append_remote_section(
     config: &Path,
@@ -263,5 +299,29 @@ mod tests {
             "drive", &values
         ));
         let _ = fs::remove_file(path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn credentials_stay_unreadable_for_other_users() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = env::temp_dir().join(format!("mountlet-private-{}", std::process::id()));
+        let config = folder.join("rclone/rclone.conf");
+        let mode = || fs::metadata(&config).unwrap().permissions().mode() & 0o777;
+        create_rclone_config(&config).unwrap();
+        assert_eq!(mode(), 0o600);
+        fs::write(
+            &config,
+            "# note\n[first]\ntype = drive\n\n[second]\ntoken = x\n",
+        )
+        .unwrap();
+        create_rclone_config(&config).unwrap();
+        remove_rclone_section(&config, "first").unwrap();
+        assert_eq!(mode(), 0o600);
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            "# note\n[second]\ntoken = x\n"
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
 }
