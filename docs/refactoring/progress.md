@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M12.
+**Next step:** M13.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -18,7 +18,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M09 | Verified | The commit that adds `offline_manifest.rs`, and the fixes after it |
 | M10 | Verified | The commit that adds `mounts.rs`, and the fixes after it |
 | M11 | Verified | The commit that adds `windows.rs` |
-| M12–M20 | Not started | |
+| M12 | Verified | The commit that adds `tray.rs`, and the fixes after it |
+| M13–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -218,18 +219,28 @@ Not yet observed: tray click, reopening, keyboard focus and both window modes on
 a window manager and was not run.
 Next: M12.
 
+## M12, verified, 31 December 2026
+
+Changed: tray to `tray.rs`, `linux_tray.rs` and `native_tray.rs`, the instance listener to `single_instance.rs`, the
+startup check to `startup_smoke.rs`. `lib.rs` has about 200 lines: startup order and the list of commands.
+Checks: gate passed. All menu entries of both trays send the same commands as before (compared by script). New: the
+contract check fails if the page does not handle a tray command.
+Different on purpose: on Windows and macOS a second click within 280 ms no longer places the windows again, as on Linux.
+Bugs: 13 fixed. 9 fixed, tried with `gio launch` for spaces, quotes, `$`, `&` and backslashes. GLib does not start a
+path with `%`, quoted or not. A program that connected to the port of the running instance and sent nothing blocked it.
+Not yet observed: the tray menu on a real desktop, and anything on Windows and macOS beyond Clippy.
+Next: platform gate 3, then M13.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
 
-Numbers are not used again. 1, 2, 3, 6, 7 and 8 are fixed.
+Numbers are not used again. 1, 2, 3, 6, 7, 8, 9 and 13 are fixed.
 
 4. `save_app_settings_file` drops unknown sections and comments from `config.toml`. `write_mount_settings` does the same
    to `mounts.toml`.
 5. `renderRemoteList` replaces the focused card when a usage reply arrives, so the focus falls back to the page. Arrow
    keys still work.
-9. `start_at_login.rs` writes the path of the program without quotes into the autostart entry on Linux, and without XML
-   escapes into the launch agent on macOS. A path with a space or `&` breaks the entry.
 
 10. The wizard and `create_remote` pass passwords and client secrets to rclone as arguments, which other users of the
     computer can read while rclone runs. rclone offers no simple other way.
@@ -239,8 +250,6 @@ Numbers are not used again. 1, 2, 3, 6, 7 and 8 are fixed.
 12. Deleting a remote leaves its offline files and their manifest. A new remote with the same name takes them over. No
     document says whether this is intended. Decide in M09.
 
-13. `run()` prepares the missing iCloud remote in the default configuration file, not in the one that rclone uses. Fix
-    with the startup in M12.
 
 14. A refresh that started before a file change can finish after it. The folder then shows the old state until the next
     check, 30 seconds by default, because a folder has one refresh at a time (`start_refresh` in `folders.rs`).

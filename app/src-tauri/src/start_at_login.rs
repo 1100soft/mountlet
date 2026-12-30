@@ -39,7 +39,7 @@ pub(crate) fn apply_start_at_login(enabled: bool) -> Result<(), String> {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
-            let executable = executable.to_string_lossy();
+            let executable = xml_text(&executable.to_string_lossy());
             fs::write(&path, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>app.mountlet.desktop</string><key>ProgramArguments</key><array><string>{executable}</string></array><key>RunAtLoad</key><true/></dict></plist>"))
                 .map_err(|error| error.to_string())?;
         } else if path.exists() {
@@ -57,11 +57,53 @@ pub(crate) fn apply_start_at_login(enabled: bool) -> Result<(), String> {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
-            fs::write(&path, format!("[Desktop Entry]\nType=Application\nName=Mountlet\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", executable.display()))
+            fs::write(&path, format!("[Desktop Entry]\nType=Application\nName=Mountlet\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", desktop_argument(&executable.to_string_lossy())))
                 .map_err(|error| error.to_string())?;
         } else if path.exists() {
             fs::remove_file(path).map_err(|error| error.to_string())?;
         }
     }
     Ok(())
+}
+
+/// One argument for `Exec` in a desktop entry. The value is read twice: first as text,
+/// where a backslash starts an escape, then as a command line with quotes.
+#[cfg(any(target_os = "linux", test))]
+fn desktop_argument(text: &str) -> String {
+    let mut quoted = String::from('"');
+    for character in text.chars() {
+        match character {
+            '"' | '`' | '$' => quoted.push_str(r"\\"),
+            '\\' => quoted.push_str(r"\\\"),
+            '%' => quoted.push('%'),
+            _ => {}
+        }
+        quoted.push(character);
+    }
+    quoted + "\""
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn xml_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_of_the_program_is_escaped() {
+        assert_eq!(
+            desktop_argument("/usr/bin/mountlet"),
+            "\"/usr/bin/mountlet\""
+        );
+        assert_eq!(
+            desktop_argument(r#"/a b/100%/$x`"\y"#),
+            r#""/a b/100%%/\\$x\\`\\"\\\\y""#
+        );
+        assert_eq!(xml_text("/a & <b>"), "/a &amp; &lt;b&gt;");
+    }
 }

@@ -143,8 +143,8 @@ remounting.
 Background refresh and Linux mount-cache hints keep the integrated browser and
 native mounts coherent without a hosted push relay or remount.
 
-**Owners.** Rust `list_folder`, `invalidate_folder`, and
-`signal_rclone_mount` in `app/src-tauri/src/lib.rs`; frontend
+**Owners.** Rust `list_folder` and `invalidate_folder` in `folders.rs`, and
+`signal_mount` in `mounts.rs`; frontend
 `listFolder`/`invalidateFolder` in `app/src/backend.ts` and polling in
 `app/src/main.ts`. Linux/macOS daemon mount logging invariants live in
 [app/DEVELOPMENT.md](../app/DEVELOPMENT.md).
