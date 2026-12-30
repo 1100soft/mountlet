@@ -46,41 +46,13 @@ fn contains_any(text: &str, markers: &[&str]) -> bool {
 /// decision. Each caller then chooses between staying silent and a general
 /// message.
 ///
-/// The order matters. A lost connection can also mention a token, and signing in
-/// again would not help. After that a sign-in marker wins, because nothing else
-/// can succeed until the person has signed in.
+/// Only the last error decides, because rclone states the final cause last.
+/// Errors before it can come from attempts that rclone repeated successfully.
 pub(crate) fn rclone_user_message(raw: &str) -> String {
-    let text = raw.to_ascii_lowercase();
-    if connection_interrupted(&text) {
-        return "The connection to the cloud service was interrupted. Check your network and try again.".into();
-    }
-    // -21669 is Apple's code for a wrong two-factor code.
-    if text.contains("incorrect verification code")
-        || (text.contains("validate2facode") && text.contains("-21669"))
-    {
-        return "That verification code was incorrect. Try signing in again with a new code."
-            .into();
-    }
     if raw.trim().is_empty() {
         return "The remote could not be opened.".into();
     }
     let records = records(raw);
-    if records.iter().any(|record| needs_sign_in(record)) {
-        return SIGN_IN_REQUIRED.into();
-    }
-    // Responses from a web service are technical and can contain private data.
-    if contains_any(
-        &text,
-        &[
-            "http error",
-            "returned body:",
-            "validate2facode",
-            "requestpcs(",
-        ],
-    ) {
-        return "The cloud service couldn't complete the request. Try again.".into();
-    }
-    // rclone states the cause last, after any retries.
     let cause = records
         .iter()
         .filter(|record| !is_notice(record))
@@ -89,7 +61,7 @@ pub(crate) fn rclone_user_message(raw: &str) -> String {
     if let Some(message) = cause {
         return known_failure(message).unwrap_or(message).to_string();
     }
-    if text.contains("daemon exited with error code") {
+    if records.iter().any(|record| is_daemon_status(record)) {
         return "The mount process quit before the drive was available.".into();
     }
     String::new()
@@ -295,11 +267,29 @@ fn is_daemon_status(message: &str) -> bool {
     )
 }
 
-/// Plain wording for errors about the local setup. Others are shown as they are.
+/// The first match wins, so the order matters. Others are shown as they are.
 fn known_failure(message: &str) -> Option<&'static str> {
     let text = message.to_ascii_lowercase();
     let has = |markers: &[&str]| contains_any(&text, markers);
-    if has(&["address already in use"]) {
+    // -21669 is Apple's code for a wrong two-factor code.
+    if has(&["incorrect verification code"]) || (has(&["validate2facode"]) && has(&["-21669"])) {
+        Some("That verification code was incorrect. Try signing in again with a new code.")
+    } else if connection_interrupted(&text) {
+        // Before the sign-in check: rclone can advise a new sign-in here, which
+        // would need the same connection.
+        Some("The connection to the cloud service was interrupted. Check your network and try again.")
+    } else if needs_sign_in(&text) {
+        // Before the web response check: the response can name the reason.
+        Some(SIGN_IN_REQUIRED)
+    } else if has(&[
+        "http error",
+        "returned body:",
+        "validate2facode",
+        "requestpcs(",
+    ]) {
+        // Responses from a web service are technical and can contain private data.
+        Some("The cloud service couldn't complete the request. Try again.")
+    } else if has(&["address already in use"]) {
         // Port 53682 belongs to the sign-in that is still waiting.
         Some("Sign-in is already open in the browser. Finish that, then try again.")
     } else if has(&["doesn't support reconnect", "does not support reconnect"]) {
@@ -456,6 +446,53 @@ Use "rclone help backends" for a list of supported services.
     #[test]
     fn command_help_is_never_the_cause() {
         assert_eq!(rclone_user_message(UNKNOWN_FLAG), "unknown flag: --badflag");
+    }
+
+    /// Reported: topic 29779, a request that rclone then repeated. The date is
+    /// written the way rclone does it by itself.
+    const RESET_THEN_RETRIED: &str = r#"2022/03/18 15:35:43 DEBUG : pacer: low level retry 1/10 (error Post "https://content.dropboxapi.com/2/files/upload_session/append_v2": read tcp 5.0.0.9:50904->162.125.65.14:443: read: connection reset by peer)"#;
+
+    /// Constructed after the captured `Attempt 1/1 failed` line in
+    /// [`COPY_DENIED`]: the first attempt lost its connection.
+    const ATTEMPT_RESET: &str = "2026/12/30 21:58:16 ERROR : Attempt 1/3 failed with 1 errors and: read tcp 192.0.2.1:50904->192.0.2.2:443: read: connection reset by peer";
+
+    #[test]
+    fn recovered_connection_does_not_hide_the_final_cause() {
+        for recovered in [RESET_THEN_RETRIED, ATTEMPT_RESET] {
+            assert_eq!(
+                rclone_user_message(&format!("{recovered}\n{EMPTY_TOKEN}")),
+                SIGN_IN
+            );
+            assert!(rclone_user_message(&format!("{recovered}\n{COPY_DENIED}"))
+                .ends_with("permission denied"));
+        }
+    }
+
+    #[test]
+    fn earlier_web_response_does_not_hide_the_final_cause() {
+        assert!(
+            rclone_user_message(&format!("{MISSING_PCS_COOKIES}\n{COPY_DENIED}"))
+                .ends_with("permission denied")
+        );
+    }
+
+    #[test]
+    fn debug_line_about_a_token_does_not_ask_for_sign_in() {
+        // Reported: topic 30314. rclone then asks for a new token by itself.
+        let ignored = "2022/04/20 20:48:03 DEBUG : GoogleDrive: Loaded invalid token from config file - ignoring";
+        assert!(rclone_user_message(&format!("{ignored}\n{FOLDER_MISSING}"))
+            .ends_with("directory not found"));
+    }
+
+    #[test]
+    fn lost_connection_wins_over_sign_in_advice_in_the_same_record() {
+        // Constructed: signing in would need the same connection.
+        assert_eq!(
+            rclone_user_message(
+                r#"2026/12/30 21:58:16 CRITICAL: couldn't fetch token - maybe it has expired? - refresh with "rclone config reconnect x:": dial tcp: connection refused"#
+            ),
+            INTERRUPTED
+        );
     }
 
     #[test]
