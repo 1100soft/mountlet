@@ -215,6 +215,19 @@ fn reordering_remotes_changes_only_the_order_lines() {
     });
 }
 
+#[test]
+fn base_folder_with_a_backslash_is_found() {
+    in_private_home("base_folder_with_a_backslash_is_found", |_| {
+        let base = r"C:\Cloud \\ files";
+        write(
+            &app_config_path().unwrap(),
+            &format!("[app]\nmount_base = {}\n", toml_text::toml_string(base)),
+        );
+        assert_eq!(app_settings().mount_base, base);
+        assert_eq!(offline_root().unwrap(), Path::new(base).join("offline"));
+    });
+}
+
 // The packages bring their own rclone, so none has to be on the PATH.
 #[cfg(unix)]
 #[test]

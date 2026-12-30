@@ -3,6 +3,7 @@
 //! `None` means that the system variable for the home folder is missing. These
 //! functions only build paths. They create nothing.
 
+use crate::toml_text::unquote_toml;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -81,7 +82,7 @@ pub(crate) fn offline_root() -> Option<PathBuf> {
                 .lines()
                 .filter_map(|line| line.split_once('='))
                 .find(|(key, _)| key.trim() == "mount_base")?;
-            Some(value.trim().trim_matches('"').to_string())
+            Some(unquote_toml(value))
         });
     if let Some(value) = configured.filter(|value| !value.is_empty()) {
         root = PathBuf::from(value);
