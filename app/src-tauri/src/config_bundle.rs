@@ -1,4 +1,6 @@
-use super::{app_config_path, mountlet_config_dir, AppSettings};
+use crate::app_settings::AppSettings;
+use crate::paths::{app_config_path, mountlet_config_dir};
+use crate::toml_text::toml_string;
 use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
@@ -233,18 +235,17 @@ fn merged_app_config(incoming: &[u8], local: &AppSettings) -> Vec<u8> {
             .map(|value| value.0.trim())
             .unwrap_or("");
         let replacement = match (section.as_str(), key) {
-            ("app", "mount_base") => Some(format!(
-                "mount_base = {}",
-                super::toml_string(&local.mount_base)
-            )),
+            ("app", "mount_base") => {
+                Some(format!("mount_base = {}", toml_string(&local.mount_base)))
+            }
             ("app", "start_at_login") => Some(format!("start_at_login = {}", local.start_at_login)),
             ("tray", "file_manager") => Some(format!(
                 "file_manager = {}",
-                super::toml_string(&local.file_manager)
+                toml_string(&local.file_manager)
             )),
             ("tray", "open_folder_behavior") => Some(format!(
                 "open_folder_behavior = {}",
-                super::toml_string(&local.open_folder_behavior)
+                toml_string(&local.open_folder_behavior)
             )),
             ("tray", "focus_file_manager") => {
                 Some(format!("focus_file_manager = {}", local.focus_file_manager))

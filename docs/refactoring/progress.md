@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M04.
+**Next step:** M05.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -10,7 +10,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M01 | Verified | The commit that adds `app/scripts/test-preview.mjs` |
 | M02 | Verified | The commit that adds `rclone_messages.rs`, and the six that follow it |
 | M03 | Verified | The commit that adds `app_state.rs` |
-| M04–M20 | Not started | |
+| M04 | Verified | The commit that adds `app_settings.rs`, and the fixes after it |
+| M05–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -77,6 +78,18 @@ Still pointing up: `remote_paths.rs` uses `mount_settings` in `lib.rs`, until M0
 Bugs: open, numbers 7 and 8 in [Open bugs](#open-bugs).
 Not run: Windows and macOS tests and launches (platform gate 1). Both compile.
 Next: M04.
+
+## M04, verified, 30 December 2026
+
+Changed: 32 items moved from `lib.rs` to `app_settings.rs`, `mount_settings.rs`, `rclone_config.rs`, `toml_text.rs` and
+`start_at_login.rs`. Parsing, writing and editing are now functions from text to text.
+Checks: full gate passes. **Compare:** old and new code gave the same result for 238,000 generated files; four inserted
+faults were detected.
+Changed on purpose: `mounts.toml` keys must match exactly. A key such as `order_note` counted as `order` before. Equal
+positions and new options in `rclone.conf` are now written by name, not in random order.
+Bugs: fixed, each in its own commit after the move: see `git log`. Open: numbers 4 and 9.
+Not run: Windows and macOS tests and launches (platform gate 1). Both compile.
+Next: M05.
 
 ## Open bugs
 

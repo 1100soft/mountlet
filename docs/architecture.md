@@ -24,10 +24,15 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 
 | File | Owns |
 | --- | --- |
-| `lib.rs` | Everything not listed below: state, settings, remotes, folders, search, offline files, mounts, windows, startup. Being divided |
+| `lib.rs` | Everything not listed below: remotes, folders, search, offline files, mounts, windows, startup. Being divided |
 | `app_state.rs` ✓ | `AppState`, the types it holds, the rclone log, and running work on the UI thread |
 | `paths.rs` ✓ | Mountlet's own folders |
 | `remote_paths.rs` ✓ | A remote's rclone address, its mount folder, and whether that is mounted |
+| `app_settings.rs` ✓ | `config.toml`: defaults, reading and writing |
+| `mount_settings.rs` ✓ | `mounts.toml`: position, folders, flags and automatic mounting per remote |
+| `rclone_config.rs` ✓ | Finding, reading and editing `rclone.conf` |
+| `toml_text.rs` ✓ | The part of TOML that both settings files use, and replacing them safely |
+| `start_at_login.rs` ✓ | The entry that starts Mountlet when the person signs in |
 | `redaction.rs` ✓ | Removing secrets from logs and reports |
 | `build_info.rs` ✓ | Version, channel and commit of this build |
 | `main.rs` | Command line options before the app starts |

@@ -6,6 +6,8 @@
 //! changing the environment of this process would affect other tests.
 
 use super::*;
+use crate::app_settings::save_app_settings_file;
+use crate::mount_settings::write_mount_settings;
 
 const PRIVATE_HOME: &str = "MOUNTLET_PRIVATE_HOME_TEST";
 

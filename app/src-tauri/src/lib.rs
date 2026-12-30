@@ -16,6 +16,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, Manager};
 use tauri::{LogicalPosition, LogicalSize};
 
+mod app_settings;
 mod app_state;
 mod build_info;
 mod child_process;
@@ -24,23 +25,36 @@ mod file_managers;
 mod license;
 #[cfg(target_os = "linux")]
 mod linux_tray;
+mod mount_settings;
 mod paths;
 mod platform;
+mod rclone_config;
 mod rclone_messages;
 mod redaction;
 mod remote_paths;
+mod start_at_login;
 #[cfg(test)]
 mod test_samples;
+mod toml_text;
 mod work_area;
+use app_settings::app_settings;
 use app_state::{
     append_rclone_log, run_on_main_async, AppState, CacheState, FileEntry, Remote, WindowAnchor,
     WindowLayoutRequest,
 };
 use build_info::{build_id, build_revision, BUILD_CHANNEL};
 use child_process::Command;
+use mount_settings::{
+    mount_settings, remove_mount_section, save_remote_order_file, split_shell_words,
+    update_mount_section, RemoteMountSettings,
+};
 use paths::{
     app_config_path, home_relative, mount_slug, mountlet_config_dir, mountlet_state_dir,
     offline_root, user_path,
+};
+use rclone_config::{
+    append_remote_section, default_rclone_config_path, parse_rclone_config, rclone_config_path,
+    rclone_section_value, read_rclone_section, write_rclone_section, RcloneSection,
 };
 use rclone_messages::{browser_auth_line, Failure, FailureKind};
 use redaction::redact_sensitive_text;
@@ -100,29 +114,6 @@ struct NoticeView {
     archived: bool,
 }
 
-#[derive(Clone, Debug)]
-struct RemoteMountSettings {
-    mount_path: Option<String>,
-    remote_path: String,
-    mount_flags: Vec<String>,
-    auto_mount: Option<bool>,
-    enabled: bool,
-    order: Option<i64>,
-}
-
-impl Default for RemoteMountSettings {
-    fn default() -> Self {
-        Self {
-            mount_path: None,
-            remote_path: String::new(),
-            mount_flags: Vec::new(),
-            auto_mount: None,
-            enabled: true,
-            order: None,
-        }
-    }
-}
-
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FolderSnapshot {
@@ -131,40 +122,6 @@ struct FolderSnapshot {
     revision: u64,
     selected_index: usize,
     entries: Vec<FileEntry>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UiPreferences {
-    mode: String,
-    theme: String,
-    zoom_step: i32,
-    integrated_file_edits: bool,
-    file_list_max_items: usize,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AppSettings {
-    mount_base: String,
-    auto_mount: bool,
-    auto_mount_delay: f64,
-    start_at_login: bool,
-    integrated_file_edits: bool,
-    file_manager: String,
-    open_folder_behavior: String,
-    focus_file_manager: bool,
-    window_mode: String,
-    theme: String,
-    zoom_steps: i32,
-    file_list_max_items: usize,
-    remote_check_interval: f64,
-    notice_info_display: String,
-    notice_important_display: String,
-    notice_check_interval: f64,
-    config_sync_remote: String,
-    config_sync_path: String,
-    shortcuts: HashMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -581,224 +538,6 @@ fn fetch_and_remember_notices() -> Result<Vec<NoticeView>, String> {
             .filter(|notice| fetched_keys.contains(&notice.key) && !notice.seen)
             .collect()
     })
-}
-
-fn rclone_config_path(rclone: &str) -> Option<PathBuf> {
-    if let Some(path) = env::var_os("RCLONE_CONFIG")
-        .map(PathBuf::from)
-        .filter(|path| path.is_file())
-    {
-        return Some(path);
-    }
-    let output = Command::new(rclone)
-        .args(["config", "file"])
-        .output()
-        .ok()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
-        .find(|path| path.is_file())
-        .or_else(|| {
-            home_relative(&[".config", "rclone", "rclone.conf"]).filter(|path| path.is_file())
-        })
-}
-
-fn default_rclone_config_path() -> Option<PathBuf> {
-    if let Some(path) = env::var_os("RCLONE_CONFIG").map(PathBuf::from) {
-        return Some(path);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .map(|path| path.join("rclone/rclone.conf"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        home_relative(&[".config", "rclone", "rclone.conf"])
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home_relative(&[".config"]))
-            .map(|path| path.join("rclone/rclone.conf"))
-    }
-}
-
-fn parse_toml_string(value: &str) -> String {
-    let value = value.trim();
-    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-        serde_json::from_str::<String>(value).unwrap_or_else(|_| value[1..value.len() - 1].into())
-    } else {
-        value.into()
-    }
-}
-
-fn split_shell_words(value: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
-    let mut escaped = false;
-    for character in value.chars() {
-        if escaped {
-            word.push(character);
-            escaped = false;
-        } else if character == '\\' && quote != Some('\'') {
-            escaped = true;
-        } else if matches!(character, '\'' | '"') {
-            if quote == Some(character) {
-                quote = None;
-            } else if quote.is_none() {
-                quote = Some(character);
-            } else {
-                word.push(character);
-            }
-        } else if character.is_whitespace() && quote.is_none() {
-            if !word.is_empty() {
-                words.push(std::mem::take(&mut word));
-            }
-        } else {
-            word.push(character);
-        }
-    }
-    if escaped {
-        word.push('\\');
-    }
-    if !word.is_empty() {
-        words.push(word);
-    }
-    words
-}
-
-fn mount_settings() -> HashMap<String, RemoteMountSettings> {
-    let Some(path) = mountlet_config_dir().map(|path| path.join("mounts.toml")) else {
-        return HashMap::new();
-    };
-    let Ok(text) = fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    let mut result: HashMap<String, RemoteMountSettings> = HashMap::new();
-    let mut current: Option<String> = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with("[remotes.\"") && line.ends_with("\"]") {
-            current = Some(line[10..line.len() - 2].to_string());
-            if let Some(name) = &current {
-                result.entry(name.clone()).or_default();
-            }
-        } else if let Some(name) = &current {
-            let value = line.split_once('=').map(|(_, value)| value.trim());
-            if line.starts_with("enabled") {
-                if let Some(settings) = result.get_mut(name) {
-                    settings.enabled = value != Some("false");
-                }
-            } else if line.starts_with("order") {
-                if let Some(settings) = result.get_mut(name) {
-                    settings.order = value.and_then(|value| value.parse().ok());
-                }
-            } else if line.starts_with("mount_path") {
-                if let Some(settings) = result.get_mut(name) {
-                    settings.mount_path = value
-                        .map(parse_toml_string)
-                        .filter(|value| !value.trim().is_empty());
-                }
-            } else if line.starts_with("remote_path") {
-                if let Some(settings) = result.get_mut(name) {
-                    settings.remote_path = value.map(parse_toml_string).unwrap_or_default();
-                }
-            } else if line.starts_with("mount_flags") {
-                if let Some(settings) = result.get_mut(name) {
-                    settings.mount_flags = value
-                        .map(parse_toml_string)
-                        .map(|value| split_shell_words(&value))
-                        .unwrap_or_default();
-                }
-            } else if line.starts_with("auto_mount") {
-                if let Some(settings) = result.get_mut(name) {
-                    settings.auto_mount = value.and_then(|value| match value {
-                        "true" => Some(true),
-                        "false" => Some(false),
-                        _ => None,
-                    });
-                }
-            }
-        }
-    }
-    result
-}
-
-fn save_remote_order_file(order: &[String]) -> Result<(), String> {
-    let path = mountlet_config_dir()
-        .map(|path| path.join("mounts.toml"))
-        .ok_or("Mountlet configuration directory is unavailable")?;
-    let source = fs::read_to_string(&path).unwrap_or_else(|_| {
-        "# Per-remote Mountlet settings.\n# Remote names must match the names shown by rclone.\n\n".into()
-    });
-    let ranks: HashMap<&str, usize> = order
-        .iter()
-        .enumerate()
-        .map(|(index, name)| (name.as_str(), index))
-        .collect();
-    let mut output = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut current = String::new();
-    let mut inserted = false;
-    for raw in source.lines() {
-        let line = raw.trim();
-        if line.starts_with("[remotes.\"") && line.ends_with("\"]") {
-            if !current.is_empty() && !inserted {
-                if let Some(rank) = ranks.get(current.as_str()) {
-                    output.push(format!("order = {rank}"));
-                }
-            }
-            current = line[10..line.len() - 2].to_string();
-            inserted = false;
-            seen.insert(current.clone());
-            output.push(raw.to_string());
-            continue;
-        }
-        if !current.is_empty() && line.starts_with("order") && line.contains('=') {
-            if let Some(rank) = ranks.get(current.as_str()) {
-                output.push(format!("order = {rank}"));
-            }
-            inserted = true;
-            continue;
-        }
-        output.push(raw.to_string());
-        if !current.is_empty() && line.starts_with("enabled") && !inserted {
-            if let Some(rank) = ranks.get(current.as_str()) {
-                output.push(format!("order = {rank}"));
-                inserted = true;
-            }
-        }
-    }
-    if !current.is_empty() && !inserted {
-        if let Some(rank) = ranks.get(current.as_str()) {
-            output.push(format!("order = {rank}"));
-        }
-    }
-    for name in order.iter().filter(|name| !seen.contains(*name)) {
-        output.extend([
-            String::new(),
-            format!("[remotes.{}]", toml_string(name)),
-            "enabled = true".into(),
-            format!("order = {}", ranks[name.as_str()]),
-            "mount_path = \"\"".into(),
-            "remote_path = \"\"".into(),
-            "mount_flags = \"\"".into(),
-        ]);
-    }
-    output.push(String::new());
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let temporary = path.with_extension("toml.tmp");
-    fs::write(&temporary, output.join("\n")).map_err(|error| error.to_string())?;
-    fs::rename(temporary, path).map_err(|error| error.to_string())
 }
 
 fn usage_values() -> HashMap<String, (Option<u64>, Option<u64>)> {
@@ -1379,26 +1118,6 @@ fn remote_browser_url(remote: &Remote) -> Option<String> {
     Some(base)
 }
 
-fn rclone_section_value(remote_id: &str, key: &str) -> Option<String> {
-    let rclone = env::var("RCLONE_BINARY").unwrap_or_else(|_| "rclone".into());
-    let config = rclone_config_path(&rclone)?;
-    let text = fs::read_to_string(config).ok()?;
-    let mut current = false;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            current = &line[1..line.len() - 1] == remote_id;
-        } else if current {
-            if let Some((candidate, value)) = line.split_once('=') {
-                if candidate.trim() == key {
-                    return Some(value.trim().to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
 fn safe_rclone_keys(provider: &str) -> &'static [&'static str] {
     match provider {
         "drive" => &[
@@ -1494,174 +1213,6 @@ fn password_rclone_key(key: &str) -> bool {
         key,
         "pass" | "password" | "otp_secret_key" | "mailbox_password"
     )
-}
-
-type RcloneSection = (String, HashMap<String, String>);
-
-fn parse_rclone_config(config: &Path) -> Result<Vec<RcloneSection>, String> {
-    let text = fs::read_to_string(config).map_err(|error| error.to_string())?;
-    let mut sections = Vec::new();
-    let mut current = String::new();
-    let mut values = HashMap::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            if !current.is_empty() {
-                sections.push((std::mem::take(&mut current), std::mem::take(&mut values)));
-            }
-            current = line[1..line.len() - 1].to_string();
-        } else if let Some((key, value)) = line.split_once('=') {
-            if !current.is_empty() {
-                values.insert(key.trim().into(), value.trim().into());
-            }
-        }
-    }
-    if !current.is_empty() {
-        sections.push((current, values));
-    }
-    Ok(sections)
-}
-
-fn read_rclone_section(config: &Path, remote_id: &str) -> Result<HashMap<String, String>, String> {
-    Ok(parse_rclone_config(config)?
-        .into_iter()
-        .find(|(name, _)| name == remote_id)
-        .map(|(_, values)| values)
-        .unwrap_or_default())
-}
-
-fn write_rclone_section(
-    config: &Path,
-    remote_id: &str,
-    new_remote_id: &str,
-    updates: &HashMap<String, String>,
-) -> Result<(), String> {
-    let source = fs::read_to_string(config).map_err(|error| error.to_string())?;
-    let mut output = Vec::new();
-    let mut current = false;
-    let mut found = false;
-    let mut written = std::collections::HashSet::new();
-    for raw in source.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') && line.ends_with(']') {
-            if current {
-                for (key, value) in updates.iter().filter(|(key, _)| !written.contains(*key)) {
-                    if !value.is_empty() {
-                        output.push(format!("{key} = {value}"));
-                    }
-                }
-            }
-            let name = &line[1..line.len() - 1];
-            current = name == remote_id;
-            found |= current;
-            output.push(if current {
-                format!("[{new_remote_id}]")
-            } else {
-                raw.into()
-            });
-        } else if current {
-            if let Some((raw_key, _)) = line.split_once('=') {
-                let key = raw_key.trim();
-                if let Some(value) = updates.get(key) {
-                    written.insert(key.to_string());
-                    if !value.is_empty() {
-                        output.push(format!("{key} = {value}"));
-                    }
-                    continue;
-                }
-            }
-            output.push(raw.into());
-        } else {
-            output.push(raw.into());
-        }
-    }
-    if current {
-        for (key, value) in updates.iter().filter(|(key, _)| !written.contains(*key)) {
-            if !value.is_empty() {
-                output.push(format!("{key} = {value}"));
-            }
-        }
-    }
-    if !found {
-        return Err("Remote section is missing from rclone.conf".into());
-    }
-    output.push(String::new());
-    write_rclone_config_atomic(config, &output.join("\n"))
-}
-
-fn write_rclone_config_atomic(config: &Path, text: &str) -> Result<(), String> {
-    let permissions = fs::metadata(config)
-        .map_err(|error| error.to_string())?
-        .permissions();
-    let temporary = config.with_extension("conf.tmp");
-    let mut file = fs::File::create(&temporary).map_err(|error| error.to_string())?;
-    // Set permissions before writing credentials, not after exposing the data.
-    file.set_permissions(permissions)
-        .map_err(|error| error.to_string())?;
-    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|error| error.to_string())?;
-    drop(file);
-    fs::rename(temporary, config).map_err(|error| error.to_string())
-}
-
-fn update_mount_section(
-    remote_id: &str,
-    new_remote_id: &str,
-    settings: &RemoteMountSettings,
-) -> Result<(), String> {
-    let mut all = mount_settings();
-    let order = all
-        .remove(remote_id)
-        .and_then(|value| value.order)
-        .or(settings.order);
-    let mut replacement = settings.clone();
-    replacement.order = order;
-    all.insert(new_remote_id.into(), replacement);
-    write_mount_settings(&all)
-}
-
-fn remove_mount_section(remote_id: &str) -> Result<(), String> {
-    let mut all = mount_settings();
-    all.remove(remote_id);
-    write_mount_settings(&all)
-}
-
-fn write_mount_settings(all: &HashMap<String, RemoteMountSettings>) -> Result<(), String> {
-    let path = mountlet_config_dir()
-        .map(|path| path.join("mounts.toml"))
-        .ok_or("Mountlet configuration directory is unavailable")?;
-    let mut names = all.keys().cloned().collect::<Vec<_>>();
-    names.sort_by_key(|name| all[name].order.unwrap_or(i64::MAX));
-    let mut output = vec![
-        "# Per-remote Mountlet settings.".to_string(),
-        "# Remote names must match the names shown by rclone.".into(),
-    ];
-    for name in names {
-        let value = &all[&name];
-        output.push(String::new());
-        output.push(format!("[remotes.{}]", toml_string(&name)));
-        output.push(format!("enabled = {}", value.enabled));
-        if let Some(order) = value.order {
-            output.push(format!("order = {order}"));
-        }
-        output.push(format!(
-            "mount_path = {}",
-            toml_string(value.mount_path.as_deref().unwrap_or(""))
-        ));
-        output.push(format!("remote_path = {}", toml_string(&value.remote_path)));
-        output.push(format!(
-            "mount_flags = {}",
-            toml_string(&value.mount_flags.join(" "))
-        ));
-        if let Some(enabled) = value.auto_mount {
-            output.push(format!("auto_mount = {enabled}"));
-        }
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let temporary = path.with_extension("toml.tmp");
-    fs::write(&temporary, output.join("\n")).map_err(|error| error.to_string())?;
-    fs::rename(temporary, path).map_err(|error| error.to_string())
 }
 
 fn offline_records(remote_id: &str) -> serde_json::Map<String, serde_json::Value> {
@@ -2046,318 +1597,6 @@ fn cache_state(
         offline: any && all_protected,
         partial: any && !all_protected,
     }
-}
-
-fn ui_preferences() -> UiPreferences {
-    let settings = app_settings();
-    UiPreferences {
-        mode: settings.window_mode,
-        theme: settings.theme,
-        zoom_step: settings.zoom_steps,
-        integrated_file_edits: settings.integrated_file_edits,
-        file_list_max_items: settings.file_list_max_items,
-    }
-}
-
-fn unquote_toml(value: &str) -> String {
-    let value = value.trim();
-    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-        value[1..value.len() - 1]
-            .replace("\\\"", "\"")
-            .replace("\\\\", "\\")
-    } else {
-        value.to_string()
-    }
-}
-
-fn simple_toml_values(text: &str) -> HashMap<(String, String), String> {
-    let mut values = HashMap::new();
-    let mut section = String::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].to_string();
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            values.insert(
-                (section.clone(), key.trim().to_string()),
-                unquote_toml(value),
-            );
-        }
-    }
-    values
-}
-
-fn setting<'a>(
-    values: &'a HashMap<(String, String), String>,
-    section: &str,
-    key: &str,
-) -> Option<&'a str> {
-    values
-        .get(&(section.to_string(), key.to_string()))
-        .map(String::as_str)
-}
-
-fn setting_bool(value: Option<&str>, fallback: bool) -> bool {
-    value
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "true" | "1" | "yes" | "on"
-            )
-        })
-        .unwrap_or(fallback)
-}
-
-fn app_settings() -> AppSettings {
-    let text = app_config_path()
-        .and_then(|path| fs::read_to_string(path).ok())
-        .unwrap_or_default();
-    let values = simple_toml_values(&text);
-    let shortcuts = shortcut_preferences();
-    let choice = |section: &str, key: &str, fallback: &str, allowed: &[&str]| {
-        setting(&values, section, key)
-            .filter(|value| allowed.contains(value))
-            .unwrap_or(fallback)
-            .to_string()
-    };
-    AppSettings {
-        mount_base: setting(&values, "app", "mount_base")
-            .unwrap_or("")
-            .to_string(),
-        auto_mount: setting_bool(setting(&values, "app", "auto_mount"), false),
-        auto_mount_delay: setting(&values, "app", "auto_mount_delay")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(2.0_f64)
-            .max(0.0),
-        start_at_login: setting_bool(setting(&values, "app", "start_at_login"), false),
-        integrated_file_edits: setting_bool(
-            setting(&values, "app", "integrated_file_edits"),
-            false,
-        ),
-        file_manager: setting(&values, "tray", "file_manager")
-            .unwrap_or("")
-            .to_string(),
-        open_folder_behavior: choice(
-            "tray",
-            "open_folder_behavior",
-            "current_desktop",
-            &[
-                "current_desktop",
-                "existing_window",
-                "new_window",
-                "file-manager-service",
-                "default",
-            ],
-        ),
-        focus_file_manager: setting_bool(setting(&values, "tray", "focus_file_manager"), true),
-        window_mode: platform::effective_window_mode(&choice(
-            "ui",
-            "window_mode",
-            "multiple",
-            &["single", "multiple"],
-        )),
-        theme: choice("ui", "theme", "system", &["system", "light", "dark"]),
-        zoom_steps: setting(&values, "ui", "zoom_steps")
-            .and_then(|value| value.parse::<i32>().ok())
-            .unwrap_or(0)
-            .clamp(-4, 6),
-        file_list_max_items: setting(&values, "ui", "file_list_max_items")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0),
-        remote_check_interval: setting(&values, "sync", "remote_check_interval")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(30.0_f64)
-            .max(0.0),
-        notice_info_display: choice("notices", "info", "tray", &["off", "tray", "dialog"]),
-        notice_important_display: choice(
-            "notices",
-            "important",
-            "dialog",
-            &["off", "tray", "dialog"],
-        ),
-        notice_check_interval: setting(&values, "notices", "check_interval")
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(14_400.0_f64)
-            .max(0.0),
-        config_sync_remote: setting(&values, "sync", "config_remote")
-            .unwrap_or("")
-            .to_string(),
-        config_sync_path: setting(&values, "sync", "config_path")
-            .filter(|value| !value.is_empty())
-            .unwrap_or("Mountlet/config.mountlet")
-            .to_string(),
-        shortcuts,
-    }
-}
-
-fn toml_string(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-fn save_app_settings_file(settings: &AppSettings) -> Result<(), String> {
-    let path = app_config_path().ok_or("Mountlet configuration directory is unavailable")?;
-    let parent = path
-        .parent()
-        .ok_or("Mountlet configuration directory is unavailable")?;
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let mut shortcut_order = settings.shortcuts.keys().collect::<Vec<_>>();
-    shortcut_order.sort();
-    let mut lines = vec![
-        "# Mountlet app settings.".to_string(),
-        "# rclone account credentials stay in rclone.conf.".to_string(),
-        "".to_string(),
-        "[app]".to_string(),
-        format!("mount_base = {}", toml_string(&settings.mount_base)),
-        format!("auto_mount = {}", settings.auto_mount),
-        format!("auto_mount_delay = {}", settings.auto_mount_delay),
-        format!("start_at_login = {}", settings.start_at_login),
-        format!("integrated_file_edits = {}", settings.integrated_file_edits),
-        "".to_string(),
-        "[tray]".to_string(),
-        format!("file_manager = {}", toml_string(&settings.file_manager)),
-        format!(
-            "open_folder_behavior = {}",
-            toml_string(&settings.open_folder_behavior)
-        ),
-        format!("focus_file_manager = {}", settings.focus_file_manager),
-        "".to_string(),
-        "[ui]".to_string(),
-        format!("window_mode = {}", toml_string(&settings.window_mode)),
-        format!("theme = {}", toml_string(&settings.theme)),
-        format!("zoom_steps = {}", settings.zoom_steps.clamp(-4, 6)),
-        format!("file_list_max_items = {}", settings.file_list_max_items),
-        "".to_string(),
-        "[sync]".to_string(),
-        format!(
-            "remote_check_interval = {}",
-            settings.remote_check_interval.max(0.0)
-        ),
-        format!(
-            "config_remote = {}",
-            toml_string(&settings.config_sync_remote)
-        ),
-        format!("config_path = {}", toml_string(&settings.config_sync_path)),
-        "".to_string(),
-        "[notices]".to_string(),
-        format!("info = {}", toml_string(&settings.notice_info_display)),
-        format!(
-            "important = {}",
-            toml_string(&settings.notice_important_display)
-        ),
-        format!(
-            "check_interval = {}",
-            settings.notice_check_interval.max(0.0)
-        ),
-        "".to_string(),
-        "[shortcuts]".to_string(),
-    ];
-    for key in shortcut_order {
-        let joined = settings
-            .shortcuts
-            .get(key)
-            .cloned()
-            .unwrap_or_default()
-            .join(", ");
-        lines.push(format!("{key} = {}", toml_string(&joined)));
-    }
-    lines.push(String::new());
-    let temporary = path.with_extension("toml.tmp");
-    fs::write(&temporary, lines.join("\n")).map_err(|error| error.to_string())?;
-    fs::rename(&temporary, &path).map_err(|error| error.to_string())
-}
-
-fn apply_start_at_login(enabled: bool) -> Result<(), String> {
-    let executable = env::current_exe().map_err(|error| error.to_string())?;
-    #[cfg(target_os = "windows")]
-    {
-        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        let mut command = Command::new("reg");
-        if enabled {
-            command
-                .args(["add", key, "/v", "Mountlet", "/t", "REG_SZ", "/d"])
-                .arg(format!("\"{}\"", executable.display()))
-                .arg("/f");
-        } else {
-            command.args(["delete", key, "/v", "Mountlet", "/f"]);
-        }
-        let status = command.status().map_err(|error| error.to_string())?;
-        if !status.success() {
-            return Err("Windows could not update the login startup entry".into());
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let path = home_relative(&["Library", "LaunchAgents", "app.mountlet.desktop.plist"])
-            .ok_or("Could not resolve LaunchAgents")?;
-        if enabled {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            let executable = executable.to_string_lossy();
-            fs::write(&path, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>app.mountlet.desktop</string><key>ProgramArguments</key><array><string>{executable}</string></array><key>RunAtLoad</key><true/></dict></plist>"))
-                .map_err(|error| error.to_string())?;
-        } else if path.exists() {
-            fs::remove_file(path).map_err(|error| error.to_string())?;
-        }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        let path = env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home_relative(&[".config"]))
-            .ok_or("Could not resolve the autostart folder")?
-            .join("autostart/mountlet.desktop");
-        if enabled {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            fs::write(&path, format!("[Desktop Entry]\nType=Application\nName=Mountlet\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", executable.display()))
-                .map_err(|error| error.to_string())?;
-        } else if path.exists() {
-            fs::remove_file(path).map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
-}
-
-fn shortcut_preferences() -> HashMap<String, Vec<String>> {
-    let mut values: HashMap<String, Vec<String>> = HashMap::new();
-    let Some(path) = app_config_path() else {
-        return values;
-    };
-    let Ok(text) = fs::read_to_string(path) else {
-        return values;
-    };
-    let mut in_shortcuts = false;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') {
-            in_shortcuts = line == "[shortcuts]";
-            continue;
-        }
-        if !in_shortcuts {
-            continue;
-        }
-        let Some((key, raw_value)) = line.split_once('=') else {
-            continue;
-        };
-        let parsed = raw_value
-            .trim()
-            .trim_matches('"')
-            .split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .take(3)
-            .map(str::to_string)
-            .collect();
-        values.insert(key.trim().into(), parsed);
-    }
-    values
 }
 
 #[cfg(target_os = "windows")]
@@ -4154,31 +3393,6 @@ fn ensure_google_pair_in_config(
     Ok((vec![remote_id, companion], created))
 }
 
-fn append_remote_section(
-    config: &Path,
-    id: &str,
-    fields: &HashMap<String, String>,
-) -> Result<(), String> {
-    if id.contains(['[', ']', '\n', '\r'])
-        || fields
-            .iter()
-            .any(|(key, value)| key.contains(['=', '\n', '\r']) || value.contains(['\n', '\r']))
-    {
-        return Err("Invalid remote configuration.".into());
-    }
-    if !read_rclone_section(config, id)?.is_empty() {
-        return Err("Remote already exists.".into());
-    }
-    let mut text = fs::read_to_string(config).map_err(|error| error.to_string())?;
-    text.push_str(&format!("\n[{id}]\n"));
-    for (key, value) in fields.iter().collect::<std::collections::BTreeMap<_, _>>() {
-        if !value.is_empty() {
-            text.push_str(&format!("{key} = {value}\n"));
-        }
-    }
-    write_rclone_config_atomic(config, &text)
-}
-
 fn link_google_sections(
     config: &Path,
     source: &str,
@@ -4603,46 +3817,6 @@ fn delete_remote(remote_id: String, state: tauri::State<'_, AppState>) -> Result
     remove_mount_section(&remote_id)?;
     remove_persistent_remote(&remote_id)?;
     refresh_remote_state(&state)
-}
-
-#[tauri::command]
-fn load_preferences() -> UiPreferences {
-    ui_preferences()
-}
-
-#[tauri::command]
-fn load_app_settings() -> AppSettings {
-    app_settings()
-}
-
-#[tauri::command]
-fn save_app_settings(settings: AppSettings) -> Result<AppSettings, String> {
-    let mut normalized = settings;
-    let stored_mode = if normalized.window_mode == "single" {
-        "single"
-    } else {
-        "multiple"
-    };
-    normalized.window_mode = stored_mode.into();
-    if !matches!(normalized.theme.as_str(), "system" | "light" | "dark") {
-        normalized.theme = "system".into();
-    }
-    normalized.zoom_steps = normalized.zoom_steps.clamp(-4, 6);
-    normalized.auto_mount_delay = normalized.auto_mount_delay.max(0.0);
-    normalized.remote_check_interval = normalized.remote_check_interval.max(0.0);
-    normalized.notice_check_interval = normalized.notice_check_interval.max(0.0);
-    let previous = app_settings();
-    save_app_settings_file(&normalized)?;
-    if previous.start_at_login != normalized.start_at_login {
-        apply_start_at_login(normalized.start_at_login)?;
-    }
-    normalized.window_mode = platform::effective_window_mode(&normalized.window_mode);
-    Ok(normalized)
-}
-
-#[tauri::command]
-fn load_shortcuts() -> HashMap<String, Vec<String>> {
-    shortcut_preferences()
 }
 
 #[tauri::command]
@@ -8242,10 +7416,10 @@ pub fn run() {
             mark_notification_seen,
             mark_notifications_seen,
             delete_notification,
-            load_preferences,
-            load_app_settings,
-            save_app_settings,
-            load_shortcuts,
+            app_settings::load_preferences,
+            app_settings::load_app_settings,
+            app_settings::save_app_settings,
+            app_settings::load_shortcuts,
             open_config_file,
             open_config_backup_folder,
             export_config_bundle,

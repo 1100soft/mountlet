@@ -3,7 +3,7 @@
 
 #[cfg(target_os = "macos")]
 use crate::child_process::Command;
-use crate::mount_settings;
+use crate::mount_settings::mount_settings;
 use crate::paths::{mount_slug, mountlet_root};
 use std::fs;
 use std::path::{Path, PathBuf};
