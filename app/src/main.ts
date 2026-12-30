@@ -870,9 +870,12 @@ async function refreshRemoteStatus(): Promise<void> {
 }
 
 async function setAllMounted(mounted: boolean): Promise<void> {
+  // Tray menus and another Mountlet window can leave this renderer's status
+  // snapshot stale. Refresh actual mount points before issuing toggle commands.
+  await refreshRemoteStatus();
   const pending: string[] = [];
   for (const remote of [...remotes]) {
-    if (remote.mounted !== mounted && await changeRemoteMount(remote.id, false)) pending.push(remote.name);
+    if (remote.mounted !== mounted && await changeRemoteMount(remote.id)) pending.push(remote.name);
   }
   if (pending.length === 1) showToast(`${pending[0]} needs to be signed in.`);
   else if (pending.length > 1) showToast(`${pending.length} remotes need to be signed in.`);
@@ -3313,7 +3316,12 @@ async function startRemoteBrowsing(): Promise<void> {
     scheduleSearch("remote");
   }
   if (!isBrowserWindow) window.setTimeout(async () => {
-    for (const remoteId of await autoMountRemoteIds()) await changeRemoteMount(remoteId, false);
+    try {
+      for (const remoteId of await autoMountRemoteIds()) await changeRemoteMount(remoteId);
+    } catch (error) {
+      console.error("Auto-mount failed", error);
+      showToast("Auto-mount could not start. Try Mount all or check the remote list.");
+    }
   }, Math.max(0, (completeSettings?.autoMountDelay ?? 2) * 1000));
   if (!isBrowserWindow) {
     window.clearTimeout(noticePollTimer);
