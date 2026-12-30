@@ -12,6 +12,7 @@ use crate::rclone_messages::Failure;
 use crate::rclone_process::run_rclone;
 use crate::remote_paths::checked_remote_path;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,20 +29,31 @@ fn local_copy(remote_id: &str, path: &str) -> Result<PathBuf, String> {
     Ok(offline_folder(remote_id)?.join(path))
 }
 
-/// Copies a file or a folder from a remote to this computer.
+/// Copies a file or a folder from a remote to this computer. `keep_existing` skips the
+/// files of a folder that are here already.
 fn download(
     rclone: &str,
     config: &Path,
     source: &str,
     destination: &Path,
     is_dir: bool,
+    keep_existing: bool,
 ) -> Result<(), Failure> {
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    // rclone creates no folder for an empty one.
+    let folder = if is_dir {
+        Some(destination)
+    } else {
+        destination.parent()
+    };
+    if let Some(folder) = folder {
+        fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
     let operation = if is_dir { "copy" } else { "copyto" };
-    let addresses = [source.as_ref(), destination.as_os_str()];
-    run_rclone(rclone, config, operation, &addresses)
+    let mut arguments = vec![source.as_ref(), destination.as_os_str()];
+    if keep_existing {
+        arguments.insert(0, "--ignore-existing".as_ref());
+    }
+    run_rclone(rclone, config, operation, &arguments)
 }
 
 /// Saves a file or a folder for offline use.
@@ -69,8 +81,16 @@ pub(crate) fn save_offline(
 ) -> Result<(), Failure> {
     let source = checked_remote_path(remote_id, path)?;
     let destination = local_copy(remote_id, path)?;
-    download(rclone, config, &source, &destination, is_dir)?;
-    Ok(record_download(remote_id, path, &destination, true)?)
+    let mut kept = recorded_files(remote_id, path, has_edits)?;
+    if kept.is_empty() {
+        download(rclone, config, &source, &destination, is_dir, false)?;
+    } else if is_dir {
+        // A download would replace the edits. The next sync brings the other files up
+        // to date.
+        kept = recorded_files(remote_id, path, |_, _| true)?;
+        download(rclone, config, &source, &destination, is_dir, true)?;
+    }
+    Ok(record_download(remote_id, path, &destination, true, &kept)?)
 }
 
 /// Makes sure that entries are on this computer, and returns the paths of the copies
@@ -97,12 +117,20 @@ pub(crate) fn prepare_drag(
     config: &Path,
     request: &ExportRequest,
 ) -> Result<String, Failure> {
-    let source = checked_remote_path(&request.remote_id, &request.path)?;
-    let destination = local_copy(&request.remote_id, &request.path)?;
-    if !destination.exists() {
-        download(rclone, config, &source, &destination, request.is_dir)?;
+    let ExportRequest {
+        remote_id,
+        path,
+        is_dir,
+    } = request;
+    let source = checked_remote_path(remote_id, path)?;
+    let destination = local_copy(remote_id, path)?;
+    if !has_complete_copy(remote_id, path)? {
+        let kept = recorded_files(remote_id, path, |_, _| true)?;
+        if *is_dir || !destination.exists() {
+            download(rclone, config, &source, &destination, *is_dir, *is_dir)?;
+        }
+        record_download(remote_id, path, &destination, false, &kept)?;
     }
-    record_download(&request.remote_id, &request.path, &destination, false)?;
     Ok(destination.to_string_lossy().into_owned())
 }
 
@@ -123,8 +151,8 @@ pub(crate) async fn open_entry(
     };
     let source = checked_remote_path(&remote_id, &path)?;
     tauri::async_runtime::spawn_blocking(move || {
-        download(&rclone, &config, &source, &local, false)?;
-        record_download(&remote_id, &path, &local, false)?;
+        download(&rclone, &config, &source, &local, false, false)?;
+        record_download(&remote_id, &path, &local, false, &HashSet::new())?;
         Ok(open_local_path(&local)?)
     })
     .await

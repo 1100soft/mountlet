@@ -179,13 +179,61 @@ pub(crate) fn offline_record_changed(record: &Value, metadata: &fs::Metadata) ->
     differs("local_size", metadata.len()) || differs("local_mtime_ns", modified_ns(metadata))
 }
 
+/// Whether a copy has content that the cloud does not have yet.
+pub(crate) fn has_edits(record: &Value, copy: &Path) -> bool {
+    let changed = copy
+        .metadata()
+        .is_ok_and(|metadata| metadata.is_file() && offline_record_changed(record, &metadata));
+    let baseline = record.get("local_sha256").and_then(Value::as_str);
+    // Saving a file without a change gives it a new time only.
+    changed && file_sha256(copy).map_or(true, |now| Some(now.as_str()) != baseline)
+}
+
+/// Recorded files at or below `path` that are on this computer and that `wanted`
+/// accepts.
+pub(crate) fn recorded_files(
+    remote_id: &str,
+    path: &str,
+    wanted: impl Fn(&Value, &Path) -> bool,
+) -> Result<HashSet<String>, String> {
+    let root = offline_folder(remote_id)?;
+    let files = offline_records(remote_id)
+        .into_iter()
+        .filter(|(candidate, record)| {
+            let copy = root.join(candidate);
+            is_within(candidate, path)
+                && !is_folder(record)
+                && copy.is_file()
+                && wanted(record, &copy)
+        })
+        .map(|(candidate, _)| candidate);
+    Ok(files.collect())
+}
+
+/// Whether everything that belongs to a file or folder is on this computer.
+pub(crate) fn has_complete_copy(remote_id: &str, path: &str) -> Result<bool, String> {
+    let root = offline_folder(remote_id)?;
+    let records = offline_records(remote_id);
+    // Opening a file from a folder records the file, but not the folder.
+    let complete = records
+        .get(path)
+        .is_some_and(|record| flag(record, "complete").unwrap_or(true));
+    Ok(complete
+        && records
+            .keys()
+            .filter(|candidate| is_within(candidate, path))
+            .all(|candidate| root.join(candidate).exists()))
+}
+
 /// Records a downloaded file, or a folder with everything in it. Its present content
-/// becomes the baseline. `protect` false keeps the protection that a record has.
+/// becomes the baseline, except for the files in `kept`, which were not downloaded.
+/// `protect` false keeps the protection that a record has.
 pub(crate) fn record_download(
     remote_id: &str,
     path: &str,
     local: &Path,
     protect: bool,
+    kept: &HashSet<String>,
 ) -> Result<(), String> {
     // Hash before taking the lock, because that can take long.
     let mut found = Vec::new();
@@ -223,6 +271,12 @@ pub(crate) fn record_download(
             .as_object_mut()
             .ok_or("Invalid remote manifest")?;
         for (path, is_dir, state) in found {
+            if let Some(record) = records.get_mut(&path).filter(|_| kept.contains(&path)) {
+                if protect {
+                    record["protected"] = true.into();
+                }
+                continue;
+            }
             let protected = protect || records.get(&path).is_some_and(is_protected);
             let record = json!({
                 "is_dir": is_dir, "size": state.size, "modified": "", "cached_at": "",
@@ -272,7 +326,7 @@ pub(crate) fn remove_protected(
                 fs::remove_file(&target).map_err(|error| error.to_string())?;
                 removed += 1;
             }
-            records.remove(&path);
+            forget_copy(records, &path);
         }
         Ok(removed)
     })
@@ -293,7 +347,7 @@ pub(crate) fn clear_cached(remote_id: Option<&str>, folder: Option<&str>) -> Res
         });
         for path in &paths {
             remove_copy(root, path)?;
-            records.remove(path);
+            forget_copy(records, path);
         }
         Ok(paths.len())
     })
@@ -338,6 +392,16 @@ fn deepest_first(records: &Records, wanted: impl Fn(&str, &Value) -> bool) -> Ve
 fn with_parents(path: &str) -> Vec<String> {
     let parents = path.match_indices('/').map(|(end, _)| path[..end].into());
     parents.chain([path.into()]).collect()
+}
+
+/// Removes a record. The folders around it are then no longer complete.
+fn forget_copy(records: &mut Records, path: &str) {
+    records.remove(path);
+    for folder in with_parents(path) {
+        if let Some(record) = records.get_mut(&folder) {
+            record["complete"] = false.into();
+        }
+    }
 }
 
 fn remove_copy(root: &Path, relative: &str) -> Result<(), String> {

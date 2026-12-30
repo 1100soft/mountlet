@@ -13,7 +13,7 @@ use crate::mount_settings::{remove_mount_section, save_remote_order_file, update
 use crate::offline_manifest::*;
 use crate::paths::app_config_path;
 use crate::rclone_config::{read_rclone_section, write_rclone_section};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const PRIVATE_HOME: &str = "MOUNTLET_PRIVATE_HOME_TEST";
 
@@ -385,7 +385,8 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
             let folder = home.join("files/docs");
             write(&folder.join("sub/a.txt"), "hello");
 
-            record_download("drive", "docs", &folder, true).unwrap();
+            let nothing = HashSet::new();
+            record_download("drive", "docs", &folder, true, &nothing).unwrap();
             let saved = read();
             assert_eq!(saved["version"], 1);
             assert_eq!(saved["future"], "kept");
@@ -408,7 +409,14 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
             );
 
             // Opening a protected file again must not make it temporary.
-            record_download("drive", "docs/sub/a.txt", &folder.join("sub/a.txt"), false).unwrap();
+            record_download(
+                "drive",
+                "docs/sub/a.txt",
+                &folder.join("sub/a.txt"),
+                false,
+                &nothing,
+            )
+            .unwrap();
             assert_eq!(
                 offline_records("drive")["docs/sub/a.txt"]["protected"],
                 true
@@ -543,6 +551,92 @@ fn index_keeps_size_and_time() {
         let inside = indexed_folder("a", "z").unwrap().remove(0);
         assert_eq!((inside.size, inside.is_dir), (5, false));
         assert_eq!(inside.modified, "2026-01-02 03:04");
+    });
+}
+
+/// A stand-in for rclone that treats `cloud/<remote>` in the home folder as the remote.
+#[cfg(unix)]
+fn folder_rclone(home: &Path) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let rclone = home.join("rclone");
+    write(
+        &rclone,
+        r#"#!/bin/sh
+operation=$3; shift 3; keep=
+[ "$1" = --ignore-existing ] && { keep=-n; shift; }
+folder() { case "$1" in drive:*) echo "$HOME/cloud/${1#*:}";; *) echo "$1";; esac; }
+source=$(folder "$1"); target=$(folder "$2")
+[ -e "$source" ] || { echo "ERROR : object not found" >&2; exit 3; }
+case $operation in
+    copy) mkdir -p "$target"; cp -rp $keep "$source/." "$target/";;
+    copyto) mkdir -p "$(dirname "$target")"; cp -p "$source" "$target";;
+    moveto) mkdir -p "$(dirname "$target")"; mv "$source" "$target";;
+    purge | deletefile) rm -r "$source";;
+esac
+"#,
+    );
+    fs::set_permissions(&rclone, fs::Permissions::from_mode(0o700)).unwrap();
+    rclone.to_str().unwrap().into()
+}
+
+/// Edits a file so that its size changes too.
+fn append(path: &Path, text: &str) {
+    let before = fs::read_to_string(path).unwrap();
+    fs::write(path, before + text).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn edits_survive_dragging_and_saving_offline() {
+    use offline_files::{prepare_drag, save_offline, ExportRequest};
+    in_private_home("edits_survive_dragging_and_saving_offline", |home| {
+        let rclone = folder_rclone(home);
+        let config = home.join("rclone.conf");
+        for name in ["a.txt", "b.txt", "sub/c.txt"] {
+            write(&home.join("cloud/docs").join(name), "cloud");
+        }
+        let docs = home.join("Mountlet/offline/drive/docs");
+        let read = |name: &str| fs::read_to_string(docs.join(name)).unwrap();
+        let drag = |path: &str, is_dir| {
+            let request = ExportRequest {
+                remote_id: "drive".into(),
+                path: path.into(),
+                is_dir,
+            };
+            prepare_drag(&rclone, &config, &request).unwrap()
+        };
+        let edited = || offline_sync::edited_remotes().unwrap();
+
+        // Dragging an edited file must not make its edit look synced.
+        drag("docs/a.txt", false);
+        append(&docs.join("a.txt"), " and an edit");
+        drag("docs/a.txt", false);
+        assert_eq!(edited(), ["drive"]);
+
+        // One file of the folder is here. The others have to be fetched.
+        drag("docs", true);
+        assert_eq!(read("a.txt"), "cloud and an edit");
+        assert_eq!(read("sub/c.txt"), "cloud");
+        assert_eq!(edited(), ["drive"]);
+
+        for (path, is_dir) in [("docs/a.txt", false), ("docs", true)] {
+            save_offline(&rclone, &config, "drive", path, is_dir).unwrap();
+            assert_eq!(read("a.txt"), "cloud and an edit");
+            assert_eq!(edited(), ["drive"]);
+        }
+        assert!(offline_records("drive").values().all(is_protected));
+
+        // The edit still reaches the cloud, and nothing is a conflict.
+        let synced = offline_sync::sync_remote(&rclone, &config, "drive").unwrap();
+        assert!(synced.conflicts.is_empty() && synced.failures.is_empty());
+        let cloud = fs::read_to_string(home.join("cloud/docs/a.txt")).unwrap();
+        assert_eq!(cloud, "cloud and an edit");
+        assert!(edited().is_empty());
+
+        // Without edits, saving again fetches the present version.
+        write(&home.join("cloud/docs/b.txt"), "newer in the cloud");
+        save_offline(&rclone, &config, "drive", "docs", true).unwrap();
+        assert_eq!(read("b.txt"), "newer in the cloud");
     });
 }
 

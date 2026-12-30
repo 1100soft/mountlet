@@ -157,13 +157,13 @@ pub(crate) fn run_rclone(
     rclone: &str,
     config: &Path,
     operation: &str,
-    addresses: &[impl AsRef<OsStr>],
+    arguments: &[impl AsRef<OsStr>],
 ) -> Result<(), Failure> {
     let output = Command::new(rclone)
         .arg("--config")
         .arg(config)
         .arg(operation)
-        .args(addresses)
+        .args(arguments)
         .output()
         .map_err(|error| error.to_string())?;
     if output.status.success() {
