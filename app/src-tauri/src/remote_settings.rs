@@ -4,8 +4,10 @@
 //! instead.
 
 use crate::app_state::{append_rclone_log, AppState, Remote};
+use crate::browser_memory;
 use crate::child_process::Command;
 use crate::google_accounts::sign_in_url;
+use crate::json_file::write_json;
 use crate::mount_settings::*;
 use crate::oauth_clients::*;
 use crate::paths::*;
@@ -406,34 +408,23 @@ pub(crate) fn delete_remote(
     refresh_remote_state(&state)
 }
 
-/// Edits one of Mountlet's own JSON files. Does nothing if the file does not exist.
-fn edit_json_file(
-    path: Option<PathBuf>,
-    edit: impl Fn(&mut serde_json::Value),
-) -> Result<(), String> {
-    let Some(path) = path else {
+/// Does nothing if the file does not exist.
+fn rename_in_json_file(path: Option<PathBuf>, old: &str, new: &str) -> Result<(), String> {
+    let Some(path) = path.filter(|path| path.exists()) else {
         return Ok(());
     };
-    let Ok(text) = fs::read_to_string(&path) else {
-        return Ok(());
-    };
-    let mut value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-    edit(&mut value);
-    let text = serde_json::to_vec_pretty(&value).map_err(|error| error.to_string())?;
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, text).map_err(|error| error.to_string())?;
-    fs::rename(temporary, path).map_err(|error| error.to_string())
-}
-
-fn rename_key(value: &mut serde_json::Value, container: &str, old: &str, new: &str) {
-    if let Some(values) = value
-        .get_mut(container)
+    let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    if let Some(remotes) = value
+        .get_mut("remotes")
         .and_then(|item| item.as_object_mut())
     {
-        if let Some(item) = values.remove(old) {
-            values.insert(new.into(), item);
+        if let Some(item) = remotes.remove(old) {
+            remotes.insert(new.into(), item);
         }
     }
+    write_json(&path, &value)
 }
 
 /// The search index, if there is one.
@@ -447,10 +438,6 @@ fn open_metadata_index() -> Result<Option<rusqlite::Connection>, String> {
     Ok(Some(connection))
 }
 
-fn browser_memory_file() -> Option<PathBuf> {
-    home_relative(&[".local", "state", "mountlet", "browser.json"])
-}
-
 /// Keeps offline files, storage use, browser position and the search index of a
 /// remote when its ID changes.
 fn rename_persistent_remote(old: &str, new: &str, display: &str) -> Result<(), String> {
@@ -459,12 +446,9 @@ fn rename_persistent_remote(old: &str, new: &str, display: &str) -> Result<(), S
     }
     let usage_cache = home_relative(&[".local", "state", "mountlet", "usage-cache.json"]);
     for path in [offline_manifest_path(), usage_cache] {
-        edit_json_file(path, |value| rename_key(value, "remotes", old, new))?;
+        rename_in_json_file(path, old, new)?;
     }
-    edit_json_file(browser_memory_file(), |value| {
-        rename_key(value, "paths", old, new);
-        rename_key(value, "selections", old, new);
-    })?;
+    browser_memory::rename_remote(old, new)?;
     if let Some(root) = offline_root() {
         let source = root.join(mount_slug(old));
         let destination = root.join(mount_slug(new));
@@ -502,16 +486,7 @@ fn remove_persistent_remote(remote_id: &str) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
         }
     }
-    edit_json_file(browser_memory_file(), |value| {
-        for container in ["paths", "selections"] {
-            if let Some(values) = value
-                .get_mut(container)
-                .and_then(|item| item.as_object_mut())
-            {
-                values.remove(remote_id);
-            }
-        }
-    })
+    browser_memory::forget_remote(remote_id)
 }
 
 #[cfg(test)]

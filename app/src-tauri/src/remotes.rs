@@ -5,6 +5,7 @@ use crate::app_settings::app_settings;
 use crate::app_state::{AppState, Remote};
 use crate::child_process::Command;
 use crate::icloud_accounts::{icloud_group, icloud_service};
+use crate::json_file::{read_json, write_json};
 use crate::mount_settings::{mount_settings, save_remote_order_file};
 use crate::paths::{home_relative, mount_slug};
 use crate::platform;
@@ -13,7 +14,6 @@ use crate::rclone_messages::Failure;
 use crate::rclone_process::{find_rclone, output_text};
 use crate::remote_paths::*;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::Path;
 use std::sync::RwLock as StdRwLock;
 
@@ -270,13 +270,8 @@ pub(crate) async fn refresh_remote_usage(
 
 /// Storage use as last seen, used and total, by remote ID.
 fn usage_values() -> HashMap<String, (Option<u64>, Option<u64>)> {
-    let Some(path) = home_relative(&[".local", "state", "mountlet", "usage-cache.json"]) else {
-        return HashMap::new();
-    };
-    let Ok(text) = fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let path = home_relative(&[".local", "state", "mountlet", "usage-cache.json"]);
+    let Some(value) = read_json(path) else {
         return HashMap::new();
     };
     value
@@ -299,9 +294,7 @@ fn usage_values() -> HashMap<String, (Option<u64>, Option<u64>)> {
 fn save_usage_value(remote_id: &str, used: Option<u64>, total: Option<u64>) -> Result<(), String> {
     let path = home_relative(&[".local", "state", "mountlet", "usage-cache.json"])
         .ok_or("Could not resolve usage cache")?;
-    let mut value = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    let mut value = read_json(Some(path.clone()))
         .unwrap_or_else(|| serde_json::json!({"version": 1, "remotes": {}}));
     let remotes = value
         .as_object_mut()
@@ -316,16 +309,7 @@ fn save_usage_value(remote_id: &str, used: Option<u64>, total: Option<u64>) -> R
         .and_then(|item| item.as_bool())
         .unwrap_or(true);
     remotes.insert(remote_id.to_string(), serde_json::json!({"text": "", "used": used, "total": total, "connected": previous_connected}));
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let temporary = path.with_extension("tmp");
-    fs::write(
-        &temporary,
-        serde_json::to_vec(&value).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    fs::rename(temporary, path).map_err(|error| error.to_string())
+    write_json(&path, &value)
 }
 
 #[cfg(test)]

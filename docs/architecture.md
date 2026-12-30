@@ -41,6 +41,12 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `sign_in.rs` ✓ | Signing in again, and rclone's setup wizard |
 | `oauth_clients.rs` ✓ | Which OAuth client a remote uses, and changing it |
 | `provider_fields.rs` ✓ | Options that the settings form shows, and which are secret |
+| `config_sync.rs` ✓ | Copying settings and `rclone.conf` to a remote or a file, and back |
+| `notices.rs` ✓ | Notices from the Mountlet server, and which were seen or deleted |
+| `diagnostics.rs` ✓ | The runtime log, crash detection and problem reports |
+| `browser_memory.rs` ✓ | The last folder of each remote and the selected rows |
+| `desktop_shell.rs` ✓ | Opening files and web pages, the clipboard, file icons and file dialogs |
+| `json_file.rs` ✓ | Reading and replacing Mountlet's own JSON files |
 | `redaction.rs` ✓ | Removing secrets from logs and reports |
 | `build_info.rs` ✓ | Version, channel and commit of this build |
 | `main.rs` | Command line options before the app starts |

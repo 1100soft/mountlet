@@ -5,8 +5,8 @@ use ksni::{Handle, Icon, MenuItem, ToolTip, Tray, TrayService};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
-    cache_tray_anchor, hide_window_stack, mark_clean_shutdown, show_window_stack,
-    toggle_window_stack, tray_activate_is_duplicate, tray_status_tooltip, AppState,
+    cache_tray_anchor, hide_window_stack, show_window_stack, toggle_window_stack,
+    tray_activate_is_duplicate, tray_status_tooltip, AppState,
 };
 
 static HANDLE: OnceLock<Handle<LinuxTray>> = OnceLock::new();
@@ -393,7 +393,7 @@ impl Tray for LinuxTray {
             item("Quit", |tray| {
                 on_ui(tray.app.clone(), |app| {
                     hide_window_stack(app);
-                    mark_clean_shutdown();
+                    crate::diagnostics::mark_clean_shutdown();
                     app.exit(0);
                 });
             }),

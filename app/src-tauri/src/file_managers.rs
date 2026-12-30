@@ -95,7 +95,7 @@ fn open_folder_impl(
     if open_with_file_manager(&manager, &path, behavior == "new_window") {
         return Ok(());
     }
-    crate::open_local_path(&path)
+    crate::desktop_shell::open_local_path(&path)
 }
 
 fn default_id() -> String {

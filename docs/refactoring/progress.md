@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** platform gate 1, then M07.
+**Next step:** M08.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -13,7 +13,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M04 | Verified | The commit that adds `app_settings.rs`, and the fixes after it |
 | M05 | Verified | The commit that adds `sign_in.rs`, and the fix after it |
 | M06 | Verified | The commit that adds `remotes.rs`, and the fixes after it |
-| M07–M20 | Not started | |
+| M07 | Verified | The commit that adds `notices.rs`, and the fixes after it |
+| M08–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -125,6 +126,19 @@ client was stored as `custom`. Setup was checked in the default file, not in the
 Creating, editing and storage use now return a `Failure`. 12 functions still return rclone's text.
 Not run: signing in, or pairing two real accounts. Windows and macOS (platform gate 1).
 Next: platform gate 1, then M07.
+
+## M07, verified, 30 December 2026
+
+Changed: 60 items and 4 tests moved from `lib.rs` to `notices.rs`, `diagnostics.rs`, `browser_memory.rs`,
+`config_sync.rs` and `desktop_shell.rs`, and the license commands to `license.rs`. `json_file.rs` replaces six copies of
+the code that replaces a JSON file. Every change to the browser memory now holds its lock, also renaming and deleting a
+remote.
+Checks: full gate passes. A script compared every moved item. New tests for the notice history, crash detection and web
+addresses. Not a Compare module: the rewritten functions were read against the old ones.
+Changed on purpose: **Open in web** reads the known configuration file. It started rclone on the UI thread before.
+Bugs: two more fixed after the move, see the commits.
+Not run: a real report, notice or sync, because they reach servers. Windows and macOS after platform gate 1.
+Next: M08.
 
 ## Open bugs
 

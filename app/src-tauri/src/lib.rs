@@ -6,7 +6,6 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 #[cfg(not(target_os = "linux"))]
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -17,16 +16,22 @@ use tauri::{LogicalPosition, LogicalSize};
 
 mod app_settings;
 mod app_state;
+mod browser_memory;
 mod build_info;
 mod child_process;
 mod config_bundle;
+mod config_sync;
+mod desktop_shell;
+mod diagnostics;
 mod file_managers;
 mod google_accounts;
 mod icloud_accounts;
+mod json_file;
 mod license;
 #[cfg(target_os = "linux")]
 mod linux_tray;
 mod mount_settings;
+mod notices;
 mod oauth_clients;
 mod paths;
 mod platform;
@@ -49,30 +54,21 @@ use app_state::{
     append_rclone_log, run_on_main_async, AppState, CacheState, FileEntry, Remote, WindowAnchor,
     WindowLayoutRequest,
 };
-use build_info::{build_id, build_revision, BUILD_CHANNEL};
+use browser_memory::cached_selection_index;
+use build_info::build_id;
 use child_process::Command;
+use desktop_shell::open_local_path;
+use diagnostics::{begin_runtime_log_session, install_panic_log, mark_clean_shutdown};
 use icloud_accounts::share_icloud_session;
+use json_file::write_json;
 use mount_settings::{mount_settings, split_shell_words};
-use paths::{
-    app_config_path, home_relative, mount_slug, mountlet_config_dir, mountlet_state_dir,
-    offline_root, user_path,
-};
+use paths::{home_relative, mount_slug, mountlet_config_dir, mountlet_state_dir, offline_root};
 use rclone_config::{default_rclone_config_path, parse_rclone_config, rclone_section_value};
 use rclone_messages::{Failure, FailureKind};
 use rclone_process::find_rclone;
-use redaction::redact_sensitive_text;
 use remote_paths::{checked_remote_path, path_is_mounted, remote_mount_path, remote_source};
-use remotes::{configured_remotes, discover_state, refresh_remote_state};
+use remotes::{configured_remotes, discover_state};
 use work_area::WorkArea;
-
-const RUNTIME_SESSION_MARKER: &str = "Mountlet Rust runtime started";
-
-#[derive(Clone, Serialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct ConfigSyncStatus {
-    local_changed: bool,
-    remote_changed: bool,
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,22 +93,6 @@ struct RemoteMetadataEntry {
     path: String,
     size: u64,
     modified: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct NoticeView {
-    key: String,
-    title: String,
-    message: String,
-    level: String,
-    url: String,
-    seen: bool,
-    deletable: bool,
-    received_at: i64,
-    updated_at: String,
-    critical: bool,
-    archived: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -200,281 +180,12 @@ const PANEL_ICON_MARGIN: f64 = 8.0;
 const DEFAULT_TRAY_ICON_SIZE: f64 = 24.0;
 const PROGRAMMATIC_MOVE_GRACE: Duration = Duration::from_millis(400);
 const TRAY_ACTIVATE_DEBOUNCE: Duration = Duration::from_millis(280);
-static BROWSER_MEMORY_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeLayoutEvent {
     browser_side: String,
     browser_inner_height: f64,
-}
-
-fn notice_state_path() -> Option<PathBuf> {
-    mountlet_state_dir().map(|directory| directory.join(format!("notices-{BUILD_CHANNEL}.json")))
-}
-
-fn load_notice_state() -> Result<(PathBuf, serde_json::Value), String> {
-    let path = notice_state_path().ok_or("Mountlet state directory is unavailable")?;
-    let mut value = fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(|| serde_json::json!({"seen": {}, "deleted": {}, "history": {}}));
-    if let Some(object) = value.as_object_mut() {
-        if !object.contains_key("seen")
-            && !object.contains_key("deleted")
-            && !object.contains_key("history")
-        {
-            let legacy_seen = serde_json::Value::Object(std::mem::take(object));
-            value = serde_json::json!({"seen": legacy_seen, "deleted": {}, "history": {}});
-        } else {
-            for group in ["seen", "deleted", "history"] {
-                if !object.get(group).is_some_and(serde_json::Value::is_object) {
-                    object.insert(group.to_string(), serde_json::json!({}));
-                }
-            }
-        }
-    } else {
-        value = serde_json::json!({"seen": {}, "deleted": {}, "history": {}});
-    }
-    Ok((path, value))
-}
-
-fn save_notice_state(path: &Path, value: &serde_json::Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let temporary = path.with_extension("tmp");
-    fs::write(
-        &temporary,
-        serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    fs::rename(temporary, path).map_err(|error| error.to_string())
-}
-
-fn notice_time(value: Option<&serde_json::Value>) -> Option<f64> {
-    let value = value?;
-    if let Some(number) = value.as_f64() {
-        return Some(number);
-    }
-    let text = value.as_str()?.trim();
-    text.parse::<f64>().ok().or_else(|| {
-        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
-            .ok()
-            .map(|value| value.unix_timestamp() as f64)
-    })
-}
-
-fn notice_text(value: Option<&serde_json::Value>, fallback: &str) -> String {
-    match value {
-        Some(serde_json::Value::String(value)) => value.trim().to_string(),
-        Some(serde_json::Value::Number(value)) => value.to_string(),
-        Some(serde_json::Value::Bool(value)) => value.to_string(),
-        _ => fallback.to_string(),
-    }
-}
-
-fn fetch_and_remember_notices() -> Result<Vec<NoticeView>, String> {
-    let endpoint = env::var("MOUNTLET_NOTICE_API_URL")
-        .unwrap_or_else(|_| "https://mountlet.app/api/notices".into());
-    let response: serde_json::Value = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|error| error.to_string())?
-        .get(endpoint.trim_end_matches('/'))
-        .query(&[
-            ("appVersion", env!("CARGO_PKG_VERSION")),
-            ("buildChannel", BUILD_CHANNEL),
-            ("buildId", &build_id()),
-        ])
-        .header("Accept", "application/json")
-        .header(
-            "User-Agent",
-            format!("Mountlet/{}", env!("CARGO_PKG_VERSION")),
-        )
-        .send()
-        .map_err(|error| format!("Could not reach the notice server: {error}"))?
-        .error_for_status()
-        .map_err(|error| error.to_string())?
-        .json()
-        .map_err(|_| "The notice server returned invalid data.".to_string())?;
-    let (path, mut state) = load_notice_state()?;
-    let now = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    let state_object = state.as_object_mut().ok_or("Invalid notice state")?;
-    let history = state_object
-        .entry("history")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-        .ok_or("Invalid notice history")?;
-    let mut fetched_keys = Vec::new();
-    for raw in response
-        .get("notices")
-        .and_then(|value| value.as_array())
-        .into_iter()
-        .flatten()
-    {
-        let Some(object) = raw.as_object() else {
-            continue;
-        };
-        let id = object
-            .get("id")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .trim();
-        let title = object
-            .get("title")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .trim();
-        let message = object
-            .get("message")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .trim();
-        if id.is_empty() || title.is_empty() || message.is_empty() {
-            continue;
-        }
-        let archived = object
-            .get("archived")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-            || object
-                .get("status")
-                .and_then(|value| value.as_str())
-                .is_some_and(|value| value.eq_ignore_ascii_case("archived"));
-        let current = now as f64;
-        if !archived
-            && (notice_time(object.get("startsAt").or_else(|| object.get("starts_at")))
-                .is_some_and(|value| current < value)
-                || notice_time(object.get("endsAt").or_else(|| object.get("ends_at")))
-                    .is_some_and(|value| current > value))
-        {
-            continue;
-        }
-        let version = notice_text(object.get("version"), "1");
-        let key = format!("{id}:{version}");
-        let received = history
-            .values()
-            .find(|value| value.get("id").and_then(|value| value.as_str()) == Some(id))
-            .and_then(|value| value.get("receivedAt"))
-            .and_then(|value| value.as_i64())
-            .unwrap_or(now);
-        history.retain(|_, value| value.get("id").and_then(|value| value.as_str()) != Some(id));
-        let mut remembered = raw.clone();
-        let level = object
-            .get("level")
-            .and_then(|value| value.as_str())
-            .unwrap_or("info")
-            .to_ascii_lowercase();
-        remembered["level"] = serde_json::json!(if matches!(
-            level.as_str(),
-            "info" | "important" | "critical"
-        ) {
-            level.as_str()
-        } else {
-            "info"
-        });
-        remembered["type"] = serde_json::json!(object
-            .get("type")
-            .and_then(|value| value.as_str())
-            .unwrap_or("general")
-            .to_ascii_lowercase());
-        remembered["version"] = serde_json::json!(version);
-        remembered["archived"] = serde_json::json!(archived);
-        remembered["receivedAt"] = serde_json::json!(received);
-        history.insert(key.clone(), remembered);
-        fetched_keys.push(key);
-    }
-    save_notice_state(&path, &state)?;
-    notification_history().map(|values| {
-        values
-            .into_iter()
-            .filter(|notice| fetched_keys.contains(&notice.key) && !notice.seen)
-            .collect()
-    })
-}
-
-fn browser_memory_path() -> Option<PathBuf> {
-    home_relative(&[".local", "state", "mountlet", "browser.json"])
-}
-
-fn browser_memory() -> serde_json::Value {
-    let Some(path) = browser_memory_path() else {
-        return serde_json::json!({});
-    };
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(|| serde_json::json!({}))
-}
-
-fn write_browser_memory(value: &serde_json::Value) -> Result<(), String> {
-    let path = browser_memory_path().ok_or("Mountlet state directory is unavailable")?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let temporary = path.with_extension("tmp");
-    fs::write(
-        &temporary,
-        serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    fs::rename(temporary, path).map_err(|error| error.to_string())
-}
-
-fn persist_browser_memory_value(memory: serde_json::Value) -> Result<serde_json::Value, String> {
-    let _write = BROWSER_MEMORY_WRITE_LOCK
-        .lock()
-        .map_err(|_| "Browser memory lock is unavailable")?;
-    let mut current = browser_memory();
-    if !current.is_object() {
-        current = serde_json::json!({});
-    }
-    if let Some(object) = current.as_object_mut() {
-        if let Some(paths) = memory.get("paths").and_then(serde_json::Value::as_object) {
-            let current_paths = object
-                .entry("paths")
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(current_paths) = current_paths.as_object_mut() {
-                current_paths.extend(paths.clone());
-            }
-        }
-        if let Some(selections) = memory
-            .get("selections")
-            .and_then(serde_json::Value::as_object)
-        {
-            let current_selections = object
-                .entry("selections")
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(current_selections) = current_selections.as_object_mut() {
-                for (remote_id, folders) in selections {
-                    let current_remote = current_selections
-                        .entry(remote_id)
-                        .or_insert_with(|| serde_json::json!({}));
-                    if let (Some(current_remote), Some(folders)) =
-                        (current_remote.as_object_mut(), folders.as_object())
-                    {
-                        current_remote.extend(folders.clone());
-                    }
-                }
-            }
-        }
-    }
-    write_browser_memory(&current)?;
-    Ok(current)
-}
-
-fn cached_selection_index(remote_id: &str, path: &str) -> Option<usize> {
-    browser_memory()
-        .get("selections")?
-        .get(remote_id)?
-        .get(path)?
-        .get("index")?
-        .as_u64()
-        .map(|value| value as usize)
 }
 
 fn search_terms(query: &str) -> Vec<String> {
@@ -764,145 +475,6 @@ async fn start_initial_metadata_index(state: tauri::State<'_, AppState>) -> Resu
     Ok(())
 }
 
-pub(crate) fn open_local_path(path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut value = Command::new("cmd");
-        value.args(["/C", "start", ""]);
-        value
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = Command::new("open");
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let mut command = Command::new("xdg-open");
-    command
-        .arg(path)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-fn open_external_target(target: &str) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut value = Command::new("cmd");
-        value.args(["/C", "start", "", target]);
-        value
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut value = Command::new("open");
-        value.arg(target);
-        value
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut value = Command::new("xdg-open");
-        value.arg(target);
-        value
-    };
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
-fn remote_browser_url(remote: &Remote) -> Option<String> {
-    let mut base = match remote.provider.as_str() {
-        "drive" => "https://drive.google.com/drive/my-drive",
-        "gphotos" => "https://photos.google.com/",
-        "dropbox" => "https://www.dropbox.com/home",
-        "onedrive" => "https://onedrive.live.com/",
-        "box" => "https://app.box.com/files",
-        "pcloud" => "https://my.pcloud.com/",
-        "iclouddrive"
-            if rclone_section_value(&remote.id, "service").as_deref() == Some("photos") =>
-        {
-            "https://www.icloud.com/photos/"
-        }
-        "iclouddrive" => "https://www.icloud.com/iclouddrive/",
-        "koofr" => "https://app.koofr.net/",
-        "protondrive" => "https://drive.proton.me/",
-        "mega" => "https://mega.nz/fm",
-        "s3" => match rclone_section_value(&remote.id, "provider")?
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "cloudflare" => "https://dash.cloudflare.com/?to=/:account/r2",
-            "aws" => "https://console.aws.amazon.com/s3/",
-            "wasabi" => "https://console.wasabisys.com/",
-            "minio" => {
-                return rclone_section_value(&remote.id, "endpoint")
-                    .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
-            }
-            _ => return None,
-        },
-        "webdav" => {
-            let url = rclone_section_value(&remote.id, "url")?;
-            if rclone_section_value(&remote.id, "vendor")
-                .unwrap_or_default()
-                .eq_ignore_ascii_case("nextcloud")
-            {
-                return url
-                    .split("/remote.php/")
-                    .next()
-                    .map(|root| root.trim_end_matches('/').to_string());
-            }
-            return Some(url);
-        }
-        _ => return None,
-    }
-    .to_string();
-    if matches!(remote.provider.as_str(), "drive" | "gphotos") {
-        if remote.provider == "drive" {
-            if let Some(folder) = rclone_section_value(&remote.id, "root_folder_id")
-                .filter(|value| !value.is_empty())
-                .or_else(|| {
-                    rclone_section_value(&remote.id, "team_drive").filter(|value| !value.is_empty())
-                })
-            {
-                let encoded = folder
-                    .bytes()
-                    .map(|byte| match byte {
-                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                            (byte as char).to_string()
-                        }
-                        _ => format!("%{byte:02X}"),
-                    })
-                    .collect::<String>();
-                base = format!("https://drive.google.com/drive/folders/{encoded}");
-            }
-        }
-        let account = [
-            "mountlet_google_account",
-            "account",
-            "email",
-            "user",
-            "username",
-        ]
-        .iter()
-        .find_map(|key| {
-            rclone_section_value(&remote.id, key)
-                .filter(|value| value.contains('@') && !value.chars().any(char::is_whitespace))
-        })
-        .or_else(|| remote.name.contains('@').then(|| remote.name.clone()));
-        if let Some(account) = account {
-            let encoded = account
-                .bytes()
-                .map(|byte| match byte {
-                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                        (byte as char).to_string()
-                    }
-                    _ => format!("%{byte:02X}"),
-                })
-                .collect::<String>();
-            let separator = if base.contains('?') { '&' } else { '?' };
-            base = format!("{base}{separator}authuser={encoded}");
-        }
-    }
-    Some(base)
-}
-
 fn offline_records(remote_id: &str) -> serde_json::Map<String, serde_json::Value> {
     let Some(manifest_path) =
         home_relative(&[".local", "state", "mountlet", "offline_manifest.json"])
@@ -1059,7 +631,7 @@ fn update_offline_baseline(remote_id: &str, path: &str, local: &Path) -> Result<
             .map(|value| value.as_nanos().min(u64::MAX as u128) as u64)
             .unwrap_or(0)),
     );
-    save_notice_state(&manifest_path, &manifest)
+    write_json(&manifest_path, &manifest)
 }
 
 fn remove_protected_offline_records(
@@ -1496,64 +1068,6 @@ fn default_mount_flags(provider: &str) -> &'static [&'static str] {
 }
 
 #[tauri::command]
-fn rclone_output(state: tauri::State<'_, AppState>) -> String {
-    state
-        .rclone_log
-        .lock()
-        .map(|log| log.iter().cloned().collect::<Vec<_>>().join("\n"))
-        .unwrap_or_default()
-}
-
-fn app_diagnostics(window: tauri::WebviewWindow, state: tauri::State<'_, AppState>) -> String {
-    let rclone_version = state
-        .rclone
-        .as_ref()
-        .map(|binary| format!("configured ({binary})"))
-        .unwrap_or_else(|| "unavailable".into());
-    let remote_count = state
-        .remotes
-        .read()
-        .map(|remotes| remotes.len())
-        .unwrap_or(0);
-    let work_area = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .map(|monitor| {
-            let position = monitor.position();
-            let size = monitor.size();
-            let area = work_area::resolve(work_area::WorkArea {
-                x: position.x as f64,
-                y: position.y as f64,
-                width: size.width as f64,
-                height: size.height as f64,
-            });
-            format!("{},{} {}x{}", area.x, area.y, area.width, area.height)
-        })
-        .unwrap_or_else(|| "unknown".into());
-    format!(
-        "Mountlet {} (Tauri)\nPlatform: {} {}\nRust target: {}\nrclone: {}\n{}\nRemotes: {}\nConfig: {}\nMountlet config: {}\nWork area: {}\n",
-        env!("CARGO_PKG_VERSION"), env::consts::OS, env::consts::ARCH, env::consts::FAMILY,
-        rclone_version, platform::mount_driver_about_line(), remote_count,
-        state.rclone_config.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "unavailable".into()),
-        mountlet_config_dir().map(|path| path.display().to_string()).unwrap_or_else(|| "unavailable".into()), work_area,
-    )
-}
-
-#[tauri::command]
-async fn app_version() -> String {
-    if BUILD_CHANNEL == "production" && build_revision() == "local" {
-        env!("CARGO_PKG_VERSION").into()
-    } else {
-        format!(
-            "{} ({BUILD_CHANNEL} {})",
-            env!("CARGO_PKG_VERSION"),
-            build_revision()
-        )
-    }
-}
-
-#[tauri::command]
 async fn show_startup_windows(app: tauri::AppHandle) -> Result<(), String> {
     let ui = app.clone();
     run_on_main_async(app, move || {
@@ -1686,511 +1200,6 @@ fn complete_startup_smoke(
     Ok(true)
 }
 
-#[tauri::command]
-async fn clipboard_text(app: tauri::AppHandle) -> Result<String, String> {
-    #[cfg(target_os = "linux")]
-    {
-        run_on_main_async(app, || {
-            Ok(gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD)
-                .wait_for_text()
-                .map(|text| text.to_string())
-                .unwrap_or_default())
-        })
-        .await?
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = app;
-        tauri::async_runtime::spawn_blocking(read_clipboard)
-            .await
-            .map_err(|error| error.to_string())?
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn read_clipboard() -> Result<String, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let output = Command::new("pbpaste")
-            .output()
-            .map_err(|error| format!("Could not read the clipboard: {error}"))?;
-        if !output.status.success() {
-            Err("Could not read the clipboard.".into())
-        } else {
-            String::from_utf8(output.stdout)
-                .map_err(|error| format!("The clipboard does not contain text: {error}"))
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let output = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-Clipboard -Raw",
-            ])
-            .output()
-            .map_err(|error| format!("Could not read the clipboard: {error}"))?;
-        if !output.status.success() {
-            Err("Could not read the clipboard.".into())
-        } else {
-            String::from_utf8(output.stdout)
-                .map_err(|error| format!("The clipboard does not contain text: {error}"))
-        }
-    }
-}
-
-#[tauri::command]
-async fn license_default_device_label() -> String {
-    license::default_device_label()
-}
-
-fn runtime_log_path() -> Result<PathBuf, String> {
-    Ok(mountlet_state_dir()
-        .ok_or("Mountlet state directory is unavailable")?
-        .join("tauri-runtime.log"))
-}
-
-fn begin_runtime_log_session() {
-    if let Ok(path) = runtime_log_path() {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-            let timestamp = SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let _ = writeln!(
-                file,
-                "\n{RUNTIME_SESSION_MARKER}: Mountlet {} at {timestamp}\n",
-                env!("CARGO_PKG_VERSION")
-            );
-        }
-    }
-}
-
-fn current_runtime_session(text: &str) -> &str {
-    text.rfind(RUNTIME_SESSION_MARKER)
-        .map(|start| &text[start..])
-        .unwrap_or("")
-}
-
-fn previous_runtime_session(text: &str) -> &str {
-    let current_start = text.rfind(RUNTIME_SESSION_MARKER).unwrap_or(text.len());
-    let previous = &text[..current_start];
-    previous
-        .rfind(RUNTIME_SESSION_MARKER)
-        .map(|start| &previous[start..])
-        .unwrap_or("")
-}
-
-fn crash_fingerprint(text: &str) -> String {
-    let normalized = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    hex::encode(Sha256::digest(normalized.as_bytes()))
-}
-
-#[tauri::command]
-fn unreported_crash() -> Result<String, String> {
-    let text = fs::read_to_string(runtime_log_path()?).unwrap_or_default();
-    let previous = previous_runtime_session(&text);
-    let Some(marker) = previous.rfind("Unhandled Rust panic") else {
-        return Ok(String::new());
-    };
-    if previous
-        .rfind("Mountlet shutdown cleanly")
-        .is_some_and(|clean| clean > marker)
-    {
-        return Ok(String::new());
-    }
-    let crash = previous[marker..]
-        .chars()
-        .rev()
-        .take(18_000)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect::<String>();
-    let reported = mountlet_state_dir()
-        .and_then(|path| fs::read_to_string(path.join("last-crash-report.json")).ok())
-        .and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
-        .and_then(|value| {
-            value
-                .get("fingerprint")
-                .and_then(|item| item.as_str())
-                .map(str::to_string)
-        });
-    Ok(if reported.as_deref() == Some(&crash_fingerprint(&crash)) {
-        String::new()
-    } else {
-        crash
-    })
-}
-
-#[tauri::command]
-fn mark_crash_reported(crash: String) -> Result<(), String> {
-    if crash.is_empty() {
-        return Ok(());
-    }
-    let path = mountlet_state_dir()
-        .ok_or("Mountlet state directory is unavailable")?
-        .join("last-crash-report.json");
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    fs::write(path, serde_json::to_vec(&serde_json::json!({"fingerprint":crash_fingerprint(&crash),"reportedAt":SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()})).map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-async fn submit_bug_report(
-    kind: String,
-    message: String,
-    contact: String,
-    include_logs: bool,
-    crash: String,
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
-    let diagnostics = app_diagnostics(window, state.clone());
-    let rclone = if include_logs {
-        rclone_output(state)
-    } else {
-        String::new()
-    };
-    tauri::async_runtime::spawn_blocking(move || {
-        let payload = bug_report_payload(
-            &kind,
-            &message,
-            &contact,
-            include_logs,
-            &crash,
-            &diagnostics,
-            &rclone,
-        );
-        let endpoint = env::var("MOUNTLET_REPORT_API_URL")
-            .unwrap_or_else(|_| "https://mountlet.app/api/report".into());
-        let response = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|error| error.to_string())?
-            .post(endpoint)
-            .header(
-                "User-Agent",
-                format!(
-                    "Mountlet/{} (+https://mountlet.app)",
-                    env!("CARGO_PKG_VERSION")
-                ),
-            )
-            .json(&payload)
-            .send()
-            .map_err(|error| format!("Could not reach report server: {error}"))?;
-        let status = response.status();
-        let value: serde_json::Value = response
-            .json()
-            .map_err(|_| "Report server returned an invalid response.")?;
-        if !status.is_success()
-            || !value
-                .get("ok")
-                .and_then(|item| item.as_bool())
-                .unwrap_or(false)
-        {
-            return Err(value
-                .get("error")
-                .and_then(|item| item.as_str())
-                .unwrap_or("Report was not accepted.")
-                .to_string());
-        }
-        if kind == "crash" {
-            mark_crash_reported(crash)?;
-        }
-        Ok(value
-            .get("issueUrl")
-            .or_else(|| value.get("url"))
-            .and_then(|item| item.as_str())
-            .unwrap_or("")
-            .to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-fn bug_report_payload(
-    kind: &str,
-    message: &str,
-    contact: &str,
-    include_logs: bool,
-    crash: &str,
-    diagnostics: &str,
-    rclone: &str,
-) -> serde_json::Value {
-    let runtime = if crash.is_empty() {
-        let session = fs::read_to_string(runtime_log_path().unwrap_or_default())
-            .map(|text| current_runtime_session(&text).to_string())
-            .unwrap_or_default();
-        format!("{diagnostics}\nCurrent runtime session:\n{session}")
-    } else {
-        crash.into()
-    };
-    serde_json::json!({
-        "kind": if kind == "crash" { "crash" } else { "bug" },
-        "message": redact_sensitive_text(message.trim()).chars().take(8000).collect::<String>(),
-        "contact": contact.trim().chars().take(240).collect::<String>(),
-        "metadata": {"appVersion":env!("CARGO_PKG_VERSION"),"buildChannel":BUILD_CHANNEL,"buildId":build_id(),"platform":format!("{} {}",env::consts::OS,env::consts::ARCH),"rust":true,"node":env::var("HOSTNAME").unwrap_or_default(),"frozen":true},
-        "logs": if include_logs { serde_json::json!({"runtime":redact_sensitive_text(&runtime.chars().rev().take(18_000).collect::<String>().chars().rev().collect::<String>()),"rclone":redact_sensitive_text(&rclone.chars().rev().take(18_000).collect::<String>().chars().rev().collect::<String>())}) } else { serde_json::json!({}) }
-    })
-}
-
-#[tauri::command]
-fn bug_report_preview(
-    kind: String,
-    message: String,
-    contact: String,
-    include_logs: bool,
-    crash: String,
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
-    serde_json::to_string_pretty(&bug_report_payload(
-        &kind,
-        &message,
-        &contact,
-        include_logs,
-        &crash,
-        &app_diagnostics(window, state.clone()),
-        &rclone_output(state),
-    ))
-    .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-async fn license_status() -> Result<license::Status, String> {
-    // Local status evaluation can touch replicated trial files. Keep it off the
-    // WebView IPC thread so a slow disk or leftover mount cannot freeze About,
-    // Buy license, or other commands.
-    tauri::async_runtime::spawn_blocking(license::status)
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn refresh_license() -> Result<license::Status, String> {
-    tauri::async_runtime::spawn_blocking(license::refresh)
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn activate_license(key: String, device_label: String) -> Result<license::Status, String> {
-    tauri::async_runtime::spawn_blocking(move || license::activate(&key, &device_label))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn license_devices() -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(license::devices)
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn deactivate_license_device(device_id: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || license::deactivate(&device_id))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-fn notification_history() -> Result<Vec<NoticeView>, String> {
-    let (_, state) = load_notice_state()?;
-    let seen = state.get("seen").and_then(|value| value.as_object());
-    let deleted = state.get("deleted").and_then(|value| value.as_object());
-    let Some(history) = state.get("history").and_then(|value| value.as_object()) else {
-        return Ok(Vec::new());
-    };
-    let mut notices = history
-        .iter()
-        .filter_map(|(key, raw)| {
-            if deleted.is_some_and(|values| values.contains_key(key)) {
-                return None;
-            }
-            let level = raw
-                .get("level")
-                .and_then(|value| value.as_str())
-                .unwrap_or("info");
-            let notice_type = raw
-                .get("type")
-                .and_then(|value| value.as_str())
-                .unwrap_or("general");
-            let archived = raw
-                .get("archived")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false);
-            let critical = level == "critical" || notice_type == "price";
-            Some(NoticeView {
-                key: key.clone(),
-                title: raw.get("title")?.as_str()?.to_string(),
-                message: raw.get("message")?.as_str()?.to_string(),
-                level: level.to_string(),
-                url: raw
-                    .get("url")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                seen: archived || seen.is_some_and(|values| values.contains_key(key)),
-                deletable: !critical,
-                received_at: raw
-                    .get("receivedAt")
-                    .and_then(|value| value.as_i64())
-                    .unwrap_or(0),
-                updated_at: raw
-                    .get("updatedAt")
-                    .or_else(|| raw.get("updated_at"))
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                critical,
-                archived,
-            })
-        })
-        .collect::<Vec<_>>();
-    notices.sort_by_key(|notice| std::cmp::Reverse(notice.received_at));
-    Ok(notices)
-}
-
-#[tauri::command]
-async fn poll_notifications() -> Result<Vec<NoticeView>, String> {
-    tauri::async_runtime::spawn_blocking(fetch_and_remember_notices)
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-fn mark_notification_seen(key: String) -> Result<(), String> {
-    mark_notifications_seen(vec![key])
-}
-
-#[tauri::command]
-fn mark_notifications_seen(keys: Vec<String>) -> Result<(), String> {
-    let (path, mut state) = load_notice_state()?;
-    let seen = state
-        .as_object_mut()
-        .ok_or("Invalid notice state")?
-        .entry("seen")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-        .ok_or("Invalid seen notice state")?;
-    let now = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    for key in keys {
-        seen.insert(key, serde_json::json!(now));
-    }
-    save_notice_state(&path, &state)
-}
-
-#[tauri::command]
-fn delete_notification(key: String) -> Result<bool, String> {
-    let history = notification_history()?;
-    let Some(notice) = history.iter().find(|notice| notice.key == key) else {
-        return Ok(false);
-    };
-    if !notice.deletable {
-        return Ok(false);
-    }
-    let (path, mut state) = load_notice_state()?;
-    state
-        .as_object_mut()
-        .ok_or("Invalid notice state")?
-        .entry("deleted")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-        .ok_or("Invalid deleted notice state")?
-        .insert(
-            key.clone(),
-            serde_json::json!(SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()),
-        );
-    if let Some(seen) = state
-        .get_mut("seen")
-        .and_then(|value| value.as_object_mut())
-    {
-        seen.remove(&key);
-    }
-    save_notice_state(&path, &state)?;
-    Ok(true)
-}
-
-#[tauri::command]
-fn open_config_file(kind: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let path = match kind.as_str() {
-        "rclone" => state.rclone_config.clone(),
-        "app" => app_config_path(),
-        "mounts" => mountlet_config_dir().map(|path| path.join("mounts.toml")),
-        _ => None,
-    }
-    .ok_or("Configuration file is unavailable")?;
-    open_local_path(&path)
-}
-
-#[tauri::command]
-fn open_config_backup_folder() -> Result<(), String> {
-    let path = mountlet_config_dir()
-        .ok_or("Mountlet configuration directory is unavailable")?
-        .join("backups");
-    fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-    open_local_path(&path)
-}
-
-fn config_fingerprint(config: &Path) -> String {
-    let mut digest = Sha256::new();
-    let mut paths = [
-        Some(config.to_path_buf()),
-        app_config_path(),
-        mountlet_config_dir().map(|root| root.join("mounts.toml")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    if let Some(parent) = config.parent() {
-        paths.extend(
-            fs::read_dir(parent)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| {
-                            name.starts_with("client_secret") && name.ends_with(".json")
-                        })
-                }),
-        );
-    }
-    paths.sort();
-    paths.dedup();
-    for path in paths {
-        digest.update(path.to_string_lossy().as_bytes());
-        if let Ok(bytes) = fs::read(&path) {
-            digest.update(bytes);
-        }
-    }
-    hex::encode(digest.finalize())
-}
-
 fn offline_record_changed(record: &serde_json::Value, metadata: &fs::Metadata) -> bool {
     let size_changed = record
         .get("local_size")
@@ -2209,255 +1218,10 @@ fn offline_record_changed(record: &serde_json::Value, metadata: &fs::Metadata) -
             .is_some_and(|value| value != modified)
 }
 
-fn config_sync_state() -> serde_json::Value {
-    mountlet_state_dir()
-        .and_then(|root| fs::read_to_string(root.join("config-sync-state.json")).ok())
-        .and_then(|value| serde_json::from_str(&value).ok())
-        .unwrap_or_else(|| serde_json::json!({}))
-}
-
-fn save_config_sync_state(state: &serde_json::Value) -> Result<(), String> {
-    let path = mountlet_state_dir()
-        .ok_or("Mountlet state directory is unavailable")?
-        .join("config-sync-state.json");
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    fs::write(
-        path,
-        serde_json::to_vec(state).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())
-}
-
-fn record_config_sync(config: &Path, remote_signature: Option<&str>) -> Result<(), String> {
-    let mut state = serde_json::json!({"fingerprint":config_fingerprint(config)});
-    if let Some(signature) = remote_signature {
-        state["remote_signature"] = serde_json::json!(signature);
-    }
-    save_config_sync_state(&state)
-}
-
-fn remote_config_signature(rclone: &str, config: &Path, source: &str) -> Result<String, String> {
-    let output = Command::new(rclone)
-        .args(["--config"])
-        .arg(config)
-        .args(["lsjson", source, "--stat", "--hash"])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "The synced configuration metadata is invalid.".to_string())?;
-    Ok(serde_json::json!({
-        "size": value.get("Size"),
-        "modified": value.get("ModTime"),
-        "hashes": value.get("Hashes"),
-    })
-    .to_string())
-}
-
-fn config_fingerprint_changed(recorded: Option<&str>, current: &str) -> bool {
-    recorded.is_none_or(|value| value != current)
-}
-
-#[tauri::command]
-async fn config_sync_status(state: tauri::State<'_, AppState>) -> Result<ConfigSyncStatus, String> {
-    let settings = app_settings();
-    if settings.config_sync_remote.is_empty() || settings.config_sync_path.is_empty() {
-        return Ok(ConfigSyncStatus::default());
-    }
-    let config = state
-        .rclone_config
-        .clone()
-        .ok_or("rclone configuration is unavailable")?;
-    let rclone = state.rclone.clone().ok_or("rclone is unavailable")?;
-    let saved = config_sync_state();
-    let local_changed = config_fingerprint_changed(
-        saved.get("fingerprint").and_then(|value| value.as_str()),
-        &config_fingerprint(&config),
-    );
-    let previous_remote = saved
-        .get("remote_signature")
-        .and_then(|value| value.as_str())
-        .map(str::to_string);
-    let source = format!(
-        "{}:{}",
-        settings.config_sync_remote,
-        settings.config_sync_path.trim_start_matches('/')
-    );
-    let remote_signature = tauri::async_runtime::spawn_blocking(move || {
-        remote_config_signature(&rclone, &config, &source).ok()
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    let remote_changed = match (previous_remote.as_deref(), remote_signature.as_deref()) {
-        (Some(previous), Some(current)) => previous != current,
-        _ => false,
-    };
-    if previous_remote.is_none() {
-        if let Some(signature) = remote_signature {
-            let mut initialized = saved;
-            initialized["remote_signature"] = serde_json::json!(signature);
-            let _ = save_config_sync_state(&initialized);
-        }
-    }
-    Ok(ConfigSyncStatus {
-        local_changed,
-        remote_changed,
-    })
-}
-
-#[tauri::command]
-fn export_config_bundle(
-    destination: String,
-    password: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
-    let config = state
-        .rclone_config
-        .as_ref()
-        .ok_or("rclone configuration is unavailable")?;
-    config_bundle::export(&user_path(&destination)?, config, &password, false)
-        .map(|path| path.display().to_string())
-}
-
-#[tauri::command]
-fn import_config_bundle(
-    source: String,
-    password: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
-    let config = state
-        .rclone_config
-        .as_ref()
-        .ok_or("rclone configuration is unavailable")?;
-    let backup = config_bundle::import(&user_path(&source)?, config, &password)?;
-    refresh_remote_state(&state)?;
-    Ok(backup
-        .map(|path| path.display().to_string())
-        .unwrap_or_default())
-}
-
-#[tauri::command]
-async fn push_config_sync(
-    password: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    let settings = app_settings();
-    if settings.config_sync_remote.is_empty() || settings.config_sync_path.is_empty() {
-        return Err("Set a config sync remote and path in App configuration first.".into());
-    }
-    let config = state
-        .rclone_config
-        .as_ref()
-        .ok_or("rclone configuration is unavailable")?
-        .clone();
-    let rclone = state
-        .rclone
-        .as_ref()
-        .ok_or("rclone is unavailable")?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let temporary = env::temp_dir().join(format!(
-            "mountlet-config-sync-{}.mountlet",
-            std::process::id()
-        ));
-        config_bundle::export(&temporary, &config, &password, false)?;
-        let destination = format!(
-            "{}:{}",
-            settings.config_sync_remote,
-            settings.config_sync_path.trim_start_matches('/')
-        );
-        let output = Command::new(&rclone)
-            .args(["--config"])
-            .arg(&config)
-            .args(["copyto"])
-            .arg(&temporary)
-            .arg(&destination)
-            .output()
-            .map_err(|error| error.to_string())?;
-        let _ = fs::remove_file(temporary);
-        if output.status.success() {
-            let signature = remote_config_signature(&rclone, &config, &destination).ok();
-            record_config_sync(&config, signature.as_deref())?;
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-fn pull_config_sync(password: String, state: tauri::State<'_, AppState>) -> Result<String, String> {
-    let settings = app_settings();
-    if settings.config_sync_remote.is_empty() || settings.config_sync_path.is_empty() {
-        return Err("Set a config sync remote and path in App configuration first.".into());
-    }
-    let config = state
-        .rclone_config
-        .as_ref()
-        .ok_or("rclone configuration is unavailable")?
-        .clone();
-    let rclone = state.rclone.as_ref().ok_or("rclone is unavailable")?;
-    let temporary = env::temp_dir().join(format!(
-        "mountlet-config-sync-{}.mountlet",
-        std::process::id()
-    ));
-    let source = format!(
-        "{}:{}",
-        settings.config_sync_remote,
-        settings.config_sync_path.trim_start_matches('/')
-    );
-    let output = Command::new(rclone)
-        .args(["--config"])
-        .arg(&config)
-        .args(["copyto"])
-        .arg(&source)
-        .arg(&temporary)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    let backup = config_bundle::import(&temporary, &config, &password);
-    let _ = fs::remove_file(temporary);
-    let backup = backup?;
-    refresh_remote_state(&state)?;
-    let signature = remote_config_signature(rclone, &config, &source).ok();
-    record_config_sync(&config, signature.as_deref())?;
-    Ok(backup
-        .map(|path| path.display().to_string())
-        .unwrap_or_default())
-}
-
-#[tauri::command]
-async fn open_external(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("Only web links can be opened".into());
-    }
-    tauri::async_runtime::spawn_blocking(move || open_external_target(&url))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     mark_clean_shutdown();
     app.exit(0);
-}
-
-#[tauri::command]
-fn load_browser_memory() -> serde_json::Value {
-    browser_memory()
-}
-
-#[tauri::command]
-fn persist_browser_memory(memory: serde_json::Value) -> Result<serde_json::Value, String> {
-    persist_browser_memory_value(memory)
 }
 
 #[tauri::command]
@@ -3882,7 +2646,7 @@ async fn detect_remote_cache_changes(
             }
         }
         if wrote {
-            save_notice_state(&manifest_path, &manifest)?;
+            write_json(&manifest_path, &manifest)?;
         }
         Ok(changed)
     })
@@ -4182,56 +2946,6 @@ fn open_mounted_folder(request: EntryRequest) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn remember_selection(
-    request: FolderRequest,
-    index: usize,
-    item_path: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    state
-        .selections
-        .write()
-        .await
-        .insert((request.remote_id.clone(), request.path.clone()), index);
-    let _write = BROWSER_MEMORY_WRITE_LOCK
-        .lock()
-        .map_err(|_| "Browser memory lock is unavailable")?;
-    let mut memory = browser_memory();
-    if let Some(object) = memory.as_object_mut() {
-        if let Some(paths) = object
-            .entry("paths")
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()
-        {
-            paths.insert(
-                request.remote_id.clone(),
-                serde_json::json!(request.path.clone()),
-            );
-        }
-        let selections = object
-            .entry("selections")
-            .or_insert_with(|| serde_json::json!({}));
-        if let Some(folders) = selections
-            .as_object_mut()
-            .map(|map| {
-                map.entry(request.remote_id.clone())
-                    .or_insert_with(|| serde_json::json!({}))
-            })
-            .and_then(|value| value.as_object_mut())
-        {
-            folders.insert(
-                request.path,
-                serde_json::json!({
-                    "path": item_path.unwrap_or_default(),
-                    "index": index,
-                }),
-            );
-        }
-    }
-    write_browser_memory(&memory)
-}
-
-#[tauri::command]
 async fn toggle_mount(
     remote_id: String,
     state: tauri::State<'_, AppState>,
@@ -4422,7 +3136,7 @@ async fn toggle_mount(
                 let _ = fs::remove_dir(&mount_log_dir);
                 let output = output.map_err(|error| error.to_string())?;
                 if !output.status.success() {
-                    let detail = redact_sensitive_text(&format!(
+                    let detail = redaction::redact_sensitive_text(&format!(
                         "{}\n{logged}",
                         String::from_utf8_lossy(&output.stderr).trim()
                     ));
@@ -4488,20 +3202,6 @@ fn unmount_user_message(error: &str) -> String {
     } else {
         "The system could not unmount the drive. See Show rclone output for details.".into()
     }
-}
-
-#[tauri::command]
-fn open_remote_web(remote_id: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let remote = state
-        .remotes
-        .read()
-        .map_err(|_| "Remote state is unavailable")?
-        .iter()
-        .find(|remote| remote.id == remote_id)
-        .cloned()
-        .ok_or("Remote not found")?;
-    let url = remote_browser_url(&remote).ok_or("This provider has no known web interface")?;
-    open_external_target(&url)
 }
 
 #[tauri::command]
@@ -4816,81 +3516,6 @@ pub(crate) fn toggle_window_stack(app: &tauri::AppHandle) {
     } else {
         show_window_stack(app);
     }
-}
-
-fn install_panic_log() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if let Ok(path) = runtime_log_path() {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(file, "\nUnhandled Rust panic\n{info}\n");
-            }
-        }
-        previous(info);
-    }));
-}
-
-pub(crate) fn mark_clean_shutdown() {
-    if let Ok(path) = runtime_log_path() {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(file, "\nMountlet shutdown cleanly\n");
-        }
-    }
-}
-
-#[tauri::command]
-fn drag_preview_icon() -> Result<String, String> {
-    let path = mountlet_state_dir()
-        .ok_or("Mountlet state directory is unavailable")?
-        .join("drag-preview.png");
-    if !path.is_file() {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        fs::write(&path, include_bytes!("../icons/icon.png")).map_err(|error| error.to_string())?;
-    }
-    Ok(path.to_string_lossy().into_owned())
-}
-
-#[tauri::command]
-async fn check_prerequisites(
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<platform::Prerequisite>, String> {
-    let rclone = state.rclone.clone();
-    tauri::async_runtime::spawn_blocking(move || platform::check_prerequisites(rclone.as_deref()))
-        .await
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn desktop_hints() -> platform::DesktopHints {
-    platform::desktop_hints()
-}
-
-#[tauri::command]
-fn list_file_managers() -> Vec<file_managers::FileManager> {
-    file_managers::discover()
-}
-
-#[tauri::command]
-fn pick_config_bundle_path(save: bool, suggested: String) -> Option<String> {
-    platform::pick_bundle_path(save, &suggested)
-}
-
-#[tauri::command]
-fn show_desktop_notification(title: String, message: String) {
-    platform::show_desktop_notification(&title, &message);
-}
-
-#[tauri::command]
-fn file_icon_data_url(name: String, is_dir: bool) -> Option<String> {
-    platform::file_icon_data_url(&name, is_dir)
 }
 
 pub(crate) fn tray_status_tooltip(app: &tauri::AppHandle) -> String {
@@ -5306,47 +3931,47 @@ pub fn run() {
             google_accounts::reconcile_google_remotes,
             oauth_clients::oauth_client_availability,
             remote_settings::delete_remote,
-            rclone_output,
-            app_version,
+            diagnostics::rclone_output,
+            diagnostics::app_version,
             show_startup_windows,
-            clipboard_text,
-            license_default_device_label,
-            bug_report_preview,
-            submit_bug_report,
-            unreported_crash,
-            mark_crash_reported,
+            desktop_shell::clipboard_text,
+            license::license_default_device_label,
+            diagnostics::bug_report_preview,
+            diagnostics::submit_bug_report,
+            diagnostics::unreported_crash,
+            diagnostics::mark_crash_reported,
             refresh_tray_menu,
-            license_status,
-            refresh_license,
-            activate_license,
-            license_devices,
-            deactivate_license_device,
-            notification_history,
-            poll_notifications,
-            mark_notification_seen,
-            mark_notifications_seen,
-            delete_notification,
+            license::license_status,
+            license::refresh_license,
+            license::activate_license,
+            license::license_devices,
+            license::deactivate_license_device,
+            notices::notification_history,
+            notices::poll_notifications,
+            notices::mark_notification_seen,
+            notices::mark_notifications_seen,
+            notices::delete_notification,
             app_settings::load_preferences,
             app_settings::load_app_settings,
             app_settings::save_app_settings,
             app_settings::load_shortcuts,
-            open_config_file,
-            open_config_backup_folder,
-            export_config_bundle,
-            import_config_bundle,
-            push_config_sync,
-            pull_config_sync,
-            config_sync_status,
-            open_external,
+            desktop_shell::open_config_file,
+            desktop_shell::open_config_backup_folder,
+            config_sync::export_config_bundle,
+            config_sync::import_config_bundle,
+            config_sync::push_config_sync,
+            config_sync::pull_config_sync,
+            config_sync::config_sync_status,
+            desktop_shell::open_external,
             quit_app,
-            load_browser_memory,
-            persist_browser_memory,
+            browser_memory::load_browser_memory,
+            browser_memory::persist_browser_memory,
             list_folder,
             search_index,
             start_initial_metadata_index,
-            remember_selection,
+            browser_memory::remember_selection,
             toggle_mount,
-            open_remote_web,
+            desktop_shell::open_remote_web,
             sign_in::config_wizard_step,
             sign_in::reauthenticate_remote,
             set_browser_window,
@@ -5365,7 +3990,7 @@ pub fn run() {
             upload_local_paths,
             make_offline,
             materialize_entries_for_drag,
-            drag_preview_icon,
+            desktop_shell::drag_preview_icon,
             remove_offline,
             remove_all_offline,
             clear_cache,
@@ -5375,16 +4000,16 @@ pub fn run() {
             resolve_offline_conflict,
             open_entry,
             open_mounted_folder,
-            check_prerequisites,
-            desktop_hints,
+            desktop_shell::check_prerequisites,
+            desktop_shell::desktop_hints,
             sign_in::oauth_port_status,
             sign_in::terminate_oauth_rclone,
             oauth_clients::drive_oauth_sources,
-            list_file_managers,
+            desktop_shell::list_file_managers,
             sign_in::open_rclone_config_terminal,
-            pick_config_bundle_path,
-            show_desktop_notification,
-            file_icon_data_url,
+            desktop_shell::pick_config_bundle_path,
+            desktop_shell::show_desktop_notification,
+            desktop_shell::file_icon_data_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mountlet");
@@ -5530,39 +4155,12 @@ mod tests {
     }
 
     #[test]
-    fn notice_times_accept_server_numbers_and_rfc3339_strings() {
-        assert_eq!(
-            notice_time(Some(&serde_json::json!(1_800_000_000.5))),
-            Some(1_800_000_000.5)
-        );
-        assert_eq!(
-            notice_time(Some(&serde_json::json!("1970-01-01T00:00:10Z"))),
-            Some(10.0)
-        );
-        assert_eq!(notice_time(Some(&serde_json::json!(null))), None);
-    }
-
-    #[test]
     fn hide_preserves_the_native_focus_owner() {
         assert_eq!(focused_window_label(true, false), Some("browser"));
         assert_eq!(focused_window_label(false, true), Some("main"));
         assert_eq!(focused_window_label(false, false), None);
         // Defensive priority if a backend transiently reports both focused.
         assert_eq!(focused_window_label(true, true), Some("browser"));
-    }
-
-    #[test]
-    fn runtime_reports_only_the_current_rust_session() {
-        let log = "old Qt warning\nMountlet Rust runtime started: Mountlet 0.7.0 at 1\nfirst session\nMountlet shutdown cleanly\nMountlet Rust runtime started: Mountlet 0.7.0 at 2\ncurrent session\n";
-        assert_eq!(
-            current_runtime_session(log),
-            "Mountlet Rust runtime started: Mountlet 0.7.0 at 2\ncurrent session\n"
-        );
-        assert_eq!(
-            previous_runtime_session(log),
-            "Mountlet Rust runtime started: Mountlet 0.7.0 at 1\nfirst session\nMountlet shutdown cleanly\n"
-        );
-        assert!(!current_runtime_session(log).contains("Qt warning"));
     }
 
     #[test]
@@ -5620,13 +4218,6 @@ mod tests {
     }
 
     #[test]
-    fn config_sync_detects_changes_before_and_after_first_push() {
-        assert!(config_fingerprint_changed(None, "current"));
-        assert!(!config_fingerprint_changed(Some("current"), "current"));
-        assert!(config_fingerprint_changed(Some("previous"), "current"));
-    }
-
-    #[test]
     fn file_hashes_are_stable_and_content_sensitive() {
         let path = env::temp_dir().join(format!("mountlet-hash-{}", std::process::id()));
         fs::write(&path, b"one").unwrap();
@@ -5652,14 +4243,6 @@ mod tests {
         assert!(directories.contains(&ordinary_child));
 
         let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn default_license_device_label_identifies_the_machine_and_platform() {
-        let label = license::default_device_label();
-        let (machine, platform) = label.rsplit_once(" (").expect("platform suffix");
-        assert!(!machine.trim().is_empty());
-        assert!(platform.ends_with(')'));
     }
 
     #[test]

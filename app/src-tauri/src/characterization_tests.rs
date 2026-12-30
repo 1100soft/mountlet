@@ -9,6 +9,7 @@ use super::*;
 use crate::app_settings::save_app_settings_file;
 use crate::mount_settings::write_mount_settings;
 use crate::mount_settings::{remove_mount_section, save_remote_order_file, update_mount_section};
+use crate::paths::app_config_path;
 use crate::rclone_config::{read_rclone_section, write_rclone_section};
 use std::collections::HashMap;
 

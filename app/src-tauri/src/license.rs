@@ -597,6 +597,49 @@ fn host_name() -> String {
         })
         .unwrap_or_else(|| "This device".into())
 }
+#[tauri::command]
+pub(crate) async fn license_status() -> Result<Status, String> {
+    // Local status evaluation can touch replicated trial files. Keep it off the
+    // WebView IPC thread so a slow disk or leftover mount cannot freeze About,
+    // Buy license, or other commands.
+    tauri::async_runtime::spawn_blocking(status)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn refresh_license() -> Result<Status, String> {
+    tauri::async_runtime::spawn_blocking(refresh)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn activate_license(key: String, device_label: String) -> Result<Status, String> {
+    tauri::async_runtime::spawn_blocking(move || activate(&key, &device_label))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn license_devices() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(devices)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn deactivate_license_device(device_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || deactivate(&device_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn license_default_device_label() -> String {
+    default_device_label()
+}
+
 pub fn default_device_label() -> String {
     format!("{} ({})", host_name(), system_name())
 }
@@ -1144,5 +1187,13 @@ mod tests {
             "local verification waited on the network: {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn default_license_device_label_identifies_the_machine_and_platform() {
+        let label = default_device_label();
+        let (machine, platform) = label.rsplit_once(" (").expect("platform suffix");
+        assert!(!machine.trim().is_empty());
+        assert!(platform.ends_with(')'));
     }
 }

@@ -35,7 +35,8 @@ pub(crate) fn sign_in_url(account: &str) -> String {
     )
 }
 
-fn url_query_value(value: &str) -> String {
+/// Encodes a value for an address.
+pub(crate) fn url_query_value(value: &str) -> String {
     value
         .bytes()
         .map(|byte| {
