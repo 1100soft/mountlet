@@ -64,10 +64,7 @@ pub(crate) fn rclone_user_message(raw: &str) -> String {
     if raw.trim().is_empty() {
         return "The remote could not be opened.".into();
     }
-    let records = records(raw)
-        .into_iter()
-        .filter(|record| !is_usage_text(record))
-        .collect::<Vec<_>>();
+    let records = records(raw);
     if records.iter().any(|record| needs_sign_in(record)) {
         return SIGN_IN_REQUIRED.into();
     }
@@ -88,9 +85,7 @@ pub(crate) fn rclone_user_message(raw: &str) -> String {
         .iter()
         .filter(|record| !is_notice(record))
         .map(|record| without_log_prefix(record))
-        .rfind(|message| {
-            !message.is_empty() && !is_usage_text(message) && !is_daemon_status(message)
-        });
+        .rfind(|message| !message.is_empty() && !is_daemon_status(message));
     if let Some(message) = cause {
         return known_failure(message).unwrap_or(message).to_string();
     }
@@ -161,22 +156,45 @@ fn needs_sign_in(record: &str) -> bool {
 
 /// Splits output into log records.
 ///
-/// A record normally is a line. Records can also arrive joined without a line
-/// break, so a timestamp inside a line starts a new one.
-fn records(raw: &str) -> Vec<&str> {
-    let mut records = Vec::new();
+/// A record starts with a time or a level. The lines after it belong to it, for
+/// example the JSON body of a web service's answer. Command help is left out.
+fn records(raw: &str) -> Vec<String> {
+    let mut records: Vec<String> = Vec::new();
+    let mut in_help = false;
+    for line in lines(raw) {
+        let starts_record = timestamp_at(line, 0) || split_level(line).is_some();
+        // Help has no end mark. It lasts until the next record.
+        in_help = !starts_record && (in_help || starts_help(line));
+        if in_help {
+            continue;
+        }
+        match records.last_mut() {
+            Some(record) if !starts_record => {
+                record.push('\n');
+                record.push_str(line);
+            }
+            _ => records.push(line.to_string()),
+        }
+    }
+    records
+}
+
+/// Records can arrive joined without a line break, so a time inside a line
+/// starts a new one.
+fn lines(raw: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
     for line in raw.split(['\n', '\r']) {
         let mut start = 0;
         for (index, _) in line.char_indices().skip(1) {
             if timestamp_at(line, index) {
-                records.push(line[start..index].trim());
+                lines.push(line[start..index].trim());
                 start = index;
             }
         }
-        records.push(line[start..].trim());
+        lines.push(line[start..].trim());
     }
-    records.retain(|record| !record.is_empty());
-    records
+    lines.retain(|line| !line.is_empty());
+    lines
 }
 
 /// Whether rclone's log time, such as `2026/11/25 12:44:54`, starts at `index`.
@@ -234,20 +252,12 @@ fn without_log_prefix(record: &str) -> &str {
     message
 }
 
-/// Command help that rclone prints after an error.
-fn is_usage_text(record: &str) -> bool {
-    let text = record.trim().to_ascii_lowercase();
-    [
-        "usage:",
-        "flags:",
-        "use \"rclone",
-        "rclone config ",
-        "rclone [command]",
-        "-h,",
-        "--",
-    ]
-    .iter()
-    .any(|start| text.starts_with(start))
+/// Whether the command help starts here, which rclone prints after some errors.
+fn starts_help(line: &str) -> bool {
+    let text = line.to_ascii_lowercase();
+    ["usage:", "flags:", "use \"rclone"]
+        .iter()
+        .any(|start| text.starts_with(start))
 }
 
 /// Information that asks for no decision, such as the retirement of rclone's
@@ -402,6 +412,50 @@ Use "rclone help backends" for a list of supported services.
         // The line that rclone ends with, also when it logged no error before.
         let last = FOLDER_MISSING.lines().last().unwrap();
         assert!(rclone_user_message(last).ends_with("directory not found"));
+    }
+
+    /// Constructed: the message is from topic 2788 (reported). The layout with
+    /// details in the middle and the reason at the end is that of Google's client
+    /// library for errors that carry details.
+    const API_DISABLED: &str = r#"2026/12/30 21:58:17 ERROR : error listing: couldn't list directory: googleapi: Error 403: Drive API has not been used in project 123 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/drive.googleapis.com/overview?project=123 then retry.
+Details:
+[
+  {
+    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+    "reason": "SERVICE_DISABLED"
+  }
+]
+, accessNotConfigured"#;
+
+    /// Captured, with most of the flags left out: a command with an unknown flag.
+    const UNKNOWN_FLAG: &str = r#"Error: unknown flag: --badflag
+Usage:
+  rclone lsjson remote:path [flags]
+
+Flags:
+      --dirs-only               Show only directories in the listing
+  -M, --metadata                Add metadata to the listing
+
+Flags for listing directories (flag group Listing):
+      --fast-list           Use recursive list if available; uses more memory but fewer transactions
+
+Use "rclone [command] --help" for more information about a command.
+Use "rclone help flags" for to see the global flags.
+Use "rclone help backends" for a list of supported services.
+"#;
+
+    #[test]
+    fn continuation_lines_belong_to_their_record() {
+        let message = rclone_user_message(API_DISABLED);
+        assert!(
+            message.contains("has not been used in project"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn command_help_is_never_the_cause() {
+        assert_eq!(rclone_user_message(UNKNOWN_FLAG), "unknown flag: --badflag");
     }
 
     #[test]
