@@ -87,7 +87,9 @@ Checks: full gate passes. **Compare:** old and new code gave the same result for
 faults were detected.
 Changed on purpose: `mounts.toml` keys must match exactly. A key such as `order_note` counted as `order` before. Equal
 positions and new options in `rclone.conf` are now written by name, not in random order.
-Bugs: fixed, each in its own commit after the move: see `git log`. Open: numbers 4 and 9.
+Bugs: fixed, each in its own commit after the move, with a test that failed before: numbers 1, 2, 3 and 8. Also
+`rclone_section_value` looked for rclone on the `PATH` only. With the bundled rclone alone it found no options, so
+iCloud Photos was not mounted read-only and rules for Google Photos did not apply. Open: numbers 4 and 9.
 Not run: Windows and macOS tests and launches (platform gate 1). Both compile.
 Next: M05.
 
@@ -95,20 +97,17 @@ Next: M05.
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
 
-1. `save_remote_order_file` adds one more `order` line for each remote on every reorder. Mountlet reads the file
-   correctly, but it grows and is no longer valid TOML. The reorder test accepts duplicates; tighten it with the fix.
-2. `write_mount_settings` joins mount flags without quotes. Saving any remote splits a flag value that contains spaces.
-3. `shortcut_preferences` does not undo the escaping of `save_app_settings_file`: a `\` doubles on every save. A
-   shortcut with a comma loses it.
-4. `save_app_settings_file` drops unknown sections and comments from `config.toml`.
+Numbers are not used again. 1, 2, 3, 6 and 8 are fixed.
+
+4. `save_app_settings_file` drops unknown sections and comments from `config.toml`. `write_mount_settings` does the same
+   to `mounts.toml`.
 5. `renderRemoteList` replaces the focused card when a usage reply arrives, so the focus falls back to the page. Arrow
    keys still work.
-6. `png` is an unused dependency on macOS (`app/src-tauri/Cargo.toml`).
 7. `toggle_mount` deletes the error log of a mount as soon as it succeeds, but `/tmp/mountlet-mount-*/rclone.log` is
    there afterwards, and the running rclone holds it open. Two such files had grown to 29 MB. Probably rclone creates
    the file again. Decide in M10.
-8. `offline_root` in `paths.rs` does not undo the escaping of `mount_base`, so a base folder with a `\` is read with two.
-   `app_settings` reads it correctly. Fix in M04, by sharing the parser.
+9. `start_at_login.rs` writes the path of the program without quotes into the autostart entry on Linux, and without XML
+   escapes into the launch agent on macOS. A path with a space or `&` breaks the entry.
 
 ## Entry format
 
