@@ -333,13 +333,14 @@ pub(crate) fn remove_protected(
 }
 
 /// Deletes cached copies, of one remote or of all, and returns the number of records.
-/// Files that were saved for offline use stay, and so do the folders that hold them.
+/// Files stay if they were saved for offline use or have edits that are not in the
+/// cloud yet. So do the folders that hold them.
 pub(crate) fn clear_cached(remote_id: Option<&str>, folder: Option<&str>) -> Result<usize, String> {
     edit_records(remote_id, |root, records| {
         let folder = folder.unwrap_or("").trim_matches('/');
         let kept: HashSet<String> = records
             .iter()
-            .filter(|(_, record)| is_protected(record))
+            .filter(|(path, record)| is_protected(record) || has_edits(record, &root.join(path)))
             .flat_map(|(path, _)| with_parents(path))
             .collect();
         let paths = deepest_first(records, |path, _| {
@@ -410,7 +411,8 @@ fn remove_copy(root: &Path, relative: &str) -> Result<(), String> {
     }
     let target = root.join(relative);
     if target.is_dir() {
-        fs::remove_dir_all(target).map_err(|error| error.to_string())?;
+        // Fails if other programs put files there, which are nowhere else.
+        let _ = fs::remove_dir(target);
     } else if target.exists() {
         fs::remove_file(target).map_err(|error| error.to_string())?;
     }

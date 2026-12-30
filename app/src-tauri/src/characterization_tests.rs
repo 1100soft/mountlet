@@ -641,6 +641,37 @@ fn edits_survive_dragging_and_saving_offline() {
 }
 
 #[test]
+fn clearing_the_cache_keeps_what_is_not_in_the_cloud() {
+    in_private_home(
+        "clearing_the_cache_keeps_what_is_not_in_the_cloud",
+        |home| {
+            let docs = home.join("Mountlet/offline/drive/docs");
+            let names = ["edited.txt", "touched.txt", "same.txt", "sub/same.txt"];
+            for name in names {
+                write(&docs.join(name), "cloud");
+            }
+            record_download("drive", "docs", &docs, false, &HashSet::new()).unwrap();
+            append(&docs.join("edited.txt"), " and an edit");
+            // The same content with a new time is not an edit.
+            write(&docs.join("touched.txt"), "cloud");
+            // An editor can leave files that Mountlet knows nothing about.
+            write(&docs.join("sub/unknown.txt"), "new");
+
+            clear_cached(None, None).unwrap();
+            let left = names.map(|name| docs.join(name).exists());
+            assert_eq!(left, [true, false, false, false]);
+            assert!(docs.join("sub/unknown.txt").exists());
+            let records = offline_records("drive");
+            assert_eq!(
+                records.keys().collect::<Vec<_>>(),
+                ["docs", "docs/edited.txt"]
+            );
+            assert_eq!(offline_sync::edited_remotes().unwrap(), ["drive"]);
+        },
+    );
+}
+
+#[test]
 fn popup_placement_follows_the_tray_edge() {
     let size = (400.0, 600.0);
     #[rustfmt::skip]
