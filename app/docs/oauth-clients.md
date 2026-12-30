@@ -28,8 +28,8 @@ compiled into the installed build, otherwise rclone. Mountlet is marked
 unavailable when the build has no matching ID; choosing rclone explicitly never
 injects Mountlet credentials. Rclone's own default may not exist for every provider.
 Google settings has one shared client choice for Drive and Photos. Separate
-service choices and manual client IDs/secrets are under Advanced options; all
-normal service settings remain visible. Choose Mountlet, rclone, or Custom.
+service choices, manual client IDs/secrets, and Drive and Photos paths and flags
+are under Advanced options. Choose Mountlet, rclone, or Custom.
 Custom offers other Google cards with custom registrations. Missing service
 registrations can be entered through the Advanced options link. Drive uses its
 Drive client and Photos its Photos client, never the other service's token.

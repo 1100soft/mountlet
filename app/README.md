@@ -49,8 +49,8 @@ for each service. Each card icon opens that service on the web; the browser's
 icon toggle switches content while retaining each service's folder, selection,
 and cached tree. Settings uses one Google account form with shared name, account,
 sign-in method, auto-mount setting, and client category. Service icons identify
-Drive/Photos option groups. Drive/Photos client overrides, manual IDs
-and secrets are under Advanced options; normal service settings remain visible.
+Drive/Photos option groups. Drive and Photos paths, flags, client overrides,
+manual IDs and secrets are under Advanced options.
 The primary client choices are Mountlet, rclone, and Custom. Custom offers
 registrations from other Google cards, with a link to Advanced options for
 missing registrations. Each service reuses its own client, not the other service's.

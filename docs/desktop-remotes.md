@@ -96,9 +96,9 @@ OAuth providers and iCloud without dumping reconnect command text into the
 browser status line.
 
 **Owners.** Frontend translation and OAuth membership in
-`app/src/remote_auth.ts` (`describeRemoteFailure`); Rust translation and stream
-capture in `app/src-tauri/src/lib.rs` (`rclone_user_message`,
-`icloud_access_message`, `capture_rclone`); UI wiring in `app/src/main.ts`,
+`app/src/remote_auth.ts` (`describeRemoteFailure`); Rust translation in
+`app/src-tauri/src/rclone_messages.rs`; stream capture in
+`app/src-tauri/src/lib.rs` (`capture_rclone`); UI wiring in `app/src/main.ts`,
 `app/src/dialogs.ts`, and `app/src/backend.ts`.
 
 **Invariants.**
@@ -182,12 +182,6 @@ and overrides are secondary and were crowding the primary form.
 `app/src/remote_dialog_smoke.ts`; release checklist in `app/docs/RELEASE.md`.
 
 ## Findings (not decisions)
-
-`app/DEVELOPMENT.md`, `app/README.md`, and the Google section of
-`app/docs/oauth-clients.md` still say ordinary Google service fields remain
-visible outside Advanced. That wording predates the accepted Advanced placement
-above and should be reconciled in ordinary documentation follow-up; it is not
-re-opened here.
 
 Service-specific iCloud Drive/Photos icons are presentation only and do not
 change remote identity or pairing rules.

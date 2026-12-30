@@ -7,6 +7,7 @@
 
 # Architecture
 
+- Code map: [docs/architecture.md](docs/architecture.md)
 - Release/CI pipeline: [docs/ci.md](docs/ci.md)
 - Desktop remote pairing, sign-in, and refresh: [docs/desktop-remotes.md](docs/desktop-remotes.md)
 - Desktop regression invariants: [app/DEVELOPMENT.md](app/DEVELOPMENT.md)

@@ -2,13 +2,14 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** start M02: move the rclone message translation to its own file.
+**Next step:** the user reviews the style of `rclone_messages.rs`. Then start M03.
 
 | Module | Status | Commit |
 | --- | --- | --- |
 | M00 | Verified | The commit that adds `app/scripts/gate.mjs` |
 | M01 | Verified | The commit that adds `app/scripts/test-preview.mjs` |
-| M02–M20 | Not started | |
+| M02 | Verified, style not yet accepted | The commit that adds `rclone_messages.rs` |
+| M03–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -41,6 +42,16 @@ pages now run at once, and such a failure lists the native calls made so far. `l
 Bugs: open, all older than this work; see [Open bugs](#open-bugs).
 Next: M02.
 
+## M02, verified, 30 December 2026
+
+Changed: 11 functions moved from `lib.rs` to `rclone_messages.rs`, then simplified and annotated. `lib.rs` is 326 lines
+shorter. Added the code map and `docs/history/`. Corrected the Google wording in three documents.
+Checks: full gate passes, same 51 Rust tests. Old and new code gave the same result for 3 million generated logs that
+together produce every message; four inserted faults were detected.
+Bugs: open, number 7 in [Open bugs](#open-bugs). It is older than this work and was kept as it is.
+Kept in `lib.rs`: `unmount_user_message`, which reads the process state. It moves with the mounts in M10.
+Next: M03, after the style is accepted.
+
 ## Open bugs
 
 Fix these after the refactoring, each in its own commit with a test.
@@ -54,6 +65,8 @@ Fix these after the refactoring, each in its own commit with a test.
 5. `renderRemoteList` replaces the focused card when a usage reply arrives, so the focus falls back to the page. Arrow
    keys still work.
 6. `png` is an unused dependency on macOS (`app/src-tauri/Cargo.toml`).
+7. rclone writes `ERROR :` with a space, but `without_log_prefix` in `rclone_messages.rs` expects `ERROR:`. Some messages
+   therefore start with "ERROR : ".
 
 ## Entry format
 

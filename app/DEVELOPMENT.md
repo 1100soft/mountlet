@@ -28,8 +28,9 @@ Refactoring is not a reason to weaken a behavior reproduced by the current app.
 - Google configuration is a single account form, not service pages. Persist the
   shared client category separately from advanced service overrides. Reuse maps
   each service to its matching registration and never copies OAuth tokens.
-  Keep regular service fields visible. Only per-service client overrides and
-  manual credentials belong under Advanced options. The primary categories are
+  Name, account, sign-in method, auto-mount and client category are always
+  visible. Drive and Photos paths, flags and client overrides belong under
+  Advanced options. The primary categories are
   Mountlet, rclone, and Custom; Custom offers other cards with custom clients,
   including partially configured cards, and directs missing clients to Advanced.
   Preserve reuse provenance without rotating registrations on unrelated edits.

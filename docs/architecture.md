@@ -1,0 +1,62 @@
+# Code map
+
+Where to find things. Rules that a change must respect are in [DEVELOPMENT.md](../app/DEVELOPMENT.md) and
+[desktop-remotes.md](desktop-remotes.md). Each file starts with a comment about what it owns, once the
+[refactoring](refactoring/README.md) has reached it. Those files are marked with ✓.
+
+## How the parts connect
+
+```text
+app/src (TypeScript, one page in two windows)
+   │  commands and events, all in backend.ts
+app/src-tauri/src (Rust)
+   │  processes, files, network
+rclone · Mountlet's own files · mounts · website API (functions/)
+```
+
+- Rust owns credentials, rclone processes, files and native windows. Secrets do not cross into the page.
+- The main window and the detached browser load the same page. `?browser` selects the browser. They synchronize
+  through events, not shared memory.
+- A new command needs three edits: the `#[tauri::command]` function, its line in `generate_handler!`, and a wrapper in
+  `backend.ts`. `npm test` fails if they disagree.
+
+## Rust: `app/src-tauri/src`
+
+| File | Owns |
+| --- | --- |
+| `lib.rs` | Everything not listed below: state, settings, remotes, folders, search, offline files, mounts, windows, startup. Being divided |
+| `main.rs` | Command line options before the app starts |
+| `rclone_messages.rs` ✓ | What a person reads when rclone fails |
+| `child_process.rs` | Starting background programs without a console window on Windows |
+| `config_bundle.rs` | Encrypted `.mountlet` export and import |
+| `file_managers.rs` | Finding file managers and opening folders in them |
+| `license.rs` | Trial, activation, renewal and their stored files |
+| `linux_tray.rs` | Tray icon and menu on Linux. Windows and macOS are in `lib.rs` |
+| `platform.rs` | System checks and dialogs: prerequisites, Wayland, sign-in port, notifications, file icons |
+| `work_area.rs` | Usable screen area without panels |
+| `characterization_tests.rs` ✓ | Exact file formats and popup placement, as tests |
+
+## Frontend: `app/src`
+
+| File | Owns |
+| --- | --- |
+| `main.ts` | Everything not listed below: state, both panes, search, keyboard, startup. Will be divided |
+| `backend.ts` | Every command and event. Returns sample data in a plain browser |
+| `model.ts` | Shared types and small formatters |
+| `add_remote_dialog.ts` | The form for creating and editing a remote |
+| `google_account_dialog.ts` | The shared settings form for a Google account |
+| `google_remotes.ts` | Which remotes share one card |
+| `remote_auth.ts` | OAuth client choices, and the frontend half of `rclone_messages.rs` |
+| `dialogs.ts` | Dialog frame, focus trap, confirm and prompt, scaled menus |
+| `settings_dialog.ts`, `shortcuts_dialog.ts` | Their dialogs |
+| `shortcuts.ts` | The one list of keyboard shortcuts, and matching |
+| `geometry.ts` | Sizes at each zoom step |
+| `icons.ts` | Provider, action and file icons |
+| `license_startup.ts`, `license_key_paste.ts` | Renewal at launch; pasting a key |
+| `remote_dialog_smoke.ts` | Dialog checks used by the startup smoke |
+
+## Checks
+
+`app/scripts/gate.mjs` runs all app checks. See
+[Local checks on Linux](../app/DEVELOPMENT.md#local-checks-on-linux). Website checks are separate:
+[web/README.md](../web/README.md).
