@@ -15,9 +15,11 @@ use crate::folders::EntryRequest;
 use crate::mount_settings::{mount_settings, split_shell_words};
 use crate::rclone_config::read_rclone_section;
 use crate::rclone_messages::Failure;
-use crate::remote_paths::{path_is_mounted, remote_mount_path, remote_source};
+use crate::remote_paths::{local_path, path_is_mounted, remote_mount_path, remote_source};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(not(target_os = "windows"), test))]
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Mounts a remote, or releases it if it is mounted. Returns whether it is mounted
@@ -530,16 +532,14 @@ fn cleanup_directories(root: &Path, is_mounted: impl Fn(&Path) -> bool) -> Vec<P
 /// Opens a folder of a mounted remote in the file manager from the settings.
 #[tauri::command]
 pub(crate) fn open_mounted_folder(request: EntryRequest) -> Result<(), String> {
-    if request.path.split('/').any(|part| part == "..") {
-        return Err("Invalid mounted folder path.".into());
-    }
     let root = remote_mount_path(&request.remote_id)?;
+    let folder = local_path(&root, &request.path).ok_or("Invalid mounted folder path.")?;
     if !path_is_mounted(&root) {
         return Err("This remote folder is not currently mounted.".into());
     }
     let settings = app_settings();
     file_managers::open_mounted_folder(
-        &root.join(request.path),
+        &folder,
         &settings.file_manager,
         &settings.open_folder_behavior,
         settings.focus_file_manager,

@@ -6,7 +6,7 @@ use crate::child_process::Command;
 use crate::mount_settings::mount_settings;
 use crate::paths::{mount_slug, mountlet_root};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::time::Duration;
 
@@ -55,6 +55,18 @@ pub(crate) fn checked_remote_path(remote_id: &str, path: &str) -> Result<String,
     } else {
         format!("{}/{relative}", base.trim_end_matches('/'))
     })
+}
+
+/// The local file or folder for a path of a remote.
+///
+/// The path comes from the page or from the cloud. `None` if it leads out of `folder`.
+/// On Windows a file name from the cloud can do that too, such as `..\x`.
+pub(crate) fn local_path(folder: &Path, path: &str) -> Option<PathBuf> {
+    let relative = Path::new(path.trim_start_matches('/'));
+    relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| folder.join(relative))
 }
 
 /// Must return quickly: it runs for every remote, also when a mount hangs.
@@ -121,6 +133,22 @@ pub(crate) fn linux_mount_points() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_paths_stay_in_their_folder() {
+        let folder = Path::new("/mounted/drive");
+        for path in ["..", "../x", "a/../../b", "/../x"] {
+            assert_eq!(local_path(folder, path), None, "{path}");
+        }
+        assert_eq!(local_path(folder, "").unwrap(), folder);
+        // An absolute path would replace the folder.
+        assert_eq!(local_path(folder, "/etc").unwrap(), folder.join("etc"));
+        assert_eq!(local_path(folder, "a..b/c").unwrap(), folder.join("a..b/c"));
+        #[cfg(windows)]
+        for path in ["C:\\x", "C:x", "..\\x"] {
+            assert_eq!(local_path(folder, path), None, "{path}");
+        }
+    }
 
     #[test]
     fn page_cannot_leave_the_start_folder() {

@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M10.
+**Next step:** M11.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -16,7 +16,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M07 | Verified | The commit that adds `notices.rs`, and the fixes after it |
 | M08 | Verified | The commit that adds `folders.rs`, and the fixes after it |
 | M09 | Verified | The commit that adds `offline_manifest.rs`, and the fixes after it |
-| M10–M20 | Not started | |
+| M10 | Verified | The commit that adds `mounts.rs`, and the fixes after it |
+| M11–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -187,19 +188,30 @@ fixed: a path from the page could open a file outside the offline folder. Open: 
 Not run: a sync with a real service.
 Next: M10.
 
+## M10, verified, 31 December 2026
+
+Changed: mounting, releasing, flags, the cleanup at startup and `open_mounted_folder` to `mounts.rs`. `toggle_mount`
+(233 lines) became one step per function, with a version per platform where they differ.
+Checks: gate passed. Old and new `toggle_mount` and cleanup gave the same 168 lines of results, logs and rclone
+arguments for eight services, with a stand-in for rclone and real `tmpfs` mounts in a private mount namespace.
+Different on purpose: the flags are read from the configuration file in use, without starting rclone twice.
+Bugs: 7 fixed. It was worse than recorded: the command did not return until the drive was released, because the daemon
+kept the error output open. The card stayed "Working", clicks did nothing and the background sync paused. Also fixed: an
+unreadable `rclone.conf` released every drive at startup, folders beside `mounted` counted as Mountlet's, and an absolute
+path from the page could open a folder outside the drive. Open: 20.
+Not run: a mount with the real rclone, and anything on Windows and macOS beyond Clippy.
+Next: platform gate 2, then M11.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
 
-Numbers are not used again. 1, 2, 3, 6 and 8 are fixed.
+Numbers are not used again. 1, 2, 3, 6, 7 and 8 are fixed.
 
 4. `save_app_settings_file` drops unknown sections and comments from `config.toml`. `write_mount_settings` does the same
    to `mounts.toml`.
 5. `renderRemoteList` replaces the focused card when a usage reply arrives, so the focus falls back to the page. Arrow
    keys still work.
-7. `toggle_mount` deletes the error log of a mount as soon as it succeeds, but `/tmp/mountlet-mount-*/rclone.log` is
-   there afterwards, and the running rclone holds it open. Two such files had grown to 29 MB. Probably rclone creates
-   the file again. Decide in M10.
 9. `start_at_login.rs` writes the path of the program without quotes into the autostart entry on Linux, and without XML
    escapes into the launch agent on macOS. A path with a space or `&` breaks the entry.
 
@@ -227,6 +239,8 @@ Numbers are not used again. 1, 2, 3, 6 and 8 are fixed.
     edits are normally uploaded within seconds, but not without a connection. Decide whether to keep or ask.
 19. If one file cannot be synced, for example because it was deleted in the cloud by another device, the sync reports an
     error and not the conflicts of other files. The background sync tries that file again every two seconds.
+20. The daemon of a drive writes its errors to a deleted log until the drive is released. The file has no size limit, and
+    two had grown to 29 MB. `--log-file-max-size` might help. Not tried: older versions of rclone do not have it.
 
 ## Entry format
 
