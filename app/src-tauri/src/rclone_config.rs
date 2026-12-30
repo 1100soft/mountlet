@@ -7,6 +7,7 @@
 
 use crate::child_process::Command;
 use crate::paths::home_relative;
+use crate::rclone_process::find_rclone;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
@@ -109,7 +110,7 @@ pub(crate) fn read_rclone_section(
 ///
 /// Can start rclone to find the file, so do not call this on the UI thread.
 pub(crate) fn rclone_section_value(remote_id: &str, key: &str) -> Option<String> {
-    let config = rclone_config_path(&crate::find_rclone())?;
+    let config = rclone_config_path(&find_rclone())?;
     let text = fs::read_to_string(config).ok()?;
     let mut current = false;
     for line in text.lines().map(str::trim) {

@@ -33,6 +33,10 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `rclone_config.rs` ✓ | Finding, reading and editing `rclone.conf` |
 | `toml_text.rs` ✓ | The part of TOML that both settings files use, and replacing them safely |
 | `start_at_login.rs` ✓ | The entry that starts Mountlet when the person signs in |
+| `rclone_process.rs` ✓ | Finding the rclone program, running it, obscuring passwords |
+| `sign_in.rs` ✓ | Signing in again, and rclone's setup wizard |
+| `oauth_clients.rs` ✓ | Which OAuth client a remote uses, and changing it |
+| `provider_fields.rs` ✓ | Options that the settings form shows, and which are secret |
 | `redaction.rs` ✓ | Removing secrets from logs and reports |
 | `build_info.rs` ✓ | Version, channel and commit of this build |
 | `main.rs` | Command line options before the app starts |

@@ -46,8 +46,8 @@ service toggle in `app/src/main.ts`.
   while preserving the companion's `service` and unrelated settings.
 - Startup prepares companions without interactive auth (`refresh_existing =
   false`). Post-wizard success lists the remote root before calling
-  `share_icloud_session(..., true)`; a listing failure returns an
-  `icloud_access_message` and does not copy the session or clear the sign-in
+  `share_icloud_session(..., true)`; a listing failure returns one of
+  the iCloud kinds of `Failure` and does not copy the session or clear the sign-in
   prompt.
 - Photos mounts remain read-only; Drive listing refresh follows rclone's cache
   defaults.
@@ -98,7 +98,7 @@ browser status line.
 **Owners.** Classification and wording in
 `app/src-tauri/src/rclone_messages.rs` (`Failure`); OAuth membership in
 `app/src/remote_auth.ts`; stream capture in
-`app/src-tauri/src/lib.rs` (`capture_rclone`); UI wiring in `app/src/main.ts`,
+`app/src-tauri/src/rclone_process.rs` (`capture_rclone`); UI wiring in `app/src/main.ts`,
 `app/src/dialogs.ts`, and `app/src/backend.ts`.
 
 **Invariants.**

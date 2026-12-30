@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -26,12 +26,16 @@ mod license;
 #[cfg(target_os = "linux")]
 mod linux_tray;
 mod mount_settings;
+mod oauth_clients;
 mod paths;
 mod platform;
+mod provider_fields;
 mod rclone_config;
 mod rclone_messages;
+mod rclone_process;
 mod redaction;
 mod remote_paths;
+mod sign_in;
 mod start_at_login;
 #[cfg(test)]
 mod test_samples;
@@ -48,22 +52,29 @@ use mount_settings::{
     join_shell_words, mount_settings, remove_mount_section, save_remote_order_file,
     split_shell_words, update_mount_section, RemoteMountSettings,
 };
+use oauth_clients::{
+    apply_embedded_oauth_credentials, apply_oauth_credentials, embedded_oauth_credentials,
+    is_oauth_provider, oauth_client_source, oauth_client_updates, resolve_oauth_reuse,
+};
 use paths::{
     app_config_path, home_relative, mount_slug, mountlet_config_dir, mountlet_state_dir,
     offline_root, user_path,
+};
+use provider_fields::{
+    password_rclone_key, safe_rclone_keys, secret_rclone_key, SECRET_FIELD_MASK,
 };
 use rclone_config::{
     append_remote_section, default_rclone_config_path, parse_rclone_config, rclone_config_path,
     rclone_section_value, read_rclone_section, write_rclone_section, RcloneSection,
 };
-use rclone_messages::{browser_auth_line, Failure, FailureKind};
+use rclone_messages::{Failure, FailureKind};
+use rclone_process::{find_rclone, obscure_secret};
 use redaction::redact_sensitive_text;
 use remote_paths::{
     checked_remote_path, mounted_remote_names, path_is_mounted, remote_mount_path, remote_source,
 };
 use work_area::WorkArea;
 
-const SECRET_FIELD_MASK: &str = "••••••";
 const RUNTIME_SESSION_MARKER: &str = "Mountlet Rust runtime started";
 
 #[derive(Clone, Serialize, Default)]
@@ -195,25 +206,6 @@ struct SearchEntry {
     quality: String,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ConfigWizardStep {
-    state: String,
-    option: serde_json::Value,
-    error: Option<Failure>,
-    result: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ConfigWizardRequest {
-    #[serde(default)]
-    config_is_local: Option<bool>,
-    remote_id: String,
-    state: String,
-    result: String,
-}
-
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RemoteConfigData {
@@ -273,83 +265,6 @@ static BROWSER_MEMORY_WRITE_LOCK: Mutex<()> = Mutex::new(());
 struct NativeLayoutEvent {
     browser_side: String,
     browser_inner_height: f64,
-}
-
-fn find_rclone() -> String {
-    if let Some(configured) = env::var_os("RCLONE_BINARY").or_else(|| env::var_os("RCLONE_PATH")) {
-        return PathBuf::from(configured).to_string_lossy().into_owned();
-    }
-    let executable = if cfg!(target_os = "windows") {
-        "rclone.exe"
-    } else {
-        "rclone"
-    };
-    if let Ok(current) = env::current_exe() {
-        let version = env!("CARGO_PKG_VERSION");
-        let target = format!("{}-{}", env::consts::OS, env::consts::ARCH);
-        for ancestor in current.ancestors().take(6) {
-            for candidate in [
-                ancestor
-                    .join("rclone")
-                    .join(version)
-                    .join(&target)
-                    .join(executable),
-                ancestor
-                    .join("resources")
-                    .join("rclone")
-                    .join(version)
-                    .join(&target)
-                    .join(executable),
-                ancestor
-                    .join("resources")
-                    .join("vendor")
-                    .join("rclone")
-                    .join(version)
-                    .join(&target)
-                    .join(executable),
-                ancestor
-                    .join("vendor")
-                    .join("rclone")
-                    .join(version)
-                    .join(&target)
-                    .join(executable),
-                ancestor.join("vendor").join("rclone").join(executable),
-                ancestor.join(executable),
-            ] {
-                if candidate.is_file() {
-                    return prepare_bundled_rclone(&candidate)
-                        .to_string_lossy()
-                        .into_owned();
-                }
-            }
-        }
-    }
-    executable.into()
-}
-
-fn prepare_bundled_rclone(source: &Path) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        // Mount processes can outlive the UI. Run the bundled binary from an
-        // app-versioned, installer-external directory so an upgrade never has
-        // to terminate those rclone processes or overwrite their executable.
-        if let Some(root) = env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-            let destination = root
-                .join("Mountlet/runtime")
-                .join(env!("CARGO_PKG_VERSION"))
-                .join("rclone.exe");
-            if !destination.is_file() {
-                if let Some(parent) = destination.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if fs::copy(source, &destination).is_err() {
-                    return source.to_path_buf();
-                }
-            }
-            return destination;
-        }
-    }
-    source.to_path_buf()
 }
 
 fn notice_state_path() -> Option<PathBuf> {
@@ -1116,103 +1031,6 @@ fn remote_browser_url(remote: &Remote) -> Option<String> {
         }
     }
     Some(base)
-}
-
-fn safe_rclone_keys(provider: &str) -> &'static [&'static str] {
-    match provider {
-        "drive" => &[
-            "description",
-            "mountlet_google_account",
-            "client_id",
-            "client_secret",
-            "shared_with_me",
-            "root_folder_id",
-            "team_drive",
-            "scope",
-        ],
-        "gphotos" => &[
-            "description",
-            "mountlet_google_account",
-            "client_id",
-            "client_secret",
-            "read_only",
-            "read_size",
-            "include_archived",
-            "start_year",
-        ],
-        "dropbox" | "box" | "pcloud" => &["description", "client_id", "client_secret"],
-        "onedrive" => &[
-            "description",
-            "client_id",
-            "client_secret",
-            "drive_type",
-            "region",
-            "drive_id",
-        ],
-        "webdav" => &[
-            "description",
-            "url",
-            "vendor",
-            "user",
-            "pass",
-            "bearer_token",
-        ],
-        "s3" => &[
-            "description",
-            "provider",
-            "region",
-            "endpoint",
-            "env_auth",
-            "access_key_id",
-            "secret_access_key",
-            "session_token",
-            "storage_class",
-            "acl",
-        ],
-        "koofr" => &["description", "provider", "user", "password", "mountid"],
-        "protondrive" => &[
-            "description",
-            "username",
-            "password",
-            "2fa",
-            "otp_secret_key",
-            "mailbox_password",
-            "enable_caching",
-        ],
-        "iclouddrive" => &[
-            "description",
-            "service",
-            "apple_id",
-            "password",
-            "trust_token",
-            "cookies",
-        ],
-        "mega" => &["description", "user", "pass", "2fa"],
-        _ => &["description"],
-    }
-}
-
-fn secret_rclone_key(key: &str) -> bool {
-    matches!(
-        key,
-        "client_secret"
-            | "secret_access_key"
-            | "pass"
-            | "password"
-            | "otp_secret_key"
-            | "mailbox_password"
-            | "bearer_token"
-            | "session_token"
-            | "trust_token"
-            | "cookies"
-    )
-}
-
-fn password_rclone_key(key: &str) -> bool {
-    matches!(
-        key,
-        "pass" | "password" | "otp_secret_key" | "mailbox_password"
-    )
 }
 
 fn offline_records(remote_id: &str) -> serde_json::Map<String, serde_json::Value> {
@@ -2258,19 +2076,6 @@ fn load_remote_config(
             .map(|key| (*key).to_string())
             .collect(),
     })
-}
-
-fn obscure_secret(rclone: &str, value: &str) -> Result<String, String> {
-    let output = Command::new(rclone)
-        .args(["obscure", value])
-        .output()
-        .map_err(|error| error.to_string())?;
-    let obscured = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if output.status.success() && !obscured.is_empty() {
-        Ok(obscured)
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
 }
 
 fn refresh_remote_state(state: &AppState) -> Result<(), String> {
@@ -3575,216 +3380,6 @@ fn create_remote(
     )?;
     refresh_remote_state(&state)?;
     Ok(remote_id)
-}
-
-fn embedded_oauth_credentials(provider: &str) -> (Option<&'static str>, Option<&'static str>) {
-    match provider {
-        "drive" => (
-            option_env!("MOUNTLET_DRIVE_CLIENT_ID"),
-            option_env!("MOUNTLET_DRIVE_CLIENT_SECRET"),
-        ),
-        "gphotos" => (
-            option_env!("MOUNTLET_GPHOTOS_CLIENT_ID"),
-            option_env!("MOUNTLET_GPHOTOS_CLIENT_SECRET"),
-        ),
-        "dropbox" => (
-            option_env!("MOUNTLET_DROPBOX_CLIENT_ID"),
-            option_env!("MOUNTLET_DROPBOX_CLIENT_SECRET"),
-        ),
-        "onedrive" => (
-            option_env!("MOUNTLET_ONEDRIVE_CLIENT_ID"),
-            option_env!("MOUNTLET_ONEDRIVE_CLIENT_SECRET"),
-        ),
-        "box" => (
-            option_env!("MOUNTLET_BOX_CLIENT_ID"),
-            option_env!("MOUNTLET_BOX_CLIENT_SECRET"),
-        ),
-        "pcloud" => (
-            option_env!("MOUNTLET_PCLOUD_CLIENT_ID"),
-            option_env!("MOUNTLET_PCLOUD_CLIENT_SECRET"),
-        ),
-        _ => (None, None),
-    }
-}
-
-fn is_oauth_provider(provider: &str) -> bool {
-    matches!(
-        provider,
-        "drive" | "gphotos" | "dropbox" | "onedrive" | "box" | "pcloud"
-    )
-}
-
-#[tauri::command]
-fn oauth_client_availability() -> HashMap<&'static str, bool> {
-    ["drive", "gphotos", "dropbox", "onedrive", "box", "pcloud"]
-        .into_iter()
-        .map(|provider| {
-            (
-                provider,
-                embedded_oauth_credentials(provider)
-                    .0
-                    .is_some_and(|id| !id.trim().is_empty()),
-            )
-        })
-        .collect()
-}
-
-fn oauth_client_source<'a>(
-    values: &'a HashMap<String, String>,
-    embedded: (Option<&str>, Option<&str>),
-) -> &'a str {
-    if let Some(source) = values
-        .get("mountlet_oauth_client")
-        .filter(|s| matches!(s.as_str(), "mountlet" | "rclone" | "custom"))
-    {
-        return source;
-    }
-    let id = values
-        .get("client_id")
-        .map(|s| s.trim())
-        .unwrap_or_default();
-    if !id.is_empty() && embedded.0.is_some_and(|value| value.trim() == id) {
-        "mountlet"
-    } else if !id.is_empty() || values.get("client_secret").is_some_and(|s| !s.is_empty()) {
-        "custom"
-    } else {
-        "rclone"
-    }
-}
-
-fn resolve_oauth_reuse(
-    provider: &str,
-    source: &str,
-    config: &Path,
-    fields: &mut HashMap<String, String>,
-) -> Result<String, String> {
-    let Some(remote_id) = source.strip_prefix("reuse:") else {
-        return Ok(source.into());
-    };
-    if !matches!(provider, "drive" | "gphotos") {
-        return Err("Client reuse is only supported for Google services.".into());
-    }
-    let mut saved = read_rclone_section(config, remote_id)?;
-    if saved.get("type").map(String::as_str) != Some(provider) {
-        let group = saved.get("mountlet_google_group").cloned();
-        let account = google_account(&saved);
-        saved = parse_rclone_config(config)?
-            .into_iter()
-            .map(|(_, values)| values)
-            .find(|values| {
-                values.get("type").map(String::as_str) == Some(provider)
-                    && group
-                        .as_ref()
-                        .map(|group| values.get("mountlet_google_group") == Some(group))
-                        .unwrap_or_else(|| {
-                            account.as_ref().is_some_and(|account| {
-                                google_account(values).as_ref() == Some(account)
-                            })
-                        })
-            })
-            .ok_or("The selected Google account has no matching service configuration.")?;
-    }
-    for key in ["client_id", "client_secret"] {
-        fields.insert(key.into(), saved.get(key).cloned().unwrap_or_default());
-    }
-    Ok(if saved
-        .get("client_id")
-        .is_some_and(|id| !id.trim().is_empty())
-    {
-        "custom"
-    } else {
-        "rclone"
-    }
-    .into())
-}
-
-fn oauth_client_updates(
-    source: &str,
-    current: &HashMap<String, String>,
-    submitted: &HashMap<String, String>,
-    embedded: (Option<&str>, Option<&str>),
-) -> Result<HashMap<String, String>, String> {
-    let old_source = oauth_client_source(current, embedded);
-    let mut updates = HashMap::from([("mountlet_oauth_client".into(), source.into())]);
-    match source {
-        "mountlet" | "rclone" if source == old_source => {}
-        "mountlet" => {
-            let id = embedded
-                .0
-                .filter(|id| !id.trim().is_empty())
-                .ok_or("This build does not include a Mountlet client for this provider.")?;
-            updates.insert("client_id".into(), id.into());
-            updates.insert(
-                "client_secret".into(),
-                embedded.1.unwrap_or_default().into(),
-            );
-        }
-        "rclone" => {
-            updates.insert("client_id".into(), String::new());
-            updates.insert("client_secret".into(), String::new());
-        }
-        "custom" => {
-            let id = submitted
-                .get("client_id")
-                .map(|s| s.trim())
-                .unwrap_or_default();
-            if id.is_empty() {
-                return Err("Enter a custom client ID.".into());
-            }
-            let secret = submitted
-                .get("client_secret")
-                .map(String::as_str)
-                .unwrap_or_default();
-            let id_changed = current
-                .get("client_id")
-                .map(|s| s.trim())
-                .unwrap_or_default()
-                != id;
-            updates.insert("client_id".into(), id.into());
-            if !secret.is_empty() && secret != SECRET_FIELD_MASK {
-                updates.insert("client_secret".into(), secret.into());
-            } else if old_source != "custom" || id_changed {
-                updates.insert("client_secret".into(), String::new());
-            }
-        }
-        _ => return Err("Unknown OAuth client source.".into()),
-    }
-    if source != old_source
-        || ["client_id", "client_secret"].iter().any(|key| {
-            updates
-                .get(*key)
-                .is_some_and(|value| value != current.get(*key).unwrap_or(&String::new()))
-        })
-    {
-        updates.insert("token".into(), String::new());
-    }
-    Ok(updates)
-}
-
-fn apply_embedded_oauth_credentials(provider: &str, fields: &mut HashMap<String, String>) {
-    apply_oauth_credentials(fields, embedded_oauth_credentials(provider));
-}
-
-fn apply_oauth_credentials(
-    fields: &mut HashMap<String, String>,
-    credentials: (Option<&str>, Option<&str>),
-) {
-    // Credentials belong to one registration: never fill half of a custom pair.
-    if ["client_id", "client_secret"].iter().any(|key| {
-        fields
-            .get(*key)
-            .is_some_and(|value| !value.trim().is_empty())
-    }) {
-        return;
-    }
-    let Some(client_id) = credentials.0.filter(|value| !value.trim().is_empty()) else {
-        return;
-    };
-    fields.insert("client_id".into(), client_id.into());
-    fields.insert(
-        "client_secret".into(),
-        credentials.1.unwrap_or_default().into(),
-    );
 }
 
 #[tauri::command]
@@ -6190,316 +5785,6 @@ fn open_remote_web(remote_id: String, state: tauri::State<'_, AppState>) -> Resu
     open_external_target(&url)
 }
 
-fn parse_wizard_step(output: &str) -> Result<ConfigWizardStep, Failure> {
-    if output.trim().is_empty() {
-        return Ok(ConfigWizardStep {
-            state: String::new(),
-            option: serde_json::json!({}),
-            error: None,
-            result: String::new(),
-        });
-    }
-    for (offset, character) in output.char_indices() {
-        if character != '{' {
-            continue;
-        }
-        let mut values =
-            serde_json::Deserializer::from_str(&output[offset..]).into_iter::<serde_json::Value>();
-        let Some(Ok(value)) = values.next() else {
-            continue;
-        };
-        if !value.is_object() {
-            continue;
-        }
-        return Ok(ConfigWizardStep {
-            state: value
-                .get("State")
-                .and_then(|item| item.as_str())
-                .unwrap_or("")
-                .to_string(),
-            option: value
-                .get("Option")
-                .cloned()
-                .unwrap_or_else(|| serde_json::json!({})),
-            error: value
-                .get("Error")
-                .and_then(|item| item.as_str())
-                .filter(|error| !error.trim().is_empty())
-                .map(Failure::from_rclone),
-            result: value
-                .get("Result")
-                .and_then(|item| item.as_str())
-                .unwrap_or("")
-                .to_string(),
-        });
-    }
-    Err(Failure::from_rclone(output.trim()))
-}
-
-#[tauri::command]
-async fn config_wizard_step(
-    request: ConfigWizardRequest,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<ConfigWizardStep, Failure> {
-    if !state
-        .remotes
-        .read()
-        .map_err(|_| "Remote state is unavailable")?
-        .iter()
-        .any(|remote| remote.id == request.remote_id)
-    {
-        return Err("Remote not found".into());
-    }
-    let rclone = state.rclone.clone().ok_or("rclone is unavailable")?;
-    let config = state
-        .rclone_config
-        .clone()
-        .ok_or("rclone configuration is unavailable")?;
-    let app_for_wizard = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let id = request.remote_id.clone();
-        let is_icloud = read_rclone_section(&config, &id)?
-            .get("type")
-            .is_some_and(|provider| provider == "iclouddrive");
-        let output = config_wizard_output(&rclone, &config, request, Some(app_for_wizard))?;
-        if is_icloud
-            && output.status.success()
-            && parse_wizard_step(&String::from_utf8_lossy(&output.stdout))
-                .is_ok_and(|step| step.state.is_empty() && step.error.is_none())
-        {
-            // Apple accepting a verification code does not guarantee access to
-            // the cloud service. Check before copying the session or dismissing
-            // the sign-in prompt.
-            if let Err(error) = list_rclone_folder(&rclone, &config, &id, "") {
-                return Ok((output, Some(error)));
-            }
-            share_icloud_session(&config, &id, true)?;
-        }
-        Ok::<_, Failure>((output, None))
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    let (output, icloud_listing_failure) = result.inspect_err(|failure| {
-        append_rclone_log(&state, failure.log_text());
-    })?;
-    if let Some(failure) = icloud_listing_failure {
-        append_rclone_log(&state, failure.log_text());
-        return Err(failure.after_icloud_verification());
-    }
-    let combined = [
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    ]
-    .into_iter()
-    .filter(|part| !part.trim().is_empty())
-    .map(|part| part.into_owned())
-    .collect::<Vec<_>>()
-    .join("\n");
-    let step = if output.status.success() {
-        parse_wizard_step(&combined)
-    } else {
-        Err(Failure::from_rclone(combined))
-    };
-    if let Some(failure) = step.as_ref().map_or_else(Some, |step| step.error.as_ref()) {
-        // Output that is not a wizard step can repeat the settings with a token.
-        append_rclone_log(&state, redact_sensitive_text(failure.log_text()));
-    }
-    let step = step?;
-    if step.state.is_empty() && step.error.is_none() {
-        refresh_remote_state(&state)?;
-    }
-    Ok(step)
-}
-
-fn capture_rclone(
-    mut command: std::process::Command,
-    app: Option<tauri::AppHandle>,
-) -> Result<std::process::Output, String> {
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let mut stdout = child.stdout.take().ok_or("Could not read rclone output")?;
-    let stderr = child.stderr.take().ok_or("Could not read rclone errors")?;
-    let stdout_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut reader = BufReader::new(stderr);
-        let mut line = String::new();
-        let mut bytes = Vec::new();
-        let mut announced = false;
-        loop {
-            line.clear();
-            let count = reader
-                .read_line(&mut line)
-                .map_err(|error| error.to_string())?;
-            if count == 0 {
-                break;
-            }
-            if !announced && browser_auth_line(&line) {
-                announced = true;
-                if let Some(app) = &app {
-                    let _ = app.emit("browser-auth-started", ());
-                }
-            }
-            bytes.extend_from_slice(line.as_bytes());
-        }
-        Ok::<Vec<u8>, String>(bytes)
-    });
-    let status = child.wait().map_err(|error| error.to_string())?;
-    let stdout = stdout_reader
-        .join()
-        .map_err(|_| "Could not join rclone output reader")?
-        .map_err(|error| error.to_string())?;
-    let stderr = stderr_reader
-        .join()
-        .map_err(|_| "Could not join rclone error reader")??;
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
-fn config_wizard_output(
-    rclone: &str,
-    config: &Path,
-    request: ConfigWizardRequest,
-    app: Option<tauri::AppHandle>,
-) -> Result<std::process::Output, Failure> {
-    let ConfigWizardRequest {
-        remote_id,
-        state: mut wizard_state,
-        mut result,
-        config_is_local,
-    } = request;
-    let raw = read_rclone_section(config, &remote_id)?;
-    let provider = raw.get("type").map(String::as_str).unwrap_or_default();
-    let local = config_is_local.unwrap_or_else(|| {
-        raw.get("mountlet_oauth_local")
-            .is_none_or(|value| value != "false")
-    });
-    if is_oauth_provider(provider)
-        && raw
-            .get("mountlet_oauth_client")
-            .is_some_and(|source| source == "mountlet")
-        && raw.get("client_id").is_none_or(|id| id.trim().is_empty())
-    {
-        return Err("This build has no Mountlet client for this service. Choose an available client in settings.".into());
-    }
-    for _ in 0..16 {
-        let mut command = Command::new(rclone);
-        command.args(["--config"]).arg(config).args([
-            "config",
-            "update",
-            &remote_id,
-            "--non-interactive",
-        ]);
-        if !wizard_state.is_empty() {
-            command.args(["--continue", "--state", &wizard_state, "--result", &result]);
-        }
-        command.args(["config_is_local", if local { "true" } else { "false" }]);
-        let output = capture_rclone(command, app.clone())?;
-        if !output.status.success() || !is_oauth_provider(provider) {
-            return Ok(output);
-        }
-        let step = parse_wizard_step(&String::from_utf8_lossy(&output.stdout))?;
-        if step.state.is_empty() {
-            return Ok(output);
-        }
-        match automatic_oauth_answer(&raw, &step)? {
-            Some(answer) => {
-                wizard_state = step.state;
-                result = answer;
-            }
-            None => return Ok(output),
-        }
-    }
-    Err("OAuth setup did not advance. Review the selected client in settings.".into())
-}
-
-fn automatic_oauth_answer(
-    raw: &HashMap<String, String>,
-    step: &ConfigWizardStep,
-) -> Result<Option<String>, String> {
-    let name = step.option["Name"].as_str().unwrap_or_default();
-    if matches!(name, "config_shared_client_id" | "config_refresh_token") {
-        return Ok(Some("true".into()));
-    }
-    let key = match name {
-        "client_id" | "config_client_id" => "client_id",
-        "client_secret" | "config_client_secret" => "client_secret",
-        _ => return Ok(None),
-    };
-    let value = raw.get(key).cloned().unwrap_or_default();
-    if value.is_empty() && step.option["Required"].as_bool() == Some(true) {
-        return Err("The selected client is unavailable. Choose Mountlet or configure a client in settings.".into());
-    }
-    Ok(Some(value))
-}
-
-#[tauri::command]
-async fn reauthenticate_remote(
-    remote_id: String,
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), Failure> {
-    if !state
-        .remotes
-        .read()
-        .map_err(|_| "Remote state is unavailable")?
-        .iter()
-        .any(|remote| remote.id == remote_id)
-    {
-        return Err("Remote not found".into());
-    }
-    let rclone = state.rclone.clone().ok_or("rclone is unavailable")?;
-    let config = state
-        .rclone_config
-        .clone()
-        .ok_or("rclone configuration is unavailable")?;
-    append_rclone_log(&state, format!("$ rclone config reconnect {remote_id}:"));
-    tauri::async_runtime::spawn_blocking(move || {
-        let raw = read_rclone_section(&config, &remote_id)?;
-        let provider = raw.get("type").map(String::as_str).unwrap_or_default();
-        if !is_oauth_provider(provider) {
-            return Err("This service doesn't use browser sign-in. Change it from its settings instead.".into());
-        }
-        if raw.get("mountlet_oauth_client").is_some_and(|source| source == "mountlet")
-            && raw.get("client_id").is_none_or(|id| id.trim().is_empty())
-        {
-            return Err("This build has no Mountlet client for this service. Choose an available client in settings.".into());
-        }
-        let mut command = Command::new(&rclone);
-        command.args(["--config"]).arg(&config).args([
-            "config",
-            "reconnect",
-            &format!("{remote_id}:"),
-            "--auto-confirm",
-        ]);
-        let output = capture_rclone(command, Some(app))?;
-        if output.status.success() {
-            return Ok(());
-        }
-        let detail = [
-            String::from_utf8_lossy(&output.stdout).trim(),
-            String::from_utf8_lossy(&output.stderr).trim(),
-        ]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-        Err(Failure::from_rclone(detail))
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .inspect_err(|failure: &Failure| append_rclone_log(&state, failure.log_text()))
-}
-
 #[tauri::command]
 async fn set_browser_window(enabled: bool, app: tauri::AppHandle) -> Result<(), String> {
     let ui = app.clone();
@@ -6854,15 +6139,6 @@ fn drag_preview_icon() -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DriveOauthSource {
-    remote_id: String,
-    label: String,
-    drive_custom: bool,
-    photos_custom: bool,
-}
-
 #[tauri::command]
 async fn check_prerequisites(
     state: tauri::State<'_, AppState>,
@@ -6879,75 +6155,8 @@ fn desktop_hints() -> platform::DesktopHints {
 }
 
 #[tauri::command]
-fn oauth_port_status() -> platform::OauthPortStatus {
-    platform::oauth_port_status()
-}
-
-#[tauri::command]
-fn terminate_oauth_rclone() -> bool {
-    platform::oauth_port_status()
-        .rclone_pid
-        .is_some_and(platform::terminate_process_id)
-}
-
-#[tauri::command]
-fn drive_oauth_sources(state: tauri::State<'_, AppState>) -> Vec<DriveOauthSource> {
-    let Some(config) = state.rclone_config.as_ref() else {
-        return Vec::new();
-    };
-    let Ok(sections) = parse_rclone_config(config) else {
-        return Vec::new();
-    };
-    google_oauth_sources(&sections)
-}
-
-fn google_oauth_sources(sections: &[RcloneSection]) -> Vec<DriveOauthSource> {
-    let mut sources = Vec::new();
-    for (name, values) in sections {
-        if values.get("type").map(String::as_str) != Some("drive") {
-            continue;
-        }
-        let label = google_account(values).unwrap_or_else(|| name.clone());
-        let custom = |provider: &str, fields: &HashMap<String, String>| {
-            oauth_client_source(fields, embedded_oauth_credentials(provider)) == "custom"
-                && fields
-                    .get("client_id")
-                    .is_some_and(|id| !id.trim().is_empty())
-        };
-        let photos_custom = sections.iter().any(|(_, photos)| {
-            photos.get("type").map(String::as_str) == Some("gphotos")
-                && values.get("mountlet_google_group").map_or_else(
-                    || {
-                        google_account(values)
-                            .is_some_and(|account| google_account(photos) == Some(account))
-                    },
-                    |group| photos.get("mountlet_google_group") == Some(group),
-                )
-                && custom("gphotos", photos)
-        });
-        sources.push(DriveOauthSource {
-            remote_id: name.clone(),
-            label,
-            drive_custom: custom("drive", values),
-            photos_custom,
-        });
-    }
-    sources
-}
-
-#[tauri::command]
 fn list_file_managers() -> Vec<file_managers::FileManager> {
     file_managers::discover()
-}
-
-#[tauri::command]
-fn open_rclone_config_terminal(state: tauri::State<'_, AppState>) -> Result<String, String> {
-    let rclone = state.rclone.as_deref().ok_or("rclone is unavailable")?;
-    let config = state
-        .rclone_config
-        .as_ref()
-        .ok_or("rclone configuration is unavailable")?;
-    platform::open_rclone_config_terminal(rclone, config)
 }
 
 #[tauri::command]
@@ -7394,7 +6603,7 @@ pub fn run() {
             create_remote,
             ensure_google_pair,
             reconcile_google_remotes,
-            oauth_client_availability,
+            oauth_clients::oauth_client_availability,
             delete_remote,
             rclone_output,
             app_version,
@@ -7437,8 +6646,8 @@ pub fn run() {
             remember_selection,
             toggle_mount,
             open_remote_web,
-            config_wizard_step,
-            reauthenticate_remote,
+            sign_in::config_wizard_step,
+            sign_in::reauthenticate_remote,
             set_browser_window,
             set_browser_state,
             get_browser_state,
@@ -7467,11 +6676,11 @@ pub fn run() {
             open_mounted_folder,
             check_prerequisites,
             desktop_hints,
-            oauth_port_status,
-            terminate_oauth_rclone,
-            drive_oauth_sources,
+            sign_in::oauth_port_status,
+            sign_in::terminate_oauth_rclone,
+            oauth_clients::drive_oauth_sources,
             list_file_managers,
-            open_rclone_config_terminal,
+            sign_in::open_rclone_config_terminal,
             pick_config_bundle_path,
             show_desktop_notification,
             file_icon_data_url,
@@ -7485,161 +6694,6 @@ mod characterization_tests;
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "requires a local rclone executable; uses isolated paste-mode fixtures only"]
-    fn installed_rclone_oauth_skips_client_questions() {
-        let path = env::temp_dir().join(format!(
-            "mountlet-rclone-oauth-{}-{}.conf",
-            std::process::id(),
-            rand::random::<u64>()
-        ));
-        fs::write(&path, "[drive]\ntype = drive\nmountlet_oauth_client = rclone\nmountlet_oauth_local = false\n\n[photos]\ntype = gphotos\nmountlet_oauth_client = mountlet\nclient_id = fixture-client\nclient_secret = fixture-secret\nmountlet_oauth_local = false\n").unwrap();
-        for id in ["drive", "photos"] {
-            let output = config_wizard_output(
-                &find_rclone(),
-                &path,
-                ConfigWizardRequest {
-                    remote_id: id.into(),
-                    state: String::new(),
-                    result: String::new(),
-                    config_is_local: None,
-                },
-                None,
-            )
-            .unwrap();
-            assert!(output.status.success(), "rclone fixture failed");
-            let step = parse_wizard_step(&String::from_utf8_lossy(&output.stdout)).unwrap();
-            assert_eq!(step.option["Name"], "config_token", "paste-mode authentication should proceed directly to its token, not client questions");
-        }
-        assert!(!read_rclone_section(&path, "drive")
-            .unwrap()
-            .contains_key("client_id"));
-        assert_eq!(
-            read_rclone_section(&path, "photos").unwrap()["client_secret"],
-            "fixture-secret"
-        );
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn google_custom_sources_include_partial_clients_without_tokens() {
-        let section = |name: &str, provider: &str, group: &str, source: &str| {
-            (
-                name.into(),
-                HashMap::from([
-                    ("type".into(), provider.into()),
-                    ("mountlet_google_group".into(), group.into()),
-                    (
-                        "mountlet_google_account".into(),
-                        "fixture@example.com".into(),
-                    ),
-                    ("mountlet_oauth_client".into(), source.into()),
-                    ("client_id".into(), "fixture-id".into()),
-                ]),
-            )
-        };
-        let mut sections = vec![
-            section("drive", "drive", "one", "custom"),
-            section("photos", "gphotos", "one", "mountlet"),
-            section("other-photos", "gphotos", "two", "custom"),
-        ];
-        let sources = google_oauth_sources(&sections);
-        assert_eq!(sources.len(), 1);
-        assert!(sources[0].drive_custom);
-        assert!(
-            !sources[0].photos_custom,
-            "same email must not cross group boundaries"
-        );
-        sections[1]
-            .1
-            .insert("mountlet_oauth_client".into(), "custom".into());
-        assert!(google_oauth_sources(&sections)[0].photos_custom);
-        sections[0]
-            .1
-            .insert("mountlet_oauth_client".into(), "rclone".into());
-        assert!(!google_oauth_sources(&sections)[0].drive_custom);
-        assert!(google_oauth_sources(&sections)[0].photos_custom);
-    }
-
-    #[test]
-    fn oauth_wizard_uses_selected_clients_without_manual_credential_prompts() {
-        let raw = HashMap::from([
-            ("client_id".into(), "fixture-id".into()),
-            ("client_secret".into(), "fixture-secret".into()),
-        ]);
-        let step = |name: &str, required: bool| ConfigWizardStep {
-            state: "fixture".into(),
-            option: serde_json::json!({"Name":name,"Required":required}),
-            error: None,
-            result: String::new(),
-        };
-        assert_eq!(
-            automatic_oauth_answer(&raw, &step("config_shared_client_id", false))
-                .unwrap()
-                .as_deref(),
-            Some("true")
-        );
-        assert_eq!(
-            automatic_oauth_answer(&raw, &step("config_refresh_token", false))
-                .unwrap()
-                .as_deref(),
-            Some("true")
-        );
-        assert_eq!(
-            automatic_oauth_answer(&raw, &step("client_id", true))
-                .unwrap()
-                .as_deref(),
-            Some("fixture-id")
-        );
-        assert_eq!(
-            automatic_oauth_answer(&raw, &step("client_secret", false))
-                .unwrap()
-                .as_deref(),
-            Some("fixture-secret")
-        );
-        assert_eq!(
-            automatic_oauth_answer(&HashMap::new(), &step("client_secret", false))
-                .unwrap()
-                .as_deref(),
-            Some("")
-        );
-        assert!(automatic_oauth_answer(&HashMap::new(), &step("client_id", true)).is_err());
-        assert!(automatic_oauth_answer(&raw, &step("config_token", true))
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn google_account_client_reuse_resolves_each_service_independently() {
-        let path = env::temp_dir().join(format!(
-            "mountlet-google-reuse-{}-{}.conf",
-            std::process::id(),
-            rand::random::<u64>()
-        ));
-        fs::write(&path, "[drive]\ntype = drive\nmountlet_google_group = pair\nmountlet_google_account = fixture@example.com\nclient_id = drive-id\nclient_secret = drive-secret\ntoken = drive-token\n\n[unrelated-photos]\ntype = gphotos\nmountlet_google_group = other-pair\nmountlet_google_account = fixture@example.com\nclient_id = unrelated-id\n\n[photos]\ntype = gphotos\nmountlet_google_group = pair\nclient_id = photos-id\nclient_secret = photos-secret\ntoken = photos-token\n\n[default]\ntype = drive\n").unwrap();
-        for (provider, id, secret) in [
-            ("drive", "drive-id", "drive-secret"),
-            ("gphotos", "photos-id", "photos-secret"),
-        ] {
-            let mut fields = HashMap::new();
-            assert_eq!(
-                resolve_oauth_reuse(provider, "reuse:drive", &path, &mut fields).unwrap(),
-                "custom"
-            );
-            assert_eq!(fields["client_id"], id);
-            assert_eq!(fields["client_secret"], secret);
-            assert!(!fields.contains_key("token"));
-        }
-        let mut fields = HashMap::new();
-        assert_eq!(
-            resolve_oauth_reuse("drive", "reuse:default", &path, &mut fields).unwrap(),
-            "rclone"
-        );
-        assert!(fields["client_id"].is_empty());
-        assert!(resolve_oauth_reuse("dropbox", "reuse:drive", &path, &mut fields).is_err());
-        fs::remove_file(path).unwrap();
-    }
-
     #[test]
     fn automatic_google_pairing_matches_accounts_and_provisions_without_oauth() {
         let path = env::temp_dir().join(format!(
@@ -7806,133 +6860,6 @@ mod tests {
             assert!(password_rclone_key(key));
         }
     }
-    #[test]
-    fn oauth_source_changes_persist_and_reuse_only_drive_credentials() {
-        let path =
-            env::temp_dir().join(format!("mountlet-oauth-source-{}.conf", std::process::id()));
-        fs::write(&path, "[source]\ntype = drive\nclient_id = saved-id\nclient_secret = saved-secret\ntoken = old-token\n").unwrap();
-        let old = read_rclone_section(&path, "source").unwrap();
-        let mut fields = HashMap::new();
-        assert!(resolve_oauth_reuse("dropbox", "reuse:source", &path, &mut fields).is_err());
-        assert_eq!(
-            resolve_oauth_reuse("drive", "reuse:source", &path, &mut fields).unwrap(),
-            "custom"
-        );
-        assert_eq!(fields["client_secret"], "saved-secret");
-        assert!(!fields.contains_key("token"));
-        let updates = oauth_client_updates(
-            "rclone",
-            &old,
-            &HashMap::new(),
-            (Some("embedded-id"), Some("embedded-secret")),
-        )
-        .unwrap();
-        write_rclone_section(&path, "source", "source", &updates).unwrap();
-        let saved = read_rclone_section(&path, "source").unwrap();
-        assert_eq!(saved["mountlet_oauth_client"], "rclone");
-        assert_eq!(saved["type"], "drive");
-        for key in ["client_id", "client_secret", "token"] {
-            assert!(!saved.contains_key(key));
-        }
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn explicit_oauth_sources_clear_credentials_without_mixing_registrations() {
-        let embedded = (Some("mountlet-id"), Some("mountlet-secret"));
-        let current = HashMap::from([
-            ("client_id".into(), "custom-id".into()),
-            ("client_secret".into(), "custom-secret".into()),
-            ("token".into(), "old-token".into()),
-        ]);
-        assert_eq!(oauth_client_source(&current, embedded), "custom");
-        let rclone = oauth_client_updates("rclone", &current, &HashMap::new(), embedded).unwrap();
-        assert_eq!(rclone["client_id"], "");
-        assert_eq!(rclone["client_secret"], "");
-        assert_eq!(rclone["token"], "");
-        let mountlet =
-            oauth_client_updates("mountlet", &current, &HashMap::new(), embedded).unwrap();
-        assert_eq!(mountlet["client_id"], "mountlet-id");
-        assert_eq!(mountlet["client_secret"], "mountlet-secret");
-        assert_eq!(mountlet["token"], "");
-        assert!(oauth_client_updates("mountlet", &current, &HashMap::new(), (None, None)).is_err());
-        assert!(oauth_client_updates("unknown", &current, &HashMap::new(), embedded).is_err());
-        assert!(oauth_client_updates("custom", &current, &HashMap::new(), embedded).is_err());
-
-        let masked = HashMap::from([
-            ("client_id".into(), "custom-id".into()),
-            ("client_secret".into(), SECRET_FIELD_MASK.into()),
-        ]);
-        let unchanged = oauth_client_updates("custom", &current, &masked, embedded).unwrap();
-        assert!(!unchanged.contains_key("client_secret"));
-        assert!(!unchanged.contains_key("token"));
-        let mut changed = masked;
-        changed.insert("client_id".into(), "new-custom-id".into());
-        let updated = oauth_client_updates("custom", &current, &changed, embedded).unwrap();
-        assert_eq!(updated["client_secret"], "");
-        assert_eq!(updated["token"], "");
-        changed.insert("client_secret".into(), "new-secret".into());
-        assert_eq!(
-            oauth_client_updates("custom", &current, &changed, embedded).unwrap()["client_secret"],
-            "new-secret"
-        );
-    }
-
-    #[test]
-    fn existing_mountlet_clients_do_not_rotate_on_unrelated_edits() {
-        let saved = HashMap::from([
-            ("mountlet_oauth_client".into(), "mountlet".into()),
-            ("client_id".into(), "old-mountlet-id".into()),
-            ("client_secret".into(), "old-mountlet-secret".into()),
-        ]);
-        let updates = oauth_client_updates(
-            "mountlet",
-            &saved,
-            &HashMap::new(),
-            (Some("new-id"), Some("new-secret")),
-        )
-        .unwrap();
-        assert_eq!(updates.len(), 1);
-        assert_eq!(updates["mountlet_oauth_client"], "mountlet");
-        assert_eq!(
-            oauth_client_updates("mountlet", &saved, &HashMap::new(), (None, None)).unwrap(),
-            updates
-        );
-    }
-
-    #[test]
-    fn oauth_defaults_preserve_registration_boundaries() {
-        use super::apply_oauth_credentials;
-        use std::collections::HashMap;
-        for explicit in [
-            vec![("client_id", "custom")],
-            vec![("client_secret", "custom-secret")],
-            vec![("client_id", "custom"), ("client_secret", "custom-secret")],
-            vec![("client_id", "custom"), ("client_secret", "")],
-        ] {
-            let mut fields: HashMap<String, String> = explicit
-                .into_iter()
-                .map(|(key, value)| (key.into(), value.into()))
-                .collect();
-            let original = fields.clone();
-            apply_oauth_credentials(&mut fields, (Some("embedded"), Some("embedded-secret")));
-            assert_eq!(fields, original);
-        }
-        let mut fields = HashMap::from([("client_id".into(), "  ".into())]);
-        apply_oauth_credentials(&mut fields, (None, Some("orphan-secret")));
-        assert!(!fields.contains_key("client_secret"));
-        apply_oauth_credentials(&mut fields, (Some("embedded"), Some("embedded-secret")));
-        assert_eq!(fields["client_id"], "embedded");
-        assert_eq!(fields["client_secret"], "embedded-secret");
-        apply_oauth_credentials(&mut fields, (Some("other"), Some("other-secret")));
-        assert_eq!(fields["client_id"], "embedded");
-        assert_eq!(fields["client_secret"], "embedded-secret");
-        let mut public_client = HashMap::new();
-        apply_oauth_credentials(&mut public_client, (Some("public"), None));
-        assert_eq!(public_client["client_id"], "public");
-        assert_eq!(public_client["client_secret"], "");
-    }
-
     use super::*;
     use crate::test_samples::sample_state;
 

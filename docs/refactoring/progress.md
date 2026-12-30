@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M05.
+**Next step:** M06.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -11,7 +11,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M02 | Verified | The commit that adds `rclone_messages.rs`, and the six that follow it |
 | M03 | Verified | The commit that adds `app_state.rs` |
 | M04 | Verified | The commit that adds `app_settings.rs`, and the fixes after it |
-| M05–M20 | Not started | |
+| M05 | Verified | The commit that adds `sign_in.rs`, and the fix after it |
+| M06–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -93,6 +94,20 @@ iCloud Photos was not mounted read-only and rules for Google Photos did not appl
 Not run: Windows and macOS tests and launches (platform gate 1). Both compile.
 Next: M05.
 
+## M05, verified, 30 December 2026
+
+Changed: 26 items and 8 tests moved from `lib.rs` to `rclone_process.rs`, `sign_in.rs`, `oauth_clients.rs` and
+`provider_fields.rs`. `AppState` got `rclone_command` and `require_remote`, which replace repeated checks. The wizard
+command is now one background step with one place that logs. Its reply is read from standard output alone; before, a
+notice on standard error after an empty reply was reported as a failure.
+Checks: full gate passes. A script compared every moved item. One new test for the wizard reply. The rclone check that
+is ignored by default passes with rclone v1.75.0.
+Still pointing up: `sign_in.rs` uses `list_rclone_folder`, `refresh_remote_state` and `share_icloud_session` in `lib.rs`.
+Bugs: fixed after the move: `obscure_secret` put the password on the command line, where other users of the computer can
+read it, and a password that starts with `-` failed. Open: number 10.
+Not run: a real sign-in with Google, Apple or another service. Windows and macOS (platform gate 1).
+Next: M06.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
@@ -108,6 +123,9 @@ Numbers are not used again. 1, 2, 3, 6 and 8 are fixed.
    the file again. Decide in M10.
 9. `start_at_login.rs` writes the path of the program without quotes into the autostart entry on Linux, and without XML
    escapes into the launch agent on macOS. A path with a space or `&` breaks the entry.
+
+10. The wizard and `create_remote` pass passwords and client secrets to rclone as arguments, which other users of the
+    computer can read while rclone runs. rclone offers no simple other way.
 
 ## Entry format
 

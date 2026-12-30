@@ -56,6 +56,30 @@ impl AppState {
             ..Self::default()
         }
     }
+
+    /// The rclone program and its configuration file, copied for use outside the
+    /// UI thread.
+    pub(crate) fn rclone_command(&self) -> Result<(String, PathBuf), String> {
+        let rclone = self.rclone.clone().ok_or("rclone is unavailable")?;
+        let config = self
+            .rclone_config
+            .clone()
+            .ok_or("rclone configuration is unavailable")?;
+        Ok((rclone, config))
+    }
+
+    /// Commands check this before they pass an ID from the page to rclone.
+    pub(crate) fn require_remote(&self, remote_id: &str) -> Result<(), String> {
+        let remotes = self
+            .remotes
+            .read()
+            .map_err(|_| "Remote state is unavailable")?;
+        if remotes.iter().any(|remote| remote.id == remote_id) {
+            Ok(())
+        } else {
+            Err("Remote not found".into())
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
