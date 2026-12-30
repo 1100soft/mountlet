@@ -1,43 +1,9 @@
 #[cfg(not(target_os = "windows"))]
 use crate::child_process::Command;
+use crate::window_geometry::Area;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WorkArea {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl WorkArea {
-    pub(crate) fn overlaps(self, other: Self) -> bool {
-        let x = self.x.max(other.x);
-        let y = self.y.max(other.y);
-        let right = (self.x + self.width).min(other.x + other.width);
-        let bottom = (self.y + self.height).min(other.y + other.height);
-        right > x && bottom > y
-    }
-
-    pub(crate) fn intersect(self, other: Self) -> Self {
-        let x = self.x.max(other.x);
-        let y = self.y.max(other.y);
-        let right = (self.x + self.width).min(other.x + other.width);
-        let bottom = (self.y + self.height).min(other.y + other.height);
-        if right <= x || bottom <= y {
-            other
-        } else {
-            Self {
-                x,
-                y,
-                width: right - x,
-                height: bottom - y,
-            }
-        }
-    }
-}
-
-#[cfg(all(target_os = "linux", not(target_os = "android")))]
-fn x11_work_area() -> Option<WorkArea> {
+#[cfg(target_os = "linux")]
+fn x11_work_area() -> Option<Area> {
     // Wayland sessions normally expose DISPLAY for XWayland clients too. Its
     // root-window work area is not authoritative for native Wayland windows.
     if !x11_is_authoritative(
@@ -62,7 +28,7 @@ fn x11_is_authoritative(wayland: bool, display_available: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn gdk_work_area(fallback: WorkArea) -> Option<WorkArea> {
+fn gdk_work_area(fallback: Area) -> Option<Area> {
     use gdk::prelude::MonitorExt;
 
     let display = gdk::Display::default()?;
@@ -70,7 +36,7 @@ fn gdk_work_area(fallback: WorkArea) -> Option<WorkArea> {
     let center_y = (fallback.y + fallback.height / 2.0).round() as i32;
     let monitor = display.monitor_at_point(center_x, center_y)?;
     let area = monitor.workarea();
-    (area.width() > 0 && area.height() > 0).then_some(WorkArea {
+    (area.width() > 0 && area.height() > 0).then_some(Area {
         x: f64::from(area.x()),
         y: f64::from(area.y()),
         width: f64::from(area.width()),
@@ -78,14 +44,12 @@ fn gdk_work_area(fallback: WorkArea) -> Option<WorkArea> {
     })
 }
 
-pub fn resolve(fallback: WorkArea) -> WorkArea {
-    platform_work_area(fallback)
-        .map(|area| fallback.intersect(area))
-        .unwrap_or(fallback)
+pub fn resolve(fallback: Area) -> Area {
+    platform_work_area(fallback).map_or(fallback, |area| fallback.intersect(area).unwrap_or(area))
 }
 
 #[cfg(target_os = "linux")]
-fn platform_work_area(fallback: WorkArea) -> Option<WorkArea> {
+fn platform_work_area(fallback: Area) -> Option<Area> {
     if crate::platform::is_wayland() {
         gdk_work_area(fallback)
     } else {
@@ -94,7 +58,7 @@ fn platform_work_area(fallback: WorkArea) -> Option<WorkArea> {
 }
 
 #[cfg(target_os = "windows")]
-fn platform_work_area(fallback: WorkArea) -> Option<WorkArea> {
+fn platform_work_area(fallback: Area) -> Option<Area> {
     #[repr(C)]
     struct Point {
         x: i32,
@@ -146,7 +110,7 @@ fn platform_work_area(fallback: WorkArea) -> Option<WorkArea> {
     }
     let native_width = (info.monitor.right - info.monitor.left).max(1) as f64;
     let scale = native_width / fallback.width.max(1.0);
-    Some(WorkArea {
+    Some(Area {
         x: fallback.x + f64::from(info.work.left - info.monitor.left) / scale,
         y: fallback.y + f64::from(info.work.top - info.monitor.top) / scale,
         width: f64::from(info.work.right - info.work.left) / scale,
@@ -155,7 +119,7 @@ fn platform_work_area(fallback: WorkArea) -> Option<WorkArea> {
 }
 
 #[cfg(target_os = "macos")]
-fn platform_work_area(_fallback: WorkArea) -> Option<WorkArea> {
+fn platform_work_area(_fallback: Area) -> Option<Area> {
     // Finder reports the visible desktop bounds after the menu bar and Dock,
     // in the same logical coordinate system used by AppKit/Tauri.
     let output = Command::new("osascript")
@@ -176,7 +140,7 @@ fn platform_work_area(_fallback: WorkArea) -> Option<WorkArea> {
     let [left, top, right, bottom, ..] = values.as_slice() else {
         return None;
     };
-    Some(WorkArea {
+    Some(Area {
         x: *left,
         y: *top,
         width: right - left,
@@ -185,7 +149,7 @@ fn platform_work_area(_fallback: WorkArea) -> Option<WorkArea> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-fn platform_work_area(_fallback: WorkArea) -> Option<WorkArea> {
+fn platform_work_area(_fallback: Area) -> Option<Area> {
     None
 }
 
@@ -203,7 +167,7 @@ fn numbers_after(text: &str, marker: &str) -> Option<Vec<i64>> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn parse_x11_work_area(text: &str) -> Option<WorkArea> {
+fn parse_x11_work_area(text: &str) -> Option<Area> {
     let desktop = *numbers_after(text, "_NET_CURRENT_DESKTOP")?.first()? as usize;
     let values = numbers_after(text, "_NET_WORKAREA")?;
     let start = desktop.checked_mul(4)?;
@@ -211,7 +175,7 @@ fn parse_x11_work_area(text: &str) -> Option<WorkArea> {
     if slice[2] <= 0 || slice[3] <= 0 {
         return None;
     }
-    Some(WorkArea {
+    Some(Area {
         x: slice[0] as f64,
         y: slice[1] as f64,
         width: slice[2] as f64,
@@ -228,7 +192,7 @@ mod tests {
         let source = "_NET_CURRENT_DESKTOP(CARDINAL) = 1\n_NET_WORKAREA(CARDINAL) = 0, 30, 1920, 1050, 1920, 0, 1880, 1080";
         assert_eq!(
             parse_x11_work_area(source),
-            Some(WorkArea {
+            Some(Area {
                 x: 1920.0,
                 y: 0.0,
                 width: 1880.0,

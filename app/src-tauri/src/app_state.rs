@@ -128,27 +128,40 @@ pub(crate) struct CacheState {
     pub(crate) partial: bool,
 }
 
+/// The edge of the screen that holds the tray icon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// In physical pixels.
+#[derive(Clone, Copy)]
+pub(crate) struct TrayIcon {
+    pub(crate) center: (f64, f64),
+    pub(crate) size: (f64, f64),
+    /// Of the monitor that holds the icon.
+    pub(crate) scale: f64,
+}
+
 /// Where the tray icon is, and how the window was last placed beside it.
-/// Positions and sizes are physical pixels.
 #[derive(Default)]
 pub(crate) struct WindowAnchor {
-    pub(crate) physical_x: f64,
-    pub(crate) physical_y: f64,
-    pub(crate) physical_width: f64,
-    pub(crate) physical_height: f64,
-    pub(crate) scale_factor: f64,
-    /// False until the position of the icon is known.
-    pub(crate) valid: bool,
+    /// `None` until the system or a click tells where the icon is.
+    pub(crate) icon: Option<TrayIcon>,
     /// The person moved the window, so it stays there until it is shown again.
     pub(crate) user_placed: bool,
     /// Together with `ignore_moved_until`, tells Mountlet's own moves from those
     /// of the person.
     pub(crate) last_set_physical: Option<(i32, i32)>,
     pub(crate) ignore_moved_until: Option<Instant>,
-    /// Screen edge that holds the tray. Kept while `area_signature` is the same,
+    /// Screen edge that holds the tray. Kept while `edge_screen` is the same,
     /// so that the window does not jump between edges.
-    pub(crate) edge: String,
-    pub(crate) area_signature: (i64, i64, i64, i64),
+    pub(crate) edge: Option<Edge>,
+    /// The usable area for which `edge` was found.
+    pub(crate) edge_screen: [i64; 4],
 }
 
 /// Measurements of the page, in logical pixels, from which the native side

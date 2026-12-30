@@ -295,12 +295,12 @@ pub(crate) fn app_diagnostics(
         .map(|monitor| {
             let position = monitor.position();
             let size = monitor.size();
-            let area = work_area::resolve(work_area::WorkArea {
-                x: position.x as f64,
-                y: position.y as f64,
-                width: size.width as f64,
-                height: size.height as f64,
-            });
+            let area = work_area::resolve(crate::window_geometry::Area::new(
+                position.x as f64,
+                position.y as f64,
+                size.width as f64,
+                size.height as f64,
+            ));
             format!("{},{} {}x{}", area.x, area.y, area.width, area.height)
         })
         .unwrap_or_else(|| "unknown".into());

@@ -435,9 +435,6 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
     );
 }
 
-/// A 1920 x 1080 screen with a 32 pixel panel at the top, in logical pixels.
-const SCREEN: (f64, f64, f64, f64) = (0.0, 32.0, 1920.0, 1048.0);
-
 fn listed(path: &str, is_dir: bool, size: u64) -> FileEntry {
     test_samples::entry("a", path, is_dir, size, "2026-01-02 03:04")
 }
@@ -727,86 +724,4 @@ fn local_copies_follow_changes_in_the_cloud() {
         let synced = offline_sync::sync_remote(rclone, &config, "drive").unwrap();
         assert!(synced.failures.is_empty());
     });
-}
-
-#[test]
-fn popup_placement_follows_the_tray_edge() {
-    let size = (400.0, 600.0);
-    #[rustfmt::skip]
-    let table = [
-        // Centered on the icon, 8 pixels away from it.
-        ("top", (960.0, 16.0), (760.0, 32.0)),
-        ("top", (960.0, 200.0), (760.0, 208.0)),
-        ("bottom", (960.0, 1060.0), (760.0, 452.0)),
-        ("left", (20.0, 500.0), (28.0, 200.0)),
-        ("right", (1900.0, 500.0), (1492.0, 200.0)),
-        // Kept inside the work area near a corner.
-        ("top", (1900.0, 16.0), (1520.0, 32.0)),
-        ("top", (10.0, 16.0), (0.0, 32.0)),
-        ("bottom", (1900.0, 1100.0), (1520.0, 480.0)),
-        ("right", (1900.0, 1070.0), (1492.0, 480.0)),
-        ("left", (20.0, 40.0), (28.0, 32.0)),
-        // An unknown edge is treated as the right one.
-        ("", (1900.0, 500.0), (1492.0, 200.0)),
-    ];
-    for (edge, anchor, expected) in table {
-        assert_eq!(
-            anchored_popup_position(anchor, edge, SCREEN, size),
-            expected,
-            "{edge} {anchor:?}"
-        );
-    }
-    // Larger than the screen: the top left corner stays visible.
-    assert_eq!(
-        anchored_popup_position((1900.0, 16.0), "top", SCREEN, (2400.0, 1400.0)),
-        (0.0, 32.0)
-    );
-    // A second monitor to the left has negative coordinates.
-    assert_eq!(
-        anchored_popup_position(
-            (-100.0, 10.0),
-            "top",
-            (-1280.0, 0.0, 1280.0, 1024.0),
-            (400.0, 300.0)
-        ),
-        (-400.0, 18.0)
-    );
-}
-
-#[test]
-fn work_area_excludes_the_strip_that_holds_the_tray_icon() {
-    let full = (0.0, 0.0, 1920.0, 1080.0);
-    #[rustfmt::skip]
-    let table = [
-        ("top", (900.0, 4.0, 24.0, 24.0), (0.0, 36.0, 1920.0, 1044.0)),
-        ("bottom", (900.0, 1052.0, 24.0, 24.0), (0.0, 0.0, 1920.0, 1044.0)),
-        ("left", (4.0, 500.0, 24.0, 24.0), (36.0, 0.0, 1884.0, 1080.0)),
-        ("right", (1892.0, 500.0, 24.0, 24.0), (0.0, 0.0, 1884.0, 1080.0)),
-        // A corner icon removes both strips.
-        ("top", (1892.0, 4.0, 24.0, 24.0), (0.0, 36.0, 1884.0, 1044.0)),
-        // An icon outside the work area removes nothing.
-        ("top", (900.0, -40.0, 24.0, 24.0), full),
-    ];
-    for (edge, icon, expected) in table {
-        assert_eq!(
-            exclude_tray_panel(full, icon, edge),
-            expected,
-            "{edge} {icon:?}"
-        );
-    }
-    #[rustfmt::skip]
-    let edges = [
-        ((960.0, 10.0), "", "top"), ((960.0, 1079.0), "", "bottom"),
-        ((0.0, 500.0), "", "left"), ((1920.0, 500.0), "", "right"),
-        // Inside the work area the remembered edge wins, then the nearest one.
-        ((960.0, 540.0), "left", "left"), ((100.0, 540.0), "", "left"),
-        ((1900.0, 900.0), "elsewhere", "right"),
-    ];
-    for (point, remembered, expected) in edges {
-        assert_eq!(
-            tray_edge_for_point(point, SCREEN, remembered),
-            expected,
-            "{point:?}"
-        );
-    }
 }

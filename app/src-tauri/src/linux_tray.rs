@@ -4,10 +4,10 @@ use ksni::menu::{StandardItem, SubMenu};
 use ksni::{Handle, Icon, MenuItem, ToolTip, Tray, TrayService};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{
-    cache_tray_anchor, hide_window_stack, show_window_stack, toggle_window_stack,
-    tray_activate_is_duplicate, tray_status_tooltip, AppState,
-};
+use crate::app_state::AppState;
+use crate::window_placement::cache_tray_anchor;
+use crate::windows::{hide_window_stack, show_window_stack, toggle_window_stack};
+use crate::{tray_activate_is_duplicate, tray_status_tooltip};
 
 static HANDLE: OnceLock<Handle<LinuxTray>> = OnceLock::new();
 

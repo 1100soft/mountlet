@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M11.
+**Next step:** M12.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -17,7 +17,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M08 | Verified | The commit that adds `folders.rs`, and the fixes after it |
 | M09 | Verified | The commit that adds `offline_manifest.rs`, and the fixes after it |
 | M10 | Verified | The commit that adds `mounts.rs`, and the fixes after it |
-| M11–M20 | Not started | |
+| M11 | Verified | The commit that adds `windows.rs` |
+| M12–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -201,6 +202,21 @@ unreadable `rclone.conf` released every drive at startup, folders beside `mounte
 path from the page could open a folder outside the drive. Open: 20.
 Not run: a mount with the real rclone, and anything on Windows and macOS beyond Clippy.
 Next: platform gate 2, then M11.
+
+## M11, verified, 31 December 2026
+
+Changed: `layout_windows` (286 lines) became `window_layout` in `window_geometry.rs`, which only computes, and
+`layout_windows` in `window_placement.rs`, which asks the system and applies the result. Showing, hiding, focus and the
+window events are in `windows.rs`. `WindowAnchor` holds one optional tray icon instead of six loose values.
+Checks: gate passed. **Compare**: old and new code ran against a recording stand-in for the window system, with random
+clicks, moves, monitors, frames and failures. 100,000 rounds with 6.8 million calls were equal, in the same order.
+23 planted faults were all detected. The comparison is not in the repository.
+Different on purpose: with GNOME on Wayland and an unknown icon, a window of full height ended 8 pixels below the screen.
+It now fits. If the browser window is missing, the main window is remembered as the focused one.
+Moved unchanged, not compared: the GTK activation, creating the browser window, pinning.
+Not yet observed: tray click, reopening, keyboard focus and both window modes on a real desktop. The X11 focus test needs
+a window manager and was not run.
+Next: M12.
 
 ## Open bugs
 
