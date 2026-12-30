@@ -136,6 +136,20 @@ The native acceptance matrix in `PARITY.md` remains the release gate. A cleanup
 may not change a checked behavior without a specific regression test and an
 explicit ledger update.
 
+## Local checks on Linux
+
+- `node scripts/gate.mjs` runs all app checks at once: frontend build and tests,
+  Rust format, tests and lint, lint of the Windows and macOS code, and the
+  startup smoke. Name steps to run only those, for example
+  `node scripts/gate.mjs rust-test smoke`. It needs `bwrap`, Xvfb and
+  `rustup target add x86_64-pc-windows-msvc aarch64-apple-darwin`.
+- The Windows and macOS steps compile but do not link or run. They do not
+  replace the native package workflow.
+- Launch a build for a check only through `node scripts/run-isolated.mjs smoke`.
+  With an empty configuration and the real `HOME`, startup cleanup releases the
+  user's mounts. The runner has no home folder, network or FUSE device, and
+  refuses to start if it can see any of them.
+
 ## Current desktop coverage
 
 The Tauri desktop covers the Python 0.6.8 desktop behaviors. The retired

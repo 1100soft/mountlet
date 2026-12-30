@@ -1,6 +1,6 @@
 # Mountlet refactoring and annotation plan
 
-**Status: approved 30 December 2026, not started.** Starts from `ddf9ff8`. Progress goes in [progress.md](progress.md).
+**Status: approved 30 December 2026, in progress.** Starts from `ddf9ff8`. Progress goes in [progress.md](progress.md).
 
 ## 1. Goal and scope
 
@@ -67,11 +67,12 @@ It stays on. From its live configuration on 30 December:
    with its own `target` directory.
 2. **A test launch can release real mounts.** `cleanup_stale_mounts` releases anything under `~/Mountlet/mounted` that
    the current configuration does not list. A launch with an empty configuration but the real `HOME` lists nothing.
-   Never launch the app for a check without the isolated runner from M00.
+   Never launch the app for a check without `app/scripts/run-isolated.mjs`.
 3. **A second instance exits silently.** Port 47653 is fixed. If the app is open, a new launch raises its window and
    quits, so a smoke check may never run.
-4. **Windows and macOS code is not compiled locally.** `lib.rs` has 47 platform conditions for them, only the Linux Rust
-   target is installed, and App CI runs only on Ubuntu. A green local run says nothing about that code.
+4. **Windows and macOS code never runs locally.** `lib.rs` has 47 platform conditions for them, and App CI runs
+   only on Ubuntu. Since M00 the gate lints this code for both systems, which finds broken paths, imports and types.
+   It does not link, test or run it, so the platform gates still matter.
 5. **Most of `main.ts` has no tests.** The three Node scripts cover small helpers. The startup smoke covers dialogs and
    hover selection. Selection, search, focus and keyboard handling need checks before they move.
 6. **Two windows share one frontend.** Main and detached browser run the same script and synchronize through events.
@@ -99,9 +100,11 @@ order, what runs off the main thread, timing constants, or the invariants in `DE
 
 ### Gate
 
+Run `node scripts/gate.mjs` in `app/`. It covers the first row except the IPC check (M01), and the isolated smoke.
+
 | When | Check |
 | --- | --- |
-| Every module | `npm run build`; Rust format, tests and Clippy with warnings as errors; IPC contract check; `git diff --check` |
+| Every module | `npm run build`; Rust format and tests; Clippy with warnings as errors for Linux, Windows and macOS; IPC contract check; `git diff --check` |
 | Frontend or window modules | Preview checks in main and detached mode, and the isolated startup smoke |
 | Modules marked **Compare** | Old and new code give identical results on generated input, and an inserted fault is detected |
 | Platform gates | Native package workflow for Windows, macOS and Linux, started by hand on `refactor/modules`. A push to this branch starts nothing |
