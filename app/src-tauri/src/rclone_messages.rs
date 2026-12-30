@@ -195,26 +195,41 @@ fn timestamp_at(text: &str, index: usize) -> bool {
         })
 }
 
+/// Splits a leading level from its message.
+///
+/// rclone pads the short ones, so `ERROR : <message>` has a space before the
+/// colon.
+fn split_level(text: &str) -> Option<(&'static str, &str)> {
+    const LEVELS: [&str; 6] = [
+        "critical",
+        "error",
+        "notice",
+        "info",
+        "debug",
+        "fatal error",
+    ];
+    LEVELS.into_iter().find_map(|level| {
+        let start = text.get(..level.len())?;
+        let message = text[level.len()..].trim_start().strip_prefix(':')?;
+        start
+            .eq_ignore_ascii_case(level)
+            .then_some((level, message.trim()))
+    })
+}
+
+fn without_time(record: &str) -> &str {
+    if timestamp_at(record, 0) {
+        record[19..].trim()
+    } else {
+        record
+    }
+}
+
 /// Removes the time and any levels: `<time> CRITICAL: Fatal error: <cause>`.
 fn without_log_prefix(record: &str) -> &str {
-    const LEVELS: [&str; 6] = [
-        "CRITICAL:",
-        "ERROR:",
-        "NOTICE:",
-        "INFO:",
-        "DEBUG:",
-        "FATAL ERROR:",
-    ];
-    let mut message = record;
-    if timestamp_at(message, 0) {
-        message = message[19..].trim();
-    }
-    while let Some(level) = LEVELS.iter().find(|level| {
-        message
-            .get(..level.len())
-            .is_some_and(|start| start.eq_ignore_ascii_case(level))
-    }) {
-        message = message[level.len()..].trim();
+    let mut message = without_time(record);
+    while let Some((_, rest)) = split_level(message) {
+        message = rest;
     }
     message
 }
@@ -238,17 +253,13 @@ fn is_usage_text(record: &str) -> bool {
 /// Information that asks for no decision, such as the retirement of rclone's
 /// shared Google client. rclone logs some fatal errors at the same level.
 fn is_notice(record: &str) -> bool {
-    let text = record.to_ascii_lowercase();
-    let body = text.trim_start_matches(|character: char| {
-        character.is_ascii_digit() || " /:-".contains(character)
-    });
-    let notice = ["notice:", "info:", "debug:"]
-        .iter()
-        .find_map(|level| body.strip_prefix(level));
-    match notice {
-        Some(rest) => !rest.trim_start().starts_with("fatal error:"),
+    match split_level(without_time(record)) {
+        Some(("notice" | "info" | "debug", message)) => {
+            !matches!(split_level(message), Some(("fatal error", _)))
+        }
+        Some(_) => false,
         None => contains_any(
-            &text,
+            &record.to_ascii_lowercase(),
             &[
                 "client_id, which is being retired",
                 "making-your-own-client-id",
@@ -363,6 +374,22 @@ Use "rclone help backends" for a list of supported services.
     const MOUNT_NOT_EMPTY: &str = r#"2026/12/30 21:58:17 CRITICAL: Fatal error: failed to mount FUSE fs: "/home/mountlet-test/mnt" is not empty, use --allow-non-empty to mount anyway
 2026/12/30 21:58:18 ERROR : Daemon timed out. Failed to terminate daemon pid 284: os: process already finished
 2026/12/30 21:58:18 CRITICAL: Fatal error: daemon exited with error code 1"#;
+
+    /// Captured: `copy` into a folder without write permission.
+    const COPY_DENIED: &str = r#"2026/12/30 21:58:17 ERROR : a.txt: Failed to copy: open /home/mountlet-test/dst/a.txt.64957beb.partial: permission denied
+2026/12/30 21:58:17 ERROR : Attempt 1/1 failed with 1 errors and: open /home/mountlet-test/dst/a.txt.64957beb.partial: permission denied
+2026/12/30 21:58:17 NOTICE: Failed to copy: open /home/mountlet-test/dst/a.txt.64957beb.partial: permission denied"#;
+
+    #[test]
+    fn padded_level_is_removed() {
+        let first = COPY_DENIED.lines().next().unwrap();
+        assert_eq!(
+            rclone_user_message(first),
+            "a.txt: Failed to copy: open /home/mountlet-test/dst/a.txt.64957beb.partial: permission denied"
+        );
+        // Constructed: rclone pads INFO and DEBUG as well.
+        assert_eq!(rclone_user_message("INFO  : a.txt: Copied (new)"), "");
+    }
 
     #[test]
     fn missing_token_asks_for_sign_in() {
