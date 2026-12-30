@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -124,6 +124,21 @@ pub(crate) fn offline_folder(remote_id: &str) -> Result<PathBuf, String> {
     Ok(offline_root()
         .ok_or("Could not resolve offline folder")?
         .join(mount_slug(remote_id)))
+}
+
+/// Where the copy of a file or folder is, or would be.
+///
+/// The path comes from the page or from the cloud. Refuses one that leads out of the
+/// folder. On Windows a file name from the cloud can do that too, such as `..\x`.
+pub(crate) fn offline_copy(remote_id: &str, path: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(path.trim_start_matches('/'));
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err("Invalid cached path".into());
+    }
+    Ok(offline_folder(remote_id)?.join(relative))
 }
 
 /// What a record says about the local file.
@@ -592,6 +607,25 @@ mod tests {
         assert!(!is_complete_file(
             &serde_json::json!({"is_dir": false, "protected": false, "complete": false})
         ));
+    }
+
+    #[test]
+    fn copies_stay_inside_the_folder_of_their_remote() {
+        for path in ["../x", "a/../../x", "a/..", "/../x", ".."] {
+            assert!(offline_copy("drive", path).is_err(), "{path}");
+        }
+        let folder = offline_folder("drive").unwrap();
+        for path in ["/etc/passwd", "etc/passwd"] {
+            assert_eq!(
+                offline_copy("drive", path).unwrap(),
+                folder.join("etc/passwd")
+            );
+        }
+        assert_eq!(offline_copy("drive", "").unwrap(), folder);
+        #[cfg(windows)]
+        for path in ["C:\\x", "C:x", "..\\x"] {
+            assert!(offline_copy("drive", path).is_err(), "{path}");
+        }
     }
 
     #[test]

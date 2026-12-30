@@ -14,7 +14,7 @@ use crate::remote_paths::checked_remote_path;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,11 +22,6 @@ pub(crate) struct ExportRequest {
     pub(crate) remote_id: String,
     pub(crate) path: String,
     pub(crate) is_dir: bool,
-}
-
-/// Where the copy of a file or folder is, or would be.
-fn local_copy(remote_id: &str, path: &str) -> Result<PathBuf, String> {
-    Ok(offline_folder(remote_id)?.join(path))
 }
 
 /// Copies a file or a folder from a remote to this computer. `keep_existing` skips the
@@ -80,7 +75,7 @@ pub(crate) fn save_offline(
     is_dir: bool,
 ) -> Result<(), Failure> {
     let source = checked_remote_path(remote_id, path)?;
-    let destination = local_copy(remote_id, path)?;
+    let destination = offline_copy(remote_id, path)?;
     let mut kept = recorded_files(remote_id, path, has_edits)?;
     if kept.is_empty() {
         download(rclone, config, &source, &destination, is_dir, false)?;
@@ -123,7 +118,7 @@ pub(crate) fn prepare_drag(
         is_dir,
     } = request;
     let source = checked_remote_path(remote_id, path)?;
-    let destination = local_copy(remote_id, path)?;
+    let destination = offline_copy(remote_id, path)?;
     if !has_complete_copy(remote_id, path)? {
         let kept = recorded_files(remote_id, path, |_, _| true)?;
         if *is_dir || !destination.exists() {
@@ -142,7 +137,7 @@ pub(crate) async fn open_entry(
     state: tauri::State<'_, AppState>,
 ) -> Result<(), Failure> {
     let EntryRequest { remote_id, path } = request;
-    let local = local_copy(&remote_id, &path)?;
+    let local = offline_copy(&remote_id, &path)?;
     if local.exists() {
         return Ok(open_local_path(&local)?);
     }

@@ -180,7 +180,10 @@ Different on purpose: with a damaged manifest, the check for changes in the clou
 ignores. It returned nothing before.
 Changed on purpose: the last five commands return a `Failure`. A failed sync names one file and the number of others.
 Not compared, only read: `open_entry`, because it starts another program.
-Bugs: see the commits after this one. Open: 12, and 18.
+Bugs: four ways to lose edits or copies fixed after the move, each with a test that failed before. The Python version
+did not have them. Dragging or saving an edited copy let the next sync overwrite the edit. Clearing the cache deleted
+edits that were not uploaded. Copies did not follow a rename, move or deletion. A folder was dragged out incomplete. Also
+fixed: a path from the page could open a file outside the offline folder. Open: 12, 18 and 19.
 Not run: a sync with a real service.
 Next: M10.
 
@@ -220,6 +223,10 @@ Numbers are not used again. 1, 2, 3, 6 and 8 are fixed.
 17. The file list loses the focus after a rename, after a dialog, and after every change to files. The next arrow key then
     selects another remote. `ownedDialog` does not return the focus, and `renderBrowserOnly` replaces the list. Fix with
     5 in the frontend modules.
+18. **Remove offline copies** also deletes a copy with edits that are not in the cloud yet, as the Python version did. The
+    edits are normally uploaded within seconds, but not without a connection. Decide whether to keep or ask.
+19. If one file cannot be synced, for example because it was deleted in the cloud by another device, the sync reports an
+    error and not the conflicts of other files. The background sync tries that file again every two seconds.
 
 ## Entry format
 

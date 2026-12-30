@@ -303,7 +303,7 @@ pub(crate) fn resolve(
         "keep_both" => Some(copy_name(path)),
         _ => return Err("Unknown offline conflict choice".into()),
     };
-    let local = offline_folder(remote_id)?.join(path);
+    let local = offline_copy(remote_id, path)?;
     let cloud = cloud_snapshot(remote_id, path)?;
     if !local.is_file() || !cloud.is_file() {
         return Err("The conflict copies are no longer available".into());
