@@ -11,7 +11,7 @@ use crate::json_file::write_json;
 use crate::metadata_index;
 use crate::mount_settings::*;
 use crate::oauth_clients::*;
-use crate::offline_manifest_path;
+use crate::offline_manifest;
 use crate::paths::*;
 use crate::provider_fields::*;
 use crate::rclone_config::*;
@@ -434,18 +434,10 @@ fn rename_persistent_remote(old: &str, new: &str, display: &str) -> Result<(), S
     if old == new {
         return Ok(());
     }
+    offline_manifest::rename_remote(old, new)?;
     let usage_cache = home_relative(&[".local", "state", "mountlet", "usage-cache.json"]);
-    for path in [offline_manifest_path(), usage_cache] {
-        rename_in_json_file(path, old, new)?;
-    }
+    rename_in_json_file(usage_cache, old, new)?;
     browser_memory::rename_remote(old, new)?;
-    if let Some(root) = offline_root() {
-        let source = root.join(mount_slug(old));
-        let destination = root.join(mount_slug(new));
-        if source.exists() && !destination.exists() {
-            fs::rename(source, destination).map_err(|error| error.to_string())?;
-        }
-    }
     metadata_index::rename_remote(old, new, display)
 }
 

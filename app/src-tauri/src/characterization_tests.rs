@@ -10,6 +10,7 @@ use crate::app_settings::save_app_settings_file;
 use crate::app_state::FileEntry;
 use crate::mount_settings::write_mount_settings;
 use crate::mount_settings::{remove_mount_section, save_remote_order_file, update_mount_section};
+use crate::offline_manifest::*;
 use crate::paths::app_config_path;
 use crate::rclone_config::{read_rclone_section, write_rclone_section};
 use std::collections::HashMap;
@@ -384,7 +385,7 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
             let folder = home.join("files/docs");
             write(&folder.join("sub/a.txt"), "hello");
 
-            update_offline_manifest("drive", "docs", &folder, true).unwrap();
+            record_download("drive", "docs", &folder, true).unwrap();
             let saved = read();
             assert_eq!(saved["version"], 1);
             assert_eq!(saved["future"], "kept");
@@ -407,8 +408,7 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
             );
 
             // Opening a protected file again must not make it temporary.
-            update_offline_manifest("drive", "docs/sub/a.txt", &folder.join("sub/a.txt"), false)
-                .unwrap();
+            record_download("drive", "docs/sub/a.txt", &folder.join("sub/a.txt"), false).unwrap();
             assert_eq!(
                 offline_records("drive")["docs/sub/a.txt"]["protected"],
                 true
@@ -416,13 +416,13 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
 
             // A new baseline changes the content fields only.
             fs::write(folder.join("sub/a.txt"), "hello again").unwrap();
-            update_offline_baseline("drive", "docs/sub/a.txt", &folder.join("sub/a.txt")).unwrap();
+            update_baseline("drive", "docs/sub/a.txt", &folder.join("sub/a.txt")).unwrap();
             let record = &read()["remotes"]["drive"]["docs/sub/a.txt"];
             assert_eq!(record["size"], 11);
             assert_eq!(record["local_size"], 11);
             assert_eq!(record["protected"], true);
             assert_eq!(read()["remotes"]["other"], other);
-            assert!(update_offline_baseline("drive", "unknown", &folder).is_err());
+            assert!(update_baseline("drive", "unknown", &folder).is_err());
             assert!(no_temporary_files(manifest.parent().unwrap()));
         },
     );

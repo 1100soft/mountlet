@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M09.
+**Next step:** M10.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -15,7 +15,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M06 | Verified | The commit that adds `remotes.rs`, and the fixes after it |
 | M07 | Verified | The commit that adds `notices.rs`, and the fixes after it |
 | M08 | Verified | The commit that adds `folders.rs`, and the fixes after it |
-| M09–M20 | Not started | |
+| M09 | Verified | The commit that adds `offline_manifest.rs`, and the fixes after it |
+| M10–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -128,6 +129,16 @@ Creating, editing and storage use now return a `Failure`. 12 functions still ret
 Not run: signing in, or pairing two real accounts. Windows and macOS (platform gate 1).
 Next: platform gate 1, then M07.
 
+## Platform gate 1, passed, 30 December 2026
+
+First run, on `d992ffb`: Linux and macOS packages succeeded, both Windows ones failed. The Windows test program ended
+with `0xc0000139` before the first test. Release 0.7.8 has the same failure, so no Windows package was built since
+0.7.7. Pushes to `wip` skip the package jobs, which hid it. The cause was a missing application manifest in the test
+program. Second run, on `4f97e86` with the fix: all eight packages succeed, for Windows, macOS and Linux. Runs
+[52849314684](https://github.com/1100soft/mountlet/actions/runs/52849314684) and
+[52853811212](https://github.com/1100soft/mountlet/actions/runs/52853811212).
+Not run: signing in, and ordinary use on Windows and macOS.
+
 ## M07, verified, 30 December 2026
 
 Changed: 60 items and 4 tests moved from `lib.rs` to `notices.rs`, `diagnostics.rs`, `browser_memory.rs`,
@@ -157,6 +168,21 @@ Bugs: three fixed after the move, each with a test that failed before. Folders o
 from the root of the server. The search found files of deleted folders. Renaming replaced a file of the same name. Open: 14 to 17.
 Not run: listing or changing a real remote.
 Next: M09.
+
+## M09, verified, 31 December 2026
+
+Changed: 26 items moved from `lib.rs` to `offline_manifest.rs`, `offline_files.rs` and `offline_sync.rs`. All changes to
+the manifest go through one function that holds a lock. Two changes at once could lose a record before.
+Compare: old and new code ran the same random steps on equal copies of a home folder, with a fake rclone: save, drag,
+edit on both sides, sync, resolve, remove, clear. Equal files, records, marks and results after 9,600 steps, and after
+7,200 with other edits. All 13 inserted faults were detected, one only after the generator was improved.
+Different on purpose: with a damaged manifest, the check for changes in the cloud reports an error, which the page
+ignores. It returned nothing before.
+Changed on purpose: the last five commands return a `Failure`. A failed sync names one file and the number of others.
+Not compared, only read: `open_entry`, because it starts another program.
+Bugs: see the commits after this one. Open: 12, and 18.
+Not run: a sync with a real service.
+Next: M10.
 
 ## Open bugs
 

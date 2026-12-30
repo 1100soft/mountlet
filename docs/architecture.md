@@ -24,7 +24,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 
 | File | Owns |
 | --- | --- |
-| `lib.rs` | Everything not listed below: offline files, mounts, windows, startup. Being divided |
+| `lib.rs` | Everything not listed below: mounts, windows, startup. Being divided |
 | `app_state.rs` ✓ | `AppState`, the types it holds, the rclone log, and running work on the UI thread |
 | `paths.rs` ✓ | Mountlet's own folders |
 | `remote_paths.rs` ✓ | A remote's rclone address, its mount folder, and whether that is mounted |
@@ -44,6 +44,9 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `folders.rs` ✓ | Listing a folder, and refreshing it in the background |
 | `file_changes.rs` ✓ | Creating, renaming, copying, moving, uploading and deleting files of a remote |
 | `metadata_index.rs` ✓ | The search index in SQLite: search, and what a folder held last |
+| `offline_files.rs` ✓ | Local copies of files: opening, dragging out, saving for offline use, removing |
+| `offline_manifest.rs` ✓ | Which copies exist, their baseline for the sync, and the marks in the browser |
+| `offline_sync.rs` ✓ | Comparing local copies with the cloud, copying the newer side, conflicts |
 | `config_sync.rs` ✓ | Copying settings and `rclone.conf` to a remote or a file, and back |
 | `notices.rs` ✓ | Notices from the Mountlet server, and which were seen or deleted |
 | `diagnostics.rs` ✓ | The runtime log, crash detection and problem reports |

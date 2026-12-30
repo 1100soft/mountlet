@@ -8,11 +8,10 @@ use crate::app_state::{append_rclone_log, AppState, FileEntry};
 use crate::browser_memory::cached_selection_index;
 use crate::child_process::Command;
 use crate::metadata_index::{indexed_folder, store_indexed_folder};
-use crate::paths::{mount_slug, offline_root};
+use crate::offline_manifest::{cache_state, offline_folder, offline_records};
 use crate::rclone_messages::{Failure, FailureKind};
 use crate::rclone_process::{output_within, ListedEntry};
 use crate::remote_paths::checked_remote_path;
-use crate::{cache_state, offline_records};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
@@ -71,7 +70,7 @@ pub(crate) async fn list_folder(
     // editors can close and trigger a repaint long before the next remote
     // listing, so always derive badges from the manifest and actual files.
     let records = offline_records(&remote_id);
-    let local_root = offline_root().map(|root| root.join(mount_slug(&remote_id)));
+    let local_root = offline_folder(&remote_id).ok();
     for entry in &mut entries {
         entry.cache = cache_state(&records, local_root.as_deref(), &entry.path, entry.is_dir);
     }
