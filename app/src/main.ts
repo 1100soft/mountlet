@@ -1990,7 +1990,7 @@ class VirtualFileList {
           committed = true;
           this.renamingPath = "";
           const next = input.value.trim();
-          if (save && next && next !== entry.name) await mutateFolder(() => renameRemoteEntry(entry.remoteId, entry.path, next));
+          if (save && next && next !== entry.name && !await refuseTakenName("Rename", next, entry)) await mutateFolder(() => renameRemoteEntry(entry.remoteId, entry.path, next));
           else this.paint();
         };
         input.addEventListener("keydown", event => {
@@ -2539,12 +2539,17 @@ function newFileActions(): ContextAction {
   };
 }
 
+/** rclone would replace the other item without asking. */
+async function refuseTakenName(title: string, name: string, renamed?: FileEntry): Promise<boolean> {
+  const taken = snapshot?.entries.some(entry => entry.path !== renamed?.path && entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+  if (taken) await showError(title, `An item named ${name} already exists in this folder.`);
+  return Boolean(taken);
+}
+
 async function makeFile(suggestedName: string, contents: string): Promise<void> {
   const name = (await promptOwned("New file", "File name", suggestedName))?.trim();
   if (!name || name.includes("/") || name === "." || name === "..") return;
-  if (snapshot?.entries.some(entry => entry.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
-    await showError("New file", `An item named ${name} already exists in this folder.`); return;
-  }
+  if (await refuseTakenName("New file", name)) return;
   await mutateFolder(() => createRemoteFile(selectedRemote, [currentPath, name].filter(Boolean).join("/"), contents));
 }
 

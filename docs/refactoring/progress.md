@@ -153,7 +153,8 @@ did not use the index of the database. New tests for search, stored folders, Goo
 Changed on purpose: failures of file changes and of the first indexing are in the rclone log. The commands return a
 `Failure`. Five functions still return rclone's text, all in M09.
 Still pointing up: `folders.rs` uses `offline_records` and `cache_state` (M09), and `signal_rclone_mount` (M10).
-Bugs: see the commits after this one. Open: 14 to 16.
+Bugs: three fixed after the move, each with a test that failed before. Folders on servers such as SFTP were looked up
+from the root of the server. The search found files of deleted folders. Renaming replaced a file of the same name. Open: 14 to 17.
 Not run: listing or changing a real remote.
 Next: M09.
 
@@ -190,6 +191,9 @@ Numbers are not used again. 1, 2, 3, 6 and 8 are fixed.
     listed last takes the row from the others. Those then open incomplete until rclone answers.
 16. Pasting, dropping or uploading replaces a file of the same name at the destination without a question. Needs a
     decision on what to ask, also for folders and several files.
+17. The file list loses the focus after a rename, after a dialog, and after every change to files. The next arrow key then
+    selects another remote. `ownedDialog` does not return the focus, and `renderBrowserOnly` replaces the list. Fix with
+    5 in the frontend modules.
 
 ## Entry format
 

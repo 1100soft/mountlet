@@ -26,7 +26,7 @@ const chromePath = [process.env.CHROME, "/usr/bin/google-chrome", "/usr/bin/chro
 
 /** Runs in the page before the app. Everything here must be self-contained. */
 function fakeNative(options) {
-  const { mode, label, state } = options;
+  const { mode, label, state, edits } = options;
   const calls = [];
   const callbacks = new Map();
   const listeners = [];
@@ -65,7 +65,7 @@ function fakeNative(options) {
   const replies = {
     startup_smoke_enabled: () => false,
     list_remotes: () => remotes,
-    load_preferences: () => ({ mode, theme: "light", zoomStep: 0, integratedFileEdits: false, fileListMaxItems: 0 }),
+    load_preferences: () => ({ mode, theme: "light", zoomStep: 0, integratedFileEdits: edits, fileListMaxItems: 0 }),
     load_app_settings: () => settings,
     load_shortcuts: () => ({}),
     load_browser_memory: () => memory,
@@ -318,6 +318,30 @@ test("the kind of a failure decides about signing in, not its wording", {}, asyn
   assert.equal((await shown()).signIn, true);
 });
 
+test("renaming never replaces another item", { edits: true }, async page => {
+  const rename = async name => {
+    await page.key("F2");
+    await page.until({ focus: "INPUT" });
+    await page.run(() => document.activeElement.select());
+    await page.type(name);
+    await page.key("Enter");
+    await page.settle();
+    return page.run(() => ({
+      dialog: document.querySelector(".modal-dialog")?.textContent ?? "",
+      names: window.fake.calls.filter(call => call.command === "rename_entry").map(call => call.args.request.newName),
+    }));
+  };
+  await page.key("ArrowRight");
+  await page.key("End");
+  await page.until({ selectedRows: ["alpha-c.txt"] });
+  const refused = await rename("ALPHA-b.txt");
+  assert.deepEqual(refused.names, []);
+  assert(refused.dialog.includes("ALPHA-b.txt already exists"), refused.dialog);
+  await page.key("Escape");
+  await page.run(() => document.querySelector(".file-viewport").focus());
+  assert.deepEqual((await rename("Alpha-C.txt")).names, ["Alpha-C.txt"]); // Only the case changes.
+});
+
 const main = { mode: "multiple" };
 test("detached mode: the main window sends each selection to the browser", main, async page => {
   await page.until({ title: null, active: "alpha" });
@@ -406,7 +430,7 @@ class Connection {
   }
 }
 
-const KEYS = { Enter: [13, "\r"], Escape: [27], Backspace: [8], Home: [36], End: [35], ArrowLeft: [37], ArrowUp: [38], ArrowRight: [39], ArrowDown: [40] };
+const KEYS = { Enter: [13, "\r"], Escape: [27], Backspace: [8], Home: [36], End: [35], ArrowLeft: [37], ArrowUp: [38], ArrowRight: [39], ArrowDown: [40], F2: [113] };
 const pause = milliseconds => new Promise(done => setTimeout(done, milliseconds));
 
 class Page {
@@ -458,7 +482,8 @@ class Page {
     await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point });
   }
   async key(key, modifier) {
-    const [code, text] = KEYS[key] ?? [key.toUpperCase().charCodeAt(0), key];
+    // Other characters have codes of their own: the code of "." means Delete.
+    const [code, text] = KEYS[key] ?? [/\w/.test(key) ? key.toUpperCase().charCodeAt(0) : 0, key];
     const event = { key, windowsVirtualKeyCode: code, modifiers: modifier === "Shift" ? 8 : 0 };
     await this.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", text, ...event });
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
@@ -476,7 +501,7 @@ async function runTest(connection, origin, { name, options, body }) {
     await page.send("Runtime.enable");
     await page.send("Page.enable");
     await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
-    const native = { mode: options.mode, label: options.label ?? "main", state: options.state ?? ["", ""] };
+    const native = { mode: options.mode, label: options.label ?? "main", state: options.state ?? ["", ""], edits: options.edits ?? false };
     await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${fakeNative})(${JSON.stringify(native)})` });
     await page.send("Page.navigate", { url: `${origin}/${options.query ?? ""}` });
     // Startup ends by restoring the focus; input before that would race it.
