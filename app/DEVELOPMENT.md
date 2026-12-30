@@ -139,9 +139,9 @@ explicit ledger update.
 ## Local checks on Linux
 
 - `node scripts/gate.mjs` runs all app checks at once: frontend build and tests,
-  Rust format, tests and lint, lint of the Windows and macOS code, and the
-  startup smoke. Name steps to run only those, for example
-  `node scripts/gate.mjs rust-test smoke`. It needs `bwrap`, Xvfb and
+  preview checks in Chrome, Rust format, tests and lint, lint of the Windows and
+  macOS code, and the startup smoke. Name steps to run only those, for example
+  `node scripts/gate.mjs rust-test smoke`. It needs `bwrap`, Xvfb, Chrome or Chromium, and
   `rustup target add x86_64-pc-windows-msvc aarch64-apple-darwin`.
 - The Windows and macOS steps compile but do not link or run. They do not
   replace the native package workflow.

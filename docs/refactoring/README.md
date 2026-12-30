@@ -73,8 +73,9 @@ It stays on. From its live configuration on 30 December:
 4. **Windows and macOS code never runs locally.** `lib.rs` has 47 platform conditions for them, and App CI runs
    only on Ubuntu. Since M00 the gate lints this code for both systems, which finds broken paths, imports and types.
    It does not link, test or run it, so the platform gates still matter.
-5. **Most of `main.ts` has no tests.** The three Node scripts cover small helpers. The startup smoke covers dialogs and
-   hover selection. Selection, search, focus and keyboard handling need checks before they move.
+5. **Much of `main.ts` has no tests.** Since M01, `test-preview.mjs` covers selection, late replies, search, focus and
+   keyboard in Chrome. The app uses WebKit. Mounting, sign-in, dragging and most dialogs still need checks before they
+   move.
 6. **Two windows share one frontend.** Main and detached browser run the same script and synchronize through events.
    Every frontend check runs in both modes.
 7. **User data formats are fixed.** rclone config, `config.toml`, offline manifest, metadata index, license, shortcuts
@@ -100,7 +101,7 @@ order, what runs off the main thread, timing constants, or the invariants in `DE
 
 ### Gate
 
-Run `node scripts/gate.mjs` in `app/`. It covers the first row except the IPC check (M01), and the isolated smoke.
+Run `node scripts/gate.mjs` in `app/`. It covers the first two rows. The IPC check is part of `npm run build`.
 
 | When | Check |
 | --- | --- |

@@ -46,6 +46,8 @@ const foreign = (folder, triple) => {
 const steps = {
   whitespace: { command: ["git", "diff", "--check", "HEAD"], cwd: appRoot },
   frontend: { command: ["npm", "run", "build"], cwd: appRoot },
+  // Reads dist/ as well. The IPC contract runs inside the frontend step.
+  preview: { command: ["node", join(scripts, "test-preview.mjs")], cwd: appRoot, needs: "frontend" },
   "rust-format": { command: ["cargo", "fmt", "--check"], cwd: tauriRoot },
   "rust-test": cargo("gate-test", ["test", "--locked"], {
     HOME: testHome,
@@ -89,7 +91,7 @@ function runStep(name) {
     if (!ok) console.log(output.split("\n").slice(-60).join("\n"));
     for (const line of ok ? output.split("\n") : []) {
       // Totals make a silently shrinking test suite visible.
-      if (/^test result: .* [1-9]\d* passed|^Isolated startup|^Real installation/.test(line)) console.log(`          ${line}`);
+      if (/^test result: .* [1-9]\d* passed|^Isolated startup|^Real installation|^IPC contract|^Preview checks/.test(line)) console.log(`          ${line}`);
     }
     return ok;
   })());

@@ -9161,6 +9161,9 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod characterization_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     #[ignore = "requires a local rclone executable; uses isolated paste-mode fixtures only"]

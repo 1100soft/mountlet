@@ -2,12 +2,13 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** start M01 with the IPC contract check, and add it to `app/scripts/gate.mjs`.
+**Next step:** start M02: move the rclone message translation to its own file.
 
 | Module | Status | Commit |
 | --- | --- | --- |
 | M00 | Verified | The commit that adds `app/scripts/gate.mjs` |
-| M01–M20 | Not started | |
+| M01 | Verified | The commit that adds `app/scripts/test-preview.mjs` |
+| M02–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -24,10 +25,35 @@ isolated smoke with 16 checks. The smoke ran beside the live app; both real moun
 Inserted faults: Windows-only, macOS-only and frontend startup errors each failed only their own step. The runner
 refused to start with a visible home, FUSE mount, FUSE device or network.
 Not run: Windows and macOS builds, tests and launches (platform gate 1).
-Bugs: open, minor: `png` is an unused dependency on macOS (`app/src-tauri/Cargo.toml:38`).
+Bugs: one open, minor: number 6 in [Open bugs](#open-bugs).
 Note: a failed frontend smoke check gives no reason, only a timeout after 45 s. Improve this in M18.
 Cost: about 30 seconds for a repeat run, 5 minutes for the first. The worktree `target` folder is about 17 GB.
 Next: M01.
+
+## M01, verified, 30 December 2026
+
+Changed: added `test-ipc-contract.mjs` (part of `npm test`), `test-preview.mjs` (Chrome, 16 scenarios, both window
+modes) and `characterization_tests.rs` (7 tests for file formats and placement). App code is unchanged.
+Checks: full gate passes, 51 Rust tests (5 ignored). Preview checks passed 15 of 15 runs with all cores busy.
+Inserted faults: 5 IPC, 7 Rust and 13 frontend faults were each caught; the unmodified control passed.
+Limits: two early preview runs under heavy load found an empty page at startup. The cause was not confirmed. Fewer
+pages now run at once, and such a failure lists the native calls made so far. `layout_windows` itself is untested (M11).
+Bugs: open, all older than this work; see [Open bugs](#open-bugs).
+Next: M02.
+
+## Open bugs
+
+Fix these after the refactoring, each in its own commit with a test.
+
+1. `save_remote_order_file` adds one more `order` line for each remote on every reorder. Mountlet reads the file
+   correctly, but it grows and is no longer valid TOML. The reorder test accepts duplicates; tighten it with the fix.
+2. `write_mount_settings` joins mount flags without quotes. Saving any remote splits a flag value that contains spaces.
+3. `shortcut_preferences` does not undo the escaping of `save_app_settings_file`: a `\` doubles on every save. A
+   shortcut with a comma loses it.
+4. `save_app_settings_file` drops unknown sections and comments from `config.toml`.
+5. `renderRemoteList` replaces the focused card when a usage reply arrives, so the focus falls back to the page. Arrow
+   keys still work.
+6. `png` is an unused dependency on macOS (`app/src-tauri/Cargo.toml`).
 
 ## Entry format
 

@@ -1,0 +1,519 @@
+// Drives the built frontend in Chrome against a fake native side.
+//
+// Covers the behavior of main.ts that has no unit tests: selection, late
+// replies, search, focus and keyboard, for the single window, the main window
+// with a detached browser, and that browser window. Input goes through the
+// browser's real event pipeline. The fake can hold back a reply, which is how
+// a late or reordered answer is produced on purpose.
+//
+//   npm run build && node scripts/test-preview.mjs [name filter]
+//
+// Uses an installed Chrome or Chromium (CHROME overrides the path), a private
+// profile and a local server on a free port. The shipped app uses WebKit, so
+// native focus and rendering still need the smoke and a person.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const dist = fileURLToPath(new URL("../dist", import.meta.url));
+const chromePath = [process.env.CHROME, "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
+  .find(path => path && existsSync(path));
+
+/** Runs in the page before the app. Everything here must be self-contained. */
+function fakeNative(options) {
+  const { mode, label, state } = options;
+  const calls = [];
+  const callbacks = new Map();
+  const listeners = [];
+  // Each usage reply redraws the remote list and drops the focus from its card.
+  // Held by default, so that this happens only in the scenario about usage.
+  const held = new Map(["alpha", "beta", "gamma"].map(id => [`refresh_remote_usage:${id}`, { calls: Infinity, waiting: [] }]));
+  let nextId = 1;
+  const remotes = [["alpha", "drive", "Drive"], ["beta", "dropbox", "Dropbox"], ["gamma", "onedrive", "OneDrive"]]
+    .map(([id, provider, providerLabel]) => ({
+      id, name: id[0].toUpperCase() + id.slice(1), provider, providerLabel,
+      googleGroup: null, configured: true, mounted: false, usedBytes: 1000, totalBytes: 5000,
+    }));
+  const entry = (remoteId, path, isDir, size, modified) => ({
+    id: `${remoteId}:${path}`, remoteId, path, name: path.split("/").pop(), isDir, size, modified,
+    cache: { cached: false, offline: false, partial: false },
+  });
+  const folder = (remoteId, path) => {
+    if (path === "Large") return Array.from({ length: 2500 }, (_, index) => entry(remoteId, `Large/item-${String(index).padStart(4, "0")}.txt`, false, index, "2026-01-01 10:00"));
+    if (path) return ["inner-1.txt", "inner-2.txt"].map(name => entry(remoteId, `${path}/${name}`, false, 10, "2026-01-01 10:00"));
+    return [
+      entry(remoteId, "Folder", true, 0, "2026-01-05 10:00"), entry(remoteId, "Large", true, 0, "2026-01-04 10:00"),
+      entry(remoteId, `${remoteId}-a.txt`, false, 300, "2026-01-01 10:00"),
+      entry(remoteId, `${remoteId}-b.txt`, false, 100, "2026-01-03 10:00"),
+      entry(remoteId, `${remoteId}-c.txt`, false, 200, "2026-01-02 10:00"),
+    ];
+  };
+  let memory = {};
+  let browser = state;
+  const settings = {
+    mountBase: "", autoMount: false, autoMountDelay: 600, startAtLogin: false, integratedFileEdits: false,
+    fileManager: "", openFolderBehavior: "current_desktop", focusFileManager: true, windowMode: mode, theme: "light",
+    zoomSteps: 0, fileListMaxItems: 0, remoteCheckInterval: 0, noticeInfoDisplay: "off", noticeImportantDisplay: "off",
+    noticeCheckInterval: 0, configSyncRemote: "", configSyncPath: "Mountlet/config.mountlet", shortcuts: {},
+  };
+  const replies = {
+    startup_smoke_enabled: () => false,
+    list_remotes: () => remotes,
+    load_preferences: () => ({ mode, theme: "light", zoomStep: 0, integratedFileEdits: false, fileListMaxItems: 0 }),
+    load_app_settings: () => settings,
+    load_shortcuts: () => ({}),
+    load_browser_memory: () => memory,
+    persist_browser_memory: ({ memory: next }) => { memory = next; },
+    remote_registration_order: () => remotes.map(remote => remote.id),
+    auto_mount_remote_ids: () => [],
+    license_status: () => ({ state: "licensed", summary: "", trialDaysRemaining: 0, licenseKey: "", licensedEmail: "", plan: "", licenseKind: "", maxDevices: 1, deviceLabel: "", expiresAt: "" }),
+    desktop_hints: () => ({ wayland: false, gnome: false, pinSupported: true, systemName: "Linux" }),
+    check_prerequisites: () => [{ key: "rclone", label: "rclone", ready: true, detail: "", helpUrl: "" }],
+    refresh_remote_usage: ({ remoteId }) => ({ ...remotes.find(remote => remote.id === remoteId), usedBytes: 3072 }),
+    config_sync_status: () => ({ localChanged: false, remoteChanged: false }),
+    notification_history: () => [], poll_notifications: () => [], changed_offline_remotes: () => [],
+    detect_remote_cache_changes: () => [], unreported_crash: () => "", browser_window_side: () => "right",
+    get_browser_state: () => browser,
+    set_browser_state: ({ remoteId, path }) => { browser = [remoteId, path]; },
+    list_folder: ({ request }) => ({ remoteId: request.remoteId, path: request.path, revision: 1, selectedIndex: 0, entries: folder(request.remoteId, request.path) }),
+    search_index: ({ request }) => ["one", "two", "three"].map(number => ({
+      remoteId: request.remoteId ?? "beta", remoteDisplay: "Beta", provider: "dropbox", name: `${request.query}-${number}.txt`,
+      path: `Folder/${request.query}-${number}.txt`, parentPath: "Folder", isDir: false, size: 1, modified: "2026-01-01 10:00", quality: "exact",
+    })),
+  };
+  const deliver = (event, payload) => {
+    for (const listener of listeners) if (listener.event === event) callbacks.get(listener.handler)?.({ event, id: listener.id, payload });
+  };
+  const subject = args => args?.request?.query ?? args?.request?.remoteId ?? args?.remoteId ?? "";
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label }, currentWebview: { label, windowLabel: label } },
+    transformCallback(callback) { const id = nextId++; callbacks.set(id, callback); return id; },
+    unregisterCallback(id) { callbacks.delete(id); },
+    async invoke(command, args) {
+      if (command === "plugin:event|listen") { const id = nextId++; listeners.push({ id, event: args.event, handler: args.handler }); return id; }
+      calls.push({ command, args: structuredClone(args ?? null), subject: subject(args) });
+      const reply = structuredClone(replies[command]?.(args) ?? null);
+      const key = `${command}:${subject(args)}`;
+      const hold = held.get(key);
+      if (hold?.calls) { hold.calls -= 1; await new Promise(release => hold.waiting.push(release)); }
+      return reply;
+    },
+  };
+  localStorage.setItem("mountlet-add-remote-tutorial-seen", "1");
+  window.fake = {
+    calls, deliver,
+    // Holds back the next reply only, so that a newer request can overtake it.
+    hold(key) { held.set(key, { calls: 1, waiting: [] }); },
+    waiting(key) { return held.get(key)?.waiting.length ?? 0; },
+    release(key) { const waiting = held.get(key)?.waiting ?? []; held.delete(key); waiting.forEach(release => release()); },
+  };
+}
+
+// Reads the state that a person can see. Runs in the page.
+function visibleState() {
+  const text = selector => document.querySelector(selector)?.textContent ?? null;
+  const active = document.activeElement;
+  return {
+    active: document.querySelector(".remote-card.selected")?.dataset.remoteId ?? null,
+    preview: document.querySelector(".remote-card.previewing")?.dataset.remoteId ?? null,
+    title: text(".browser-title strong"),
+    path: text(".path-text"),
+    rows: [...document.querySelectorAll(".file-row")].map(row => row.dataset.entryPath),
+    selectedRows: [...document.querySelectorAll(".file-row.selected")].map(row => row.dataset.entryPath),
+    global: [...document.querySelectorAll(".search-result")].map(row => row.querySelector(".search-result-text").textContent),
+    globalSelected: text(".search-result.selected .search-result-text"),
+    globalStatus: text(".global-search-status"),
+    remote: [...document.querySelectorAll(".remote-search-result")].map(row => row.firstElementChild.textContent),
+    remoteSelected: document.querySelector(".remote-search-result.selected")?.firstElementChild.textContent ?? null,
+    focus: active?.matches(".file-viewport") ? "files" : active?.matches(".remote-card") ? `card:${active.dataset.remoteId}`
+      : active?.matches(".browser-pane .search-input") ? "remote-search" : active?.matches(".search-input") ? "global-search" : active?.tagName ?? null,
+  };
+}
+
+const tests = [];
+const test = (name, options, body) => tests.push({ name, options: { mode: "single", ...options }, body });
+const root = id => ["Folder", "Large", `${id}-a.txt`, `${id}-b.txt`, `${id}-c.txt`];
+
+test("startup shows the window before license, rclone and remotes", {}, async page => {
+  const order = await page.run(() => window.fake.calls.map(call => call.command));
+  for (const later of ["license_status", "check_prerequisites", "list_remotes", "list_folder"]) {
+    assert(order.indexOf("show_startup_windows") < order.indexOf(later), `${later} came before the window`);
+  }
+  await page.until({ active: "alpha", title: "Alpha (Drive)", path: "Remote root", rows: root("alpha"), focus: "card:alpha" });
+});
+
+test("a click selects a remote; hovering only previews it", {}, async page => {
+  await page.click(card("beta"));
+  await page.until({ active: "beta", title: "Beta (Dropbox)", rows: root("beta"), preview: null });
+  await page.hover(card("gamma"));
+  await page.until({ active: "beta", preview: "gamma", title: "Gamma (OneDrive)", rows: root("gamma") });
+  await page.hover(".browser-title");
+  await page.until({ active: "beta", preview: null, title: "Beta (Dropbox)", rows: root("beta") });
+});
+
+test("a late folder reply never replaces the current remote", {}, async page => {
+  await page.hold("list_folder:gamma");
+  await page.click(card("gamma"));
+  await page.waiting("list_folder:gamma");
+  await page.click(card("beta"));
+  await page.until({ active: "beta", rows: root("beta") });
+  await page.release("list_folder:gamma");
+  await page.settle();
+  await page.until({ active: "beta", title: "Beta (Dropbox)", rows: root("beta") });
+  // Sorting draws from the stored folder, which the late reply must not replace.
+  await page.click(".file-sort-button:nth-child(1)");
+  await page.settle();
+  assert.deepEqual((await page.state()).rows, ["Large", "Folder", "beta-c.txt", "beta-b.txt", "beta-a.txt"]);
+});
+
+test("a usage reply updates its own card only", {}, async page => {
+  await page.click(card("gamma"));
+  await page.waiting("refresh_remote_usage:beta");
+  await page.release("refresh_remote_usage:beta");
+  await page.settle();
+  const usage = await page.run(() => [...document.querySelectorAll(".usage-text")].map(node => node.textContent));
+  assert.deepEqual(usage, ["1000 B/4.9 KB", "3.0 KB/4.9 KB", "1000 B/4.9 KB"]);
+  await page.until({ active: "gamma", rows: root("gamma") });
+});
+
+test("a visited remote appears from the cache without waiting", {}, async page => {
+  await page.click(card("beta"));
+  await page.until({ active: "beta", rows: root("beta") });
+  await page.hold("list_folder:alpha");
+  await page.click(card("alpha"));
+  await page.waiting("list_folder:alpha");
+  await page.until({ active: "alpha", title: "Alpha (Drive)", rows: root("alpha") });
+  await page.release("list_folder:alpha");
+});
+
+test("the keyboard moves through remotes, folders and back", {}, async page => {
+  await page.key("ArrowDown");
+  await page.until({ active: "beta", focus: "card:beta" });
+  await page.key("ArrowUp");
+  await page.key("ArrowUp");
+  await page.until({ active: "alpha", focus: "card:alpha", rows: root("alpha") });
+  await page.key("ArrowRight");
+  await page.until({ focus: "files", selectedRows: ["Folder"] });
+  await page.key("ArrowDown", "Shift");
+  await page.until({ selectedRows: ["Folder", "Large"] });
+  await page.key("Home");
+  await page.key("Enter");
+  await page.until({ path: "Folder", rows: ["Folder/inner-1.txt", "Folder/inner-2.txt"], focus: "files" });
+  await page.key("End");
+  await page.until({ selectedRows: ["Folder/inner-2.txt"] });
+  await page.key("Backspace");
+  await page.until({ path: "Remote root", selectedRows: ["Folder"], focus: "files" });
+  await page.key("ArrowLeft");
+  await page.until({ focus: "card:alpha" });
+});
+
+test("a remote keeps its folder and selection", {}, async page => {
+  await page.key("ArrowRight");
+  await page.key("Enter");
+  await page.until({ path: "Folder", focus: "files" });
+  await page.key("End");
+  await page.until({ selectedRows: ["Folder/inner-2.txt"] });
+  await page.click(card("beta"));
+  await page.until({ active: "beta", path: "Remote root" });
+  await page.click(card("alpha"));
+  await page.until({ active: "alpha", path: "Folder", selectedRows: ["Folder/inner-2.txt"] });
+  // The other window and the next launch read what was saved.
+  await page.settle();
+  const { memory } = await page.run(() => window.fake.calls.filter(call => call.command === "persist_browser_memory").at(-1).args);
+  assert.equal(memory.paths.alpha, "Folder");
+  assert.deepEqual(memory.selections.alpha.Folder, { path: "Folder/inner-2.txt", index: 1 });
+});
+
+test("a large folder renders only the visible rows", {}, async page => {
+  await page.key("ArrowRight");
+  await page.key("ArrowDown");
+  await page.key("Enter");
+  await page.until({ path: "Large", focus: "files", selectedRows: ["Large/item-0000.txt"] });
+  const top = (await page.state()).rows;
+  await page.key("End");
+  await page.until({ selectedRows: ["Large/item-2499.txt"] });
+  const bottom = (await page.state()).rows;
+  for (const rows of [top, bottom]) assert(rows.length > 5 && rows.length < 80, `${rows.length} rows are in the page`);
+});
+
+test("file columns sort and keep folders first", {}, async page => {
+  const sizes = ".file-sort-button:nth-child(2)";
+  await page.click(sizes);
+  await page.until({ rows: ["Folder", "Large", "alpha-b.txt", "alpha-c.txt", "alpha-a.txt"] });
+  await page.click(sizes);
+  await page.until({ rows: ["Folder", "Large", "alpha-a.txt", "alpha-c.txt", "alpha-b.txt"] });
+});
+
+test("search in all remotes ignores a late reply and opens a result", {}, async page => {
+  await page.key("f");
+  await page.until({ focus: "global-search" });
+  await page.hold("search_index:o");
+  await page.type("o");
+  await page.waiting("search_index:o");
+  await page.type("k");
+  await page.until({ global: ["ok-one.txt", "ok-two.txt", "ok-three.txt"], globalStatus: "3 results", globalSelected: "ok-one.txt" });
+  await page.release("search_index:o");
+  await page.settle();
+  await page.until({ global: ["ok-one.txt", "ok-two.txt", "ok-three.txt"], focus: "global-search" });
+  await page.key("ArrowDown");
+  await page.until({ globalSelected: "ok-two.txt", title: "Beta (Dropbox)", path: "Folder", focus: "global-search" });
+  await page.key("Escape");
+  await page.until({ focus: "card:beta" });
+  await page.click('.search-result[data-result-index="0"]');
+  await page.until({ focus: "files", active: "beta", path: "Folder" });
+});
+
+test("search in one remote stays with that remote", {}, async page => {
+  await page.key("ArrowRight");
+  await page.key("f");
+  await page.until({ focus: "remote-search" });
+  await page.type("ab");
+  await page.until({ remote: ["ab-one.txt", "ab-two.txt", "ab-three.txt"], remoteSelected: "ab-one.txt" });
+  const searched = await page.run(() => window.fake.calls.filter(call => call.command === "search_index").at(-1).args.request);
+  assert.deepEqual(searched, { query: "ab", remoteId: "alpha", limit: 50 });
+  await page.key("Enter");
+  await page.until({ focus: "files", path: "Folder" });
+});
+
+test("reopening from the tray restores the last owner of the focus", {}, async page => {
+  await page.key("ArrowRight");
+  await page.until({ focus: "files" });
+  await page.run(() => { window.dispatchEvent(new Event("blur")); document.activeElement.blur(); });
+  await page.run(() => window.fake.deliver("restore-keyboard-focus", false));
+  await page.until({ focus: "files" });
+  await page.click(card("beta")); // A real click right after reopening counts.
+  await page.until({ active: "beta", focus: "card:beta" });
+  await page.key("f");
+  await page.run(() => window.fake.deliver("restore-keyboard-focus", true));
+  await page.until({ focus: "card:beta" });
+});
+
+const main = { mode: "multiple" };
+test("detached mode: the main window sends each selection to the browser", main, async page => {
+  await page.until({ title: null, active: "alpha" });
+  await page.settle();
+  const before = await page.run(() => window.fake.calls.length);
+  await page.click(card("beta"));
+  await page.until({ active: "beta", title: null });
+  await page.settle();
+  // The browser is told at once and again when the folder is known.
+  const notify = ["set_browser_window", "set_browser_state", "plugin:event|emit_to"];
+  const order = await page.run(start => window.fake.calls.slice(start).map(call => call.command), before);
+  const steps = ["load_browser_memory", ...notify, "list_folder", "persist_browser_memory", ...notify];
+  assert.deepEqual(order.filter(command => steps.includes(command)), steps); // Background timers also make calls.
+  const sent = await page.run(() => window.fake.calls.filter(call => call.command === "plugin:event|emit_to").at(-1).args);
+  assert.equal(sent.event, "browser-state");
+  assert.equal(sent.target.label, "browser");
+  assert.deepEqual(sent.payload, { remoteId: "beta", path: "", focus: false });
+  await page.key("ArrowRight");
+  await page.settle();
+  const focused = await page.run(() => window.fake.calls.filter(call => call.command === "focus_window").at(-1).args);
+  assert.deepEqual(focused, { label: "browser" });
+});
+
+const detached = { mode: "multiple", label: "browser", query: "?browser=1", state: ["beta", "Folder"] };
+test("browser window: opens the state of the main window", detached, async page => {
+  await page.until({ active: null, title: "Beta (Dropbox)", path: "Folder", rows: ["Folder/inner-1.txt", "Folder/inner-2.txt"], focus: "files" });
+  await page.key("Backspace");
+  await page.until({ path: "Remote root", rows: root("beta"), selectedRows: ["Folder"] });
+  await page.key("ArrowLeft");
+  await page.settle();
+  const focused = await page.run(() => window.fake.calls.filter(call => call.command === "focus_window").at(-1).args);
+  assert.deepEqual(focused, { label: "main" });
+});
+
+test("browser window: only the newest selection is shown", detached, async page => {
+  await page.hold("list_folder:gamma");
+  await page.run(() => window.fake.deliver("browser-state", { remoteId: "gamma", path: "" }));
+  await page.waiting("list_folder:gamma");
+  await page.run(() => window.fake.deliver("browser-state", { remoteId: "alpha", path: "", focus: true }));
+  await page.until({ title: "Alpha (Drive)", rows: root("alpha"), focus: "files" });
+  await page.release("list_folder:gamma");
+  await page.settle();
+  await page.until({ title: "Alpha (Drive)", rows: root("alpha") });
+});
+
+test("browser window: a delayed remote list does not bring back an older selection", detached, async page => {
+  await page.hold("list_remotes:");
+  await page.run(() => window.fake.deliver("browser-state", { remoteId: "gamma", path: "" }));
+  await page.waiting("list_remotes:");
+  await page.run(() => window.fake.deliver("browser-state", { remoteId: "alpha", path: "" }));
+  await page.until({ title: "Alpha (Drive)", rows: root("alpha") });
+  await page.release("list_remotes:");
+  await page.settle();
+  await page.until({ title: "Alpha (Drive)", rows: root("alpha") });
+});
+
+function card(id) { return `.remote-card[data-remote-id="${id}"] .remote-name`; }
+
+// Browser control ---------------------------------------------------------
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
+const server = createServer((request, response) => {
+  const path = resolve(dist, `.${decodeURIComponent(new URL(request.url, "http://localhost").pathname).replace(/\/$/, "/index.html")}`);
+  if (!path.startsWith(dist) || !existsSync(path)) { response.writeHead(404).end(); return; }
+  response.writeHead(200, { "content-type": types[extname(path)] ?? "application/octet-stream" }).end(readFileSync(path));
+});
+
+class Connection {
+  constructor(socket) {
+    this.socket = socket; this.next = 1; this.pending = new Map(); this.errors = new Map();
+    socket.addEventListener("message", ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.method === "Runtime.exceptionThrown") {
+        const details = message.params.exceptionDetails;
+        this.errors.set(message.sessionId, [...(this.errors.get(message.sessionId) ?? []), details.exception?.description ?? details.text]);
+      }
+      const waiting = this.pending.get(message.id);
+      if (!waiting) return;
+      this.pending.delete(message.id);
+      if (message.error) waiting.reject(new Error(message.error.message)); else waiting.resolve(message.result);
+    });
+  }
+  send(method, params = {}, sessionId) {
+    const id = this.next++;
+    this.socket.send(JSON.stringify({ id, method, params, sessionId }));
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+  }
+}
+
+const KEYS = { Enter: [13, "\r"], Escape: [27], Backspace: [8], Home: [36], End: [35], ArrowLeft: [37], ArrowUp: [38], ArrowRight: [39], ArrowDown: [40] };
+const pause = milliseconds => new Promise(done => setTimeout(done, milliseconds));
+
+class Page {
+  constructor(connection, session) { this.connection = connection; this.session = session; }
+  send(method, params) { return this.connection.send(method, params, this.session); }
+  async run(action, ...args) {
+    const { result, exceptionDetails } = await this.send("Runtime.evaluate", {
+      expression: `(${action})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true,
+    });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  }
+  state() { return this.run(visibleState); }
+  /** Waits for the visible state to contain the expected values. */
+  async until(expected, milliseconds = 4000) {
+    const deadline = Date.now() + milliseconds;
+    for (;;) {
+      const state = await this.state();
+      const relevant = Object.fromEntries(Object.keys(expected).map(key => [key, state[key]]));
+      try { assert.deepEqual(relevant, expected); return; }
+      catch (error) { if (Date.now() > deadline) throw error; }
+      await pause(15);
+    }
+  }
+  /** Lets every reply, timer and frame that is already due take effect. */
+  async settle() { await pause(200); await this.run(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))); }
+  hold(key) { return this.run(name => window.fake.hold(name), key); }
+  release(key) { return this.run(name => window.fake.release(name), key); }
+  async waiting(key) {
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      if (await this.run(name => window.fake.waiting(name), key)) return;
+      await pause(15);
+    }
+    throw new Error(`${key} was never requested`);
+  }
+  async hover(selector) {
+    const point = await this.run(name => {
+      const box = document.querySelector(name).getBoundingClientRect();
+      return { x: box.x + Math.min(box.width / 2, 40), y: box.y + box.height / 2 };
+    }, selector);
+    // Two moves, because hovering is ignored until the pointer really moves.
+    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x + 1, y: point.y });
+    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    return point;
+  }
+  async click(selector) {
+    const point = { ...await this.hover(selector), button: "left", clickCount: 1 };
+    await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...point });
+    await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point });
+  }
+  async key(key, modifier) {
+    const [code, text] = KEYS[key] ?? [key.toUpperCase().charCodeAt(0), key];
+    const event = { key, windowsVirtualKeyCode: code, modifiers: modifier === "Shift" ? 8 : 0 };
+    await this.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", text, ...event });
+    await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+  }
+  async type(text) { for (const character of text) await this.key(character); }
+}
+
+async function runTest(connection, origin, { name, options, body }) {
+  // Each test has its own context, so stored paths and queries do not leak.
+  const { browserContextId } = await connection.send("Target.createBrowserContext");
+  const { targetId } = await connection.send("Target.createTarget", { url: "about:blank", browserContextId, width: 1100, height: 760 });
+  const { sessionId } = await connection.send("Target.attachToTarget", { targetId, flatten: true });
+  const page = new Page(connection, sessionId);
+  try {
+    await page.send("Runtime.enable");
+    await page.send("Page.enable");
+    await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const native = { mode: options.mode, label: options.label ?? "main", state: options.state ?? ["", ""] };
+    await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${fakeNative})(${JSON.stringify(native)})` });
+    await page.send("Page.navigate", { url: `${origin}/${options.query ?? ""}` });
+    // Startup ends by restoring the focus; input before that would race it.
+    const ready = options.mode === "multiple" && !options.query ? { active: "alpha", focus: "card:alpha" }
+      : options.query ? { focus: "files" } : { rows: root("alpha"), focus: "card:alpha" };
+    // Loading is slow while the gate compiles. A real stall reports its place.
+    await page.until(ready, 15000).catch(async error => {
+      const calls = await page.run(() => window.fake?.calls.map(call => call.command) ?? "no page").catch(String);
+      throw new Error(`Startup did not finish. Native calls so far: ${calls}\n${error.message}`);
+    });
+    await body(page);
+    const errors = connection.errors.get(sessionId) ?? [];
+    assert.deepEqual(errors, [], "The page reported errors");
+    return null;
+  } catch (error) {
+    return `${name}\n${error.message}`;
+  } finally {
+    await connection.send("Target.disposeBrowserContext", { browserContextId }).catch(() => undefined);
+  }
+}
+
+if (!chromePath) throw new Error("Chrome or Chromium is required; set CHROME to its path");
+if (!existsSync(join(dist, "index.html"))) throw new Error("Run npm run build first");
+const profile = mkdtempSync(join(tmpdir(), "mountlet-preview-"));
+const chrome = spawn(chromePath, [
+  "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions",
+  "--disable-background-networking", "--disable-component-update", "--disable-sync", "--mute-audio", "about:blank",
+], { stdio: ["ignore", "ignore", "pipe"] });
+const closed = new Promise(done => chrome.on("close", done));
+try {
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  const endpoint = await new Promise((done, failed) => {
+    let output = "";
+    chrome.on("close", () => failed(new Error(`Chrome did not start\n${output}`)));
+    chrome.stderr.on("data", chunk => {
+      output += chunk;
+      const match = /DevTools listening on (ws:\S+)/.exec(output);
+      if (match) done(match[1]);
+    });
+  });
+  const socket = new WebSocket(endpoint);
+  await new Promise((done, failed) => { socket.addEventListener("open", done); socket.addEventListener("error", failed); });
+  const connection = new Connection(socket);
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const selected = tests.filter(({ name }) => !process.argv[2] || name.includes(process.argv[2]));
+  assert(selected.length, "No test has that name");
+  const failures = [];
+  const waiting = [...selected];
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    for (let item = waiting.shift(); item; item = waiting.shift()) {
+      const failure = await runTest(connection, origin, item);
+      if (failure) failures.push(failure);
+    }
+  }));
+  for (const failure of failures) console.error(`FAIL ${failure}\n`);
+  if (failures.length) process.exitCode = 1;
+  else console.log(`Preview checks passed: ${selected.length} scenarios.`);
+  socket.close();
+} finally {
+  server.close();
+  chrome.kill();
+  await closed;
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
