@@ -2,14 +2,15 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M03.
+**Next step:** M04.
 
 | Module | Status | Commit |
 | --- | --- | --- |
 | M00 | Verified | The commit that adds `app/scripts/gate.mjs` |
 | M01 | Verified | The commit that adds `app/scripts/test-preview.mjs` |
 | M02 | Verified | The commit that adds `rclone_messages.rs`, and the six that follow it |
-| M03–M20 | Not started | |
+| M03 | Verified | The commit that adds `app_state.rs` |
+| M04–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -65,6 +66,18 @@ Still open: 15 functions return rclone's text, so the text classifier in `remote
 Not run: real Google, Apple and Windows error output; those cases are reported or constructed.
 Next: M03.
 
+## M03, verified, 30 December 2026
+
+Changed: 24 items moved from `lib.rs` to `app_state.rs`, `paths.rs`, `remote_paths.rs`, `redaction.rs` and
+`build_info.rs`, and the sample data to `test_samples.rs`. The three copies of the initial `AppState` are now
+`AppState::new`. `lib.rs` has 580 lines less.
+Checks: full gate passes. A script compared every item before and after the move: only the visibility changed. The
+simplifications after it were read line by line. Added two tests for remote paths and mount detection.
+Still pointing up: `remote_paths.rs` uses `mount_settings` in `lib.rs`, until M04 moves it.
+Bugs: open, numbers 7 and 8 in [Open bugs](#open-bugs).
+Not run: Windows and macOS tests and launches (platform gate 1). Both compile.
+Next: M04.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
@@ -78,6 +91,11 @@ Fix the uncomplicated ones with the module that owns them, each in its own commi
 5. `renderRemoteList` replaces the focused card when a usage reply arrives, so the focus falls back to the page. Arrow
    keys still work.
 6. `png` is an unused dependency on macOS (`app/src-tauri/Cargo.toml`).
+7. `toggle_mount` deletes the error log of a mount as soon as it succeeds, but `/tmp/mountlet-mount-*/rclone.log` is
+   there afterwards, and the running rclone holds it open. Two such files had grown to 29 MB. Probably rclone creates
+   the file again. Decide in M10.
+8. `offline_root` in `paths.rs` does not undo the escaping of `mount_base`, so a base folder with a `\` is read with two.
+   `app_settings` reads it correctly. Fix in M04, by sharing the parser.
 
 ## Entry format
 

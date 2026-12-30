@@ -25,6 +25,11 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | File | Owns |
 | --- | --- |
 | `lib.rs` | Everything not listed below: state, settings, remotes, folders, search, offline files, mounts, windows, startup. Being divided |
+| `app_state.rs` ✓ | `AppState`, the types it holds, the rclone log, and running work on the UI thread |
+| `paths.rs` ✓ | Mountlet's own folders |
+| `remote_paths.rs` ✓ | A remote's rclone address, its mount folder, and whether that is mounted |
+| `redaction.rs` ✓ | Removing secrets from logs and reports |
+| `build_info.rs` ✓ | Version, channel and commit of this build |
 | `main.rs` | Command line options before the app starts |
 | `rclone_messages.rs` ✓ | Why rclone failed (`Failure`), and what a person reads about it |
 | `child_process.rs` | Starting background programs without a console window on Windows |
@@ -35,6 +40,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `platform.rs` | System checks and dialogs: prerequisites, Wayland, sign-in port, notifications, file icons |
 | `work_area.rs` | Usable screen area without panels |
 | `characterization_tests.rs` ✓ | Exact file formats and popup placement, as tests |
+| `test_samples.rs` ✓ | Remotes and folders for tests |
 
 ## Frontend: `app/src`
 

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -15,76 +15,42 @@ use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 use tauri::{LogicalPosition, LogicalSize};
-use tokio::sync::RwLock;
 
+mod app_state;
+mod build_info;
 mod child_process;
 mod config_bundle;
 mod file_managers;
 mod license;
 #[cfg(target_os = "linux")]
 mod linux_tray;
+mod paths;
 mod platform;
 mod rclone_messages;
+mod redaction;
+mod remote_paths;
+#[cfg(test)]
+mod test_samples;
 mod work_area;
+use app_state::{
+    append_rclone_log, run_on_main_async, AppState, CacheState, FileEntry, Remote, WindowAnchor,
+    WindowLayoutRequest,
+};
+use build_info::{build_id, build_revision, BUILD_CHANNEL};
 use child_process::Command;
+use paths::{
+    app_config_path, home_relative, mount_slug, mountlet_config_dir, mountlet_state_dir,
+    offline_root, user_path,
+};
 use rclone_messages::{browser_auth_line, Failure, FailureKind};
+use redaction::redact_sensitive_text;
+use remote_paths::{
+    checked_remote_path, mounted_remote_names, path_is_mounted, remote_mount_path, remote_source,
+};
 use work_area::WorkArea;
 
 const SECRET_FIELD_MASK: &str = "••••••";
 const RUNTIME_SESSION_MARKER: &str = "Mountlet Rust runtime started";
-const BUILD_CHANNEL: &str = match option_env!("MOUNTLET_BUILD_CHANNEL") {
-    Some(channel) => channel,
-    None => "production",
-};
-
-fn build_revision() -> &'static str {
-    option_env!("GITHUB_SHA")
-        .and_then(|revision| revision.get(..7))
-        .unwrap_or("local")
-}
-
-fn build_id() -> String {
-    format!(
-        "{}-{BUILD_CHANNEL}-{}",
-        env!("CARGO_PKG_VERSION"),
-        build_revision()
-    )
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Remote {
-    pub(crate) google_group: Option<String>,
-    pub(crate) configured: bool,
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) provider: String,
-    pub(crate) provider_label: String,
-    pub(crate) mounted: bool,
-    pub(crate) used_bytes: Option<u64>,
-    pub(crate) total_bytes: Option<u64>,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FileEntry {
-    id: String,
-    remote_id: String,
-    path: String,
-    name: String,
-    is_dir: bool,
-    size: u64,
-    modified: String,
-    cache: CacheState,
-}
-
-#[derive(Clone, Serialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct CacheState {
-    cached: bool,
-    offline: bool,
-    partial: bool,
-}
 
 #[derive(Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -249,32 +215,6 @@ struct CreateFileRequest {
     contents: String,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WindowLayoutRequest {
-    mode: String,
-    selected_index: usize,
-    remote_count: usize,
-    browser_items: usize,
-    remote_card_top: u32,
-    global_search_height: u32,
-    browser_search_height: u32,
-    remote_chrome_height: u32,
-    remote_row_height: u32,
-    remote_list_min_height: u32,
-    remote_pane_width: u32,
-    single_window_width: u32,
-    browser_chrome_height: u32,
-    browser_row_height: u32,
-    browser_width: u32,
-    browser_min_height: u32,
-    dialog_min_height: u32,
-    available_x: f64,
-    available_y: f64,
-    available_width: f64,
-    available_height: f64,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SearchRequest {
@@ -365,41 +305,6 @@ struct CreateRemoteRequest {
     remote_path: String,
 }
 
-#[derive(Default)]
-pub(crate) struct AppState {
-    pub(crate) remotes: StdRwLock<Vec<Remote>>,
-    registration_order: StdRwLock<Vec<String>>,
-    folders: RwLock<HashMap<(String, String), Vec<FileEntry>>>,
-    folder_refreshes: Mutex<std::collections::HashSet<(String, String)>>,
-    selections: RwLock<HashMap<(String, String), usize>>,
-    rclone: Option<String>,
-    rclone_config: Option<PathBuf>,
-    browser_state: RwLock<(String, String)>,
-    instance_listener: Option<TcpListener>,
-    window_anchor: Mutex<WindowAnchor>,
-    last_layout: Mutex<Option<WindowLayoutRequest>>,
-    last_tray_activate: Mutex<Option<Instant>>,
-    last_focused_window: Mutex<String>,
-    window_stack_shown: Mutex<bool>,
-    rclone_log: Mutex<VecDeque<String>>,
-    mount_pids: Mutex<HashMap<String, u32>>,
-}
-
-#[derive(Default)]
-struct WindowAnchor {
-    physical_x: f64,
-    physical_y: f64,
-    physical_width: f64,
-    physical_height: f64,
-    scale_factor: f64,
-    valid: bool,
-    user_placed: bool,
-    last_set_physical: Option<(i32, i32)>,
-    ignore_moved_until: Option<Instant>,
-    edge: String,
-    area_signature: (i64, i64, i64, i64),
-}
-
 const PANEL_ICON_MARGIN: f64 = 8.0;
 const DEFAULT_TRAY_ICON_SIZE: f64 = 24.0;
 const PROGRAMMATIC_MOVE_GRACE: Duration = Duration::from_millis(400);
@@ -411,201 +316,6 @@ static BROWSER_MEMORY_WRITE_LOCK: Mutex<()> = Mutex::new(());
 struct NativeLayoutEvent {
     browser_side: String,
     browser_inner_height: f64,
-}
-
-#[cfg(test)]
-fn entry(remote: &str, path: &str, is_dir: bool, size: u64, modified: &str) -> FileEntry {
-    FileEntry {
-        id: format!("{remote}:{path}"),
-        remote_id: remote.into(),
-        path: path.into(),
-        name: path.rsplit('/').next().unwrap_or(path).into(),
-        is_dir,
-        size,
-        modified: modified.into(),
-        cache: CacheState::default(),
-    }
-}
-
-#[cfg(test)]
-fn sample_state() -> AppState {
-    let remotes: Vec<Remote> = vec![
-        (
-            "drive-ehol",
-            "EHol",
-            "drive",
-            "Drive",
-            true,
-            Some(5_400_000_000),
-            Some(15_000_000_000),
-        ),
-        (
-            "photos-ehol",
-            "EHol",
-            "gphotos",
-            "Google Photos",
-            false,
-            None,
-            None,
-        ),
-        (
-            "drive-ehil",
-            "EHil",
-            "drive",
-            "Drive",
-            true,
-            Some(2_900_000_000),
-            Some(15_000_000_000),
-        ),
-        (
-            "dropbox",
-            "EHol",
-            "dropbox",
-            "Dropbox",
-            true,
-            Some(180_000_000),
-            Some(2_000_000_000),
-        ),
-        (
-            "onedrive",
-            "EHil",
-            "onedrive",
-            "OneDrive",
-            true,
-            Some(60_000_000),
-            Some(5_000_000_000),
-        ),
-        (
-            "mega",
-            "MEGA Personal",
-            "mega",
-            "MEGA",
-            true,
-            Some(250_000_000),
-            Some(25_000_000_000),
-        ),
-        (
-            "proton",
-            "EH Proton",
-            "protondrive",
-            "Proton Drive",
-            false,
-            Some(0),
-            Some(2_000_000_000),
-        ),
-        (
-            "icloud-personal",
-            "Personal",
-            "iclouddrive",
-            "iCloud",
-            true,
-            None,
-            None,
-        ),
-        (
-            "icloud-photos",
-            "Photos",
-            "iclouddrive",
-            "iCloud",
-            false,
-            None,
-            None,
-        ),
-    ]
-    .into_iter()
-    .map(
-        |(id, name, provider, provider_label, mounted, used_bytes, total_bytes)| Remote {
-            google_group: None,
-            configured: true,
-            id: id.into(),
-            name: name.into(),
-            provider: provider.into(),
-            provider_label: provider_label.into(),
-            mounted,
-            used_bytes,
-            total_bytes,
-        },
-    )
-    .collect();
-
-    let mut folders = HashMap::new();
-    for remote in &remotes {
-        let mut root = vec![
-            entry(&remote.id, "Archive", true, 0, "2026-08-12 09:14"),
-            entry(&remote.id, "Books", true, 0, "2026-08-10 18:21"),
-            entry(&remote.id, "Medical records", true, 0, "2026-07-29 07:20"),
-            entry(&remote.id, "Projects", true, 0, "2026-08-15 22:44"),
-            entry(&remote.id, "Notes.docx", false, 5_325, "2026-08-15 09:05"),
-            entry(
-                &remote.id,
-                "Release checklist.pdf",
-                false,
-                201_934,
-                "2026-08-16 00:48",
-            ),
-        ];
-        if let Some(file) = root.get_mut(4) {
-            file.cache.cached = true;
-        }
-        if let Some(file) = root.get_mut(5) {
-            file.cache.offline = true;
-        }
-        folders.insert((remote.id.clone(), String::new()), root);
-        folders.insert(
-            (remote.id.clone(), "Projects".into()),
-            (0..2500)
-                .map(|index| {
-                    entry(
-                        &remote.id,
-                        &format!("Projects/Project {:04}.txt", index + 1),
-                        false,
-                        1200 + index * 37,
-                        "2026-08-15 21:30",
-                    )
-                })
-                .collect(),
-        );
-    }
-    let registration_order = remotes.iter().map(|remote| remote.id.clone()).collect();
-    AppState {
-        remotes: StdRwLock::new(remotes),
-        registration_order: StdRwLock::new(registration_order),
-        folders: RwLock::new(folders),
-        folder_refreshes: Mutex::new(std::collections::HashSet::new()),
-        selections: RwLock::new(HashMap::new()),
-        rclone: None,
-        rclone_config: None,
-        browser_state: RwLock::new((String::new(), String::new())),
-        instance_listener: None,
-        window_anchor: Mutex::new(WindowAnchor::default()),
-        last_layout: Mutex::new(None),
-        last_tray_activate: Mutex::new(None),
-        last_focused_window: Mutex::new("main".into()),
-        window_stack_shown: Mutex::new(false),
-        rclone_log: Mutex::new(VecDeque::new()),
-        mount_pids: Mutex::new(HashMap::new()),
-    }
-}
-
-fn empty_state() -> AppState {
-    AppState {
-        remotes: StdRwLock::new(Vec::new()),
-        registration_order: StdRwLock::new(Vec::new()),
-        folders: RwLock::new(HashMap::new()),
-        folder_refreshes: Mutex::new(std::collections::HashSet::new()),
-        selections: RwLock::new(HashMap::new()),
-        rclone: Some(find_rclone()),
-        rclone_config: default_rclone_config_path(),
-        browser_state: RwLock::new((String::new(), String::new())),
-        instance_listener: None,
-        window_anchor: Mutex::new(WindowAnchor::default()),
-        last_layout: Mutex::new(None),
-        last_tray_activate: Mutex::new(None),
-        last_focused_window: Mutex::new("main".into()),
-        window_stack_shown: Mutex::new(false),
-        rclone_log: Mutex::new(VecDeque::new()),
-        mount_pids: Mutex::new(HashMap::new()),
-    }
 }
 
 fn find_rclone() -> String {
@@ -683,64 +393,6 @@ fn prepare_bundled_rclone(source: &Path) -> PathBuf {
         }
     }
     source.to_path_buf()
-}
-
-fn home_relative(parts: &[&str]) -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"));
-    #[cfg(not(target_os = "windows"))]
-    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"));
-    let mut path = PathBuf::from(home?);
-    for part in parts {
-        path.push(part);
-    }
-    Some(path)
-}
-
-fn mountlet_config_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .map(|path| path.join("Mountlet"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|path| path.join("Library/Application Support/Mountlet"))
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home_relative(&[".config"]))
-            .map(|path| path.join("mountlet"))
-    }
-}
-
-fn app_config_path() -> Option<PathBuf> {
-    mountlet_config_dir().map(|path| path.join("config.toml"))
-}
-
-fn mountlet_state_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .map(|path| path.join("Mountlet/State"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        home_relative(&["Library", "Application Support", "Mountlet"])
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home_relative(&[".local", "state"]))
-            .map(|path| path.join("mountlet"))
-    }
 }
 
 fn notice_state_path() -> Option<PathBuf> {
@@ -1573,32 +1225,6 @@ async fn start_initial_metadata_index(state: tauri::State<'_, AppState>) -> Resu
     .await
     .map_err(|error| error.to_string())?;
     Ok(())
-}
-
-fn offline_root() -> Option<PathBuf> {
-    let mut root = home_relative(&["Mountlet"])?;
-    if let Some(path) = app_config_path() {
-        if let Ok(text) = fs::read_to_string(path) {
-            for raw in text.lines() {
-                let line = raw.trim();
-                if let Some((key, value)) = line.split_once('=') {
-                    if key.trim() == "mount_base" {
-                        let value = value.trim().trim_matches('"');
-                        if !value.is_empty() {
-                            root = PathBuf::from(value);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    root.push("offline");
-    Some(root)
-}
-
-fn mountlet_root() -> Option<PathBuf> {
-    offline_root().and_then(|path| path.parent().map(Path::to_path_buf))
 }
 
 pub(crate) fn open_local_path(path: &Path) -> Result<(), String> {
@@ -2734,21 +2360,6 @@ fn shortcut_preferences() -> HashMap<String, Vec<String>> {
     values
 }
 
-fn mounted_remote_names() -> Vec<String> {
-    let Ok(text) = fs::read_to_string("/proc/self/mountinfo") else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter_map(|line| line.split_whitespace().nth(4))
-        .map(|path| path.replace("\\040", " "))
-        .filter_map(|path| {
-            Path::new(&path)
-                .file_name()
-                .map(|name| name.to_string_lossy().to_string())
-        })
-        .collect()
-}
-
 #[cfg(target_os = "windows")]
 fn cleanup_stale_mounts(_state: &AppState) {
     // WinFsp mount points can remain as blocking reparse points after an
@@ -2758,7 +2369,7 @@ fn cleanup_stale_mounts(_state: &AppState) {
 
 #[cfg(not(target_os = "windows"))]
 fn cleanup_stale_mounts(_state: &AppState) {
-    let Some(root) = mountlet_root().map(|root| root.join("mounted")) else {
+    let Some(root) = paths::mountlet_root().map(|root| root.join("mounted")) else {
         return;
     };
     #[cfg(target_os = "linux")]
@@ -2843,31 +2454,6 @@ fn cleanup_directories(root: &Path, is_mounted: impl Fn(&Path) -> bool) -> Vec<P
     directories
 }
 
-fn remote_mount_path(remote_id: &str) -> Result<PathBuf, String> {
-    let configured = mount_settings()
-        .remove(remote_id)
-        .and_then(|settings| settings.mount_path);
-    let root = mountlet_root().ok_or("Could not resolve Mountlet's data folder")?;
-    Ok(match configured {
-        Some(path) if Path::new(&path).is_absolute() => PathBuf::from(path),
-        Some(path) => root.join("mounted").join(path),
-        None => root.join("mounted").join(mount_slug(remote_id)),
-    })
-}
-
-fn remote_source(remote_id: &str) -> String {
-    let path = mount_settings()
-        .remove(remote_id)
-        .map(|settings| settings.remote_path)
-        .unwrap_or_default();
-    let path = path.trim().trim_start_matches('/');
-    if path.is_empty() {
-        format!("{remote_id}:")
-    } else {
-        format!("{remote_id}:{path}")
-    }
-}
-
 fn effective_mount_flags(remote_id: &str, provider: &str) -> Vec<String> {
     let mut flags = default_mount_flags(provider)
         .iter()
@@ -2888,54 +2474,6 @@ fn effective_mount_flags(remote_id: &str, provider: &str) -> Vec<String> {
         flags.push("--read-only".into());
     }
     flags
-}
-
-fn path_is_mounted(path: &Path) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let expected = path.to_string_lossy();
-        fs::read_to_string("/proc/self/mountinfo")
-            .ok()
-            .map(|text| {
-                text.lines().any(|line| {
-                    line.split_whitespace()
-                        .nth(4)
-                        .map(|value| value.replace("\\040", " ") == expected)
-                        .unwrap_or(false)
-                })
-            })
-            .unwrap_or(false)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let path = path.to_path_buf();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            use std::os::windows::fs::MetadataExt;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-            let mounted = path
-                .symlink_metadata()
-                .map(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-                .unwrap_or(false);
-            let _ = sender.send(mounted);
-        });
-        receiver
-            .recv_timeout(Duration::from_millis(200))
-            .unwrap_or(false)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let expected = path.to_string_lossy();
-        Command::new("/sbin/mount")
-            .output()
-            .ok()
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .any(|line| line.contains(&format!(" on {expected} (")))
-            })
-            .unwrap_or(false)
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -3028,18 +2566,6 @@ fn default_mount_flags(provider: &str) -> &'static [&'static str] {
         ],
         _ => &["--vfs-cache-mode", "full"],
     }
-}
-
-fn mount_slug(value: &str) -> String {
-    let mut result = String::new();
-    for character in value.chars() {
-        if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
-            result.push(character);
-        } else if !result.ends_with('_') {
-            result.push('_');
-        }
-    }
-    result.trim_matches(&['.', '_'][..]).to_string()
 }
 
 fn provider_label(name: &str, backend: &str, values: &HashMap<String, String>) -> String {
@@ -3270,20 +2796,7 @@ fn discover_state() -> Option<AppState> {
     Some(AppState {
         remotes: StdRwLock::new(ordered.into_iter().map(|(_, _, remote)| remote).collect()),
         registration_order: StdRwLock::new(registration_order),
-        folders: RwLock::new(HashMap::new()),
-        folder_refreshes: Mutex::new(std::collections::HashSet::new()),
-        selections: RwLock::new(HashMap::new()),
-        rclone: Some(rclone),
-        rclone_config: Some(config),
-        browser_state: RwLock::new((String::new(), String::new())),
-        instance_listener: None,
-        window_anchor: Mutex::new(WindowAnchor::default()),
-        last_layout: Mutex::new(None),
-        last_tray_activate: Mutex::new(None),
-        last_focused_window: Mutex::new("main".into()),
-        window_stack_shown: Mutex::new(false),
-        rclone_log: Mutex::new(VecDeque::new()),
-        mount_pids: Mutex::new(HashMap::new()),
+        ..AppState::new(Some(rclone), Some(config))
     })
 }
 
@@ -3650,17 +3163,6 @@ fn remove_persistent_remote(remote_id: &str) -> Result<(), String> {
     fs::rename(temporary, path).map_err(|error| error.to_string())
 }
 
-fn append_rclone_log(state: &AppState, text: impl Into<String>) {
-    if let Ok(mut log) = state.rclone_log.lock() {
-        for line in text.into().lines() {
-            log.push_back(line.to_string());
-        }
-        while log.len() > 2_000 {
-            log.pop_front();
-        }
-    }
-}
-
 #[tauri::command]
 fn rclone_output(state: tauri::State<'_, AppState>) -> String {
     state
@@ -3704,21 +3206,6 @@ fn app_diagnostics(window: tauri::WebviewWindow, state: tauri::State<'_, AppStat
         state.rclone_config.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "unavailable".into()),
         mountlet_config_dir().map(|path| path.display().to_string()).unwrap_or_else(|| "unavailable".into()), work_area,
     )
-}
-
-async fn run_on_main_async<T, F>(app: tauri::AppHandle, work: F) -> Result<T, String>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        let _ = sender.send(work());
-    })
-    .map_err(|error| error.to_string())?;
-    receiver
-        .await
-        .map_err(|_| "The UI thread did not run the request.".into())
 }
 
 #[tauri::command]
@@ -3927,45 +3414,6 @@ fn read_clipboard() -> Result<String, String> {
 #[tauri::command]
 async fn license_default_device_label() -> String {
     license::default_device_label()
-}
-
-fn redact_config(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            let Some((key, _)) = line.split_once('=') else {
-                return line.to_string();
-            };
-            if [
-                "token", "pass", "password", "secret", "cookie", "key", "bearer", "otp", "trust",
-            ]
-            .iter()
-            .any(|word| key.trim().to_ascii_lowercase().contains(word))
-            {
-                format!("{} = <redacted>", key.trim())
-            } else {
-                line.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn redact_sensitive_text(text: &str) -> String {
-    use std::sync::OnceLock;
-    static LICENSE: OnceLock<regex::Regex> = OnceLock::new();
-    static ASSIGNMENT: OnceLock<regex::Regex> = OnceLock::new();
-    static URL_SECRET: OnceLock<regex::Regex> = OnceLock::new();
-    let value = LICENSE
-        .get_or_init(|| regex::Regex::new(r"(?i)\bMNT-[A-Z0-9-]{8,}\b").unwrap())
-        .replace_all(text, "MNT-[redacted]");
-    let value = URL_SECRET
-        .get_or_init(|| {
-            regex::Regex::new(r"(?i)([?&](?:token|key|secret|password|code)=)[^&\s]+").unwrap()
-        })
-        .replace_all(&value, "$1[redacted]");
-    let value = ASSIGNMENT.get_or_init(|| regex::Regex::new(r#"(?i)\b(token|secret|password|pass|access_key|secret_key|client_secret)\b([\"'\s:=]+)([^\"'\s,;]+)"#).unwrap())
-        .replace_all(&value, "$1$2[redacted]");
-    redact_config(&value)
 }
 
 fn runtime_log_path() -> Result<PathBuf, String> {
@@ -5216,22 +4664,6 @@ fn open_config_backup_folder() -> Result<(), String> {
         .join("backups");
     fs::create_dir_all(&path).map_err(|error| error.to_string())?;
     open_local_path(&path)
-}
-
-fn user_path(value: &str) -> Result<PathBuf, String> {
-    let path = PathBuf::from(value.trim());
-    if path.is_absolute() {
-        return Ok(path);
-    }
-    let home = env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .ok_or("Home directory is unavailable")?;
-    Ok(if value.trim().starts_with("~/") {
-        home.join(value.trim().trim_start_matches("~/"))
-    } else {
-        home.join(path)
-    })
 }
 
 fn config_fingerprint(config: &Path) -> String {
@@ -6530,19 +5962,6 @@ async fn invalidate_folder(
     let key = (request.remote_id, request.path);
     state.folders.write().await.remove(&key);
     Ok(())
-}
-
-fn checked_remote_path(remote_id: &str, path: &str) -> Result<String, String> {
-    if remote_id.trim().is_empty() || path.split('/').any(|part| part == "..") {
-        return Err("Invalid remote path".into());
-    }
-    let base = remote_source(remote_id);
-    let relative = path.trim_matches('/');
-    Ok(if relative.is_empty() {
-        base
-    } else {
-        format!("{}/{relative}", base.trim_end_matches('/'))
-    })
 }
 
 fn gphotos_mutation_error(remote_id: &str, path: &str, action: &str) -> Result<(), String> {
@@ -8711,7 +8130,8 @@ pub fn run() {
             }
         }
     }
-    let mut state = discover_state().unwrap_or_else(empty_state);
+    let mut state = discover_state()
+        .unwrap_or_else(|| AppState::new(Some(find_rclone()), default_rclone_config_path()));
     state.instance_listener = listener.try_clone().ok();
     tauri::Builder::default()
         .plugin(tauri_plugin_drag::init())
@@ -9340,6 +8760,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::test_samples::sample_state;
 
     #[test]
     fn large_folder_is_an_immutable_backend_snapshot() {
@@ -9492,21 +8913,6 @@ mod tests {
         assert_eq!(focused_window_label(false, false), None);
         // Defensive priority if a backend transiently reports both focused.
         assert_eq!(focused_window_label(true, true), Some("browser"));
-    }
-
-    #[test]
-    fn diagnostic_redaction_never_leaks_credentials() {
-        let source = "[remote]\ntype = drive\ntoken = secret-token\nclient_secret = secret\nuser = visible@example.com\n";
-        let redacted = redact_config(source);
-        assert!(!redacted.contains("secret-token"));
-        assert!(!redacted.contains("client_secret = secret"));
-        assert!(redacted.contains("type = drive"));
-        assert!(redacted.contains("user = visible@example.com"));
-        let arbitrary =
-            redact_sensitive_text("MNT-ABCDEFGH token: abc https://x.test/?code=123&safe=yes");
-        assert!(!arbitrary.contains("ABCDEFGH"));
-        assert!(!arbitrary.contains("token: abc"));
-        assert!(!arbitrary.contains("code=123"));
     }
 
     #[test]
