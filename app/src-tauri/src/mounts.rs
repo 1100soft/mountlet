@@ -17,7 +17,7 @@ use crate::rclone_config::read_rclone_section;
 use crate::rclone_messages::Failure;
 use crate::remote_paths::{path_is_mounted, remote_mount_path, remote_source};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Mounts a remote, or releases it if it is mounted. Returns whether it is mounted
@@ -451,18 +451,13 @@ pub(crate) fn cleanup_stale_mounts(_state: &AppState) {
 
 #[cfg(target_os = "linux")]
 fn release_unknown_mounts(state: &AppState, root: &Path) {
-    let expected: Vec<String> = state
+    let expected: Vec<PathBuf> = state
         .remote_list()
         .unwrap_or_default()
         .iter()
         .filter_map(|remote| remote_mount_path(&remote.id).ok())
-        .map(|path| path.to_string_lossy().into_owned())
         .collect();
-    let root = root.to_string_lossy();
-    for target in crate::remote_paths::linux_mount_points() {
-        if !target.starts_with(&*root) || expected.contains(&target) {
-            continue;
-        }
+    for target in unknown_mounts(crate::remote_paths::linux_mount_points(), root, &expected) {
         // `-z` also releases a mount whose rclone is gone and that no longer answers.
         let released = [
             ("fusermount3", vec!["-u", "-z", &target]),
@@ -487,9 +482,27 @@ fn release_unknown_mounts(state: &AppState, root: &Path) {
     }
 }
 
+/// The mounts inside `root` that belong to no remote.
+///
+/// Empty if no remote is known. The list is also empty when `rclone.conf` could not
+/// be read, and then every drive in use would look unknown.
+#[cfg(target_os = "linux")]
+fn unknown_mounts(mounts: Vec<String>, root: &Path, expected: &[PathBuf]) -> Vec<String> {
+    if expected.is_empty() {
+        return Vec::new();
+    }
+    mounts
+        .into_iter()
+        .filter(|mount| {
+            let path = Path::new(mount);
+            path != root && path.starts_with(root) && !expected.iter().any(|known| known == path)
+        })
+        .collect()
+}
+
 /// All folders below `root` that are not inside a mount, the deepest first.
 #[cfg(any(not(target_os = "windows"), test))]
-fn cleanup_directories(root: &Path, is_mounted: impl Fn(&Path) -> bool) -> Vec<std::path::PathBuf> {
+fn cleanup_directories(root: &Path, is_mounted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut directories = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
@@ -539,6 +552,28 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     use crate::rclone_messages::FailureKind;
     use std::env;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_mounts_of_unknown_remotes_are_stale() {
+        let root = Path::new("/home/a/Mountlet/mounted");
+        let mounts = [
+            "/",
+            "/home/a/Mountlet/mounted",
+            "/home/a/Mountlet/mounted/known",
+            "/home/a/Mountlet/mounted/old name",
+            "/home/a/Mountlet/mounted-elsewhere/disk",
+        ];
+        let unknown = |expected: &[PathBuf]| {
+            unknown_mounts(mounts.map(String::from).to_vec(), root, expected)
+        };
+        assert_eq!(
+            unknown(&[root.join("known")]),
+            ["/home/a/Mountlet/mounted/old name"]
+        );
+        // As after a failure to read the configuration.
+        assert!(unknown(&[]).is_empty());
+    }
 
     #[test]
     fn stale_mount_cleanup_never_descends_into_live_mounts() {
