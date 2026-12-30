@@ -1,11 +1,8 @@
-import { describeRemoteFailure } from "./remote_auth.ts";
+// What all dialogs share: the layer over the page, the focus inside it, the drop-down
+// that follows the zoom, and the short questions and messages.
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
-  const result = document.createElement(tag);
-  result.className = className;
-  result.textContent = text;
-  return result;
-}
+import { element } from "./dom.ts";
+import { describeRemoteFailure } from "./remote_auth.ts";
 
 const FOCUSABLE = "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
 let closeScaledSelect: (() => void) | null = null;
@@ -17,7 +14,7 @@ export function bindScaledSelect(select: HTMLSelectElement): HTMLSelectElement {
     if (select.disabled) return;
     closeScaledSelect?.();
     document.querySelector(".select-menu")?.remove();
-    const menu = node("div", "select-menu context-menu");
+    const menu = element("div", "select-menu context-menu");
     const rect = select.getBoundingClientRect();
     menu.style.left = `${rect.left}px`;
     menu.style.top = `${rect.bottom}px`;
@@ -97,7 +94,7 @@ export function bindScaledSelect(select: HTMLSelectElement): HTMLSelectElement {
       }
     };
     for (const [index, option] of options.entries()) {
-      const item = node("button", `context-action${index === active ? " active" : ""}`, option.text);
+      const item = element("button", `context-action${index === active ? " active" : ""}`, option.text);
       item.type = "button";
       item.disabled = option.disabled;
       item.addEventListener("click", () => choose(index));
@@ -190,6 +187,29 @@ export function trapModalFocus(layer: HTMLElement, dialog: HTMLElement, defaultF
   queueMicrotask(() => (defaultFocus && dialog.contains(defaultFocus) ? defaultFocus : focusable()[0])?.focus());
 }
 
+export function closeOpenDialog(): void {
+  document.querySelector(".modal-layer")?.remove();
+}
+
+/**
+ * Makes a dialog with a title. The caller appends the content and `actions`, and `show`
+ * puts it on the page. Escape and a click beside the dialog press its Close button.
+ */
+export function createDialog(className: string, title: string) {
+  const layer = element("div", "modal-layer");
+  const dialog = element("section", `modal-dialog ${className}`);
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.append(element("h2", "", title));
+  layer.append(dialog);
+  return {
+    layer, dialog,
+    actions: element("div", "dialog-actions"),
+    show(focus: HTMLElement) { document.body.append(layer); trapModalFocus(layer, dialog, focus); },
+    close: () => layer.remove(),
+  };
+}
+
 interface DialogOptions {
   title: string;
   message: string;
@@ -201,10 +221,10 @@ interface DialogOptions {
 export function ownedDialog(options: DialogOptions): Promise<string | boolean> {
   document.querySelector(".owned-dialog-layer")?.remove();
   return new Promise(resolve => {
-    const layer = node("div", "modal-layer owned-dialog-layer");
-    const dialog = node("section", "modal-dialog owned-dialog");
+    const layer = element("div", "modal-layer owned-dialog-layer");
+    const dialog = element("section", "modal-dialog owned-dialog");
     dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
-    dialog.append(node("h2", "", options.title), node("p", "dialog-message", options.message));
+    dialog.append(element("h2", "", options.title), element("p", "dialog-message", options.message));
     let input: HTMLInputElement | HTMLSelectElement | null = null;
     const inputOptions = options.input;
     if (inputOptions) {
@@ -218,13 +238,13 @@ export function ownedDialog(options: DialogOptions): Promise<string | boolean> {
       input.value = inputOptions.value;
       dialog.append(input);
     }
-    const actions = node("div", "dialog-actions");
-    const confirm = node("button", "primary", options.confirmLabel ?? "OK");
+    const actions = element("div", "dialog-actions");
+    const confirm = element("button", "primary", options.confirmLabel ?? "OK");
     confirm.dataset.dialogConfirm = "true";
     const finish = (value: string | boolean) => { layer.remove(); resolve(value); };
     confirm.addEventListener("click", () => finish(input ? input.value : true));
     if (options.cancelLabel !== null) {
-      const cancel = node("button", "", options.cancelLabel ?? "Cancel");
+      const cancel = element("button", "", options.cancelLabel ?? "Cancel");
       cancel.dataset.dialogCancel = "true";
       cancel.addEventListener("click", () => finish(false)); actions.append(cancel);
     }

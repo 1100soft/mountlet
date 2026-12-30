@@ -1,47 +1,41 @@
 import type { AppSettings, Remote } from "./model.ts";
 import type { FileManagerOption } from "./backend.ts";
 import { trapModalFocus, bindScaledSelect } from "./dialogs.ts";
+import { element } from "./dom.ts";
 
 type SaveHandler = (settings: AppSettings) => Promise<void>;
 
-function node<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
-  const value = document.createElement(tag);
-  value.className = className;
-  value.textContent = text;
-  return value;
-}
-
 function option(value: string, label: string): HTMLOptionElement {
-  const item = node("option", "", label);
+  const item = element("option", "", label);
   item.value = value;
   return item;
 }
 
 function fieldRow(label: string, control: HTMLElement): HTMLElement {
-  const row = node("label", "settings-row");
-  row.append(node("span", "settings-label", label), control);
+  const row = element("label", "settings-row");
+  row.append(element("span", "settings-label", label), control);
   return row;
 }
 
 function textField(value: string, type = "text"): HTMLInputElement {
-  const input = node("input", "settings-input") as HTMLInputElement;
+  const input = element("input", "settings-input") as HTMLInputElement;
   input.type = type;
   input.value = value;
   return input;
 }
 
 function checkField(label: string, checked: boolean, tooltip: string): HTMLLabelElement {
-  const wrapper = node("label", "settings-check") as HTMLLabelElement;
-  const input = node("input") as HTMLInputElement;
+  const wrapper = element("label", "settings-check") as HTMLLabelElement;
+  const input = element("input") as HTMLInputElement;
   input.type = "checkbox";
   input.checked = checked;
   wrapper.title = tooltip;
-  wrapper.append(input, node("span", "", label));
+  wrapper.append(input, element("span", "", label));
   return wrapper;
 }
 
 function selectField(value: string, values: Array<[string, string]>): HTMLSelectElement {
-  const select = bindScaledSelect(node("select", "settings-input") as HTMLSelectElement);
+  const select = bindScaledSelect(element("select", "settings-input") as HTMLSelectElement);
   for (const [candidate, label] of values) select.append(option(candidate, label));
   select.value = value;
   return select;
@@ -54,21 +48,21 @@ export function openAppSettingsDialog(
   extras: { fileManagers?: readonly FileManagerOption[]; wayland?: boolean; initialPage?: string } = {},
 ): void {
   document.querySelector(".modal-layer")?.remove();
-  const layer = node("div", "modal-layer");
-  const dialog = node("section", "modal-dialog app-settings-dialog");
+  const layer = element("div", "modal-layer");
+  const dialog = element("section", "modal-dialog app-settings-dialog");
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
   dialog.setAttribute("aria-labelledby", "app-settings-title");
-  const title = node("h2", "", "App settings");
+  const title = element("h2", "", "App settings");
   title.id = "app-settings-title";
 
-  const tabs = node("div", "settings-tabs");
-  const pages = node("div", "settings-pages");
+  const tabs = element("div", "settings-tabs");
+  const pages = element("div", "settings-pages");
   const controls: Record<string, HTMLInputElement | HTMLSelectElement> = {};
   const addPage = (name: string) => {
-    const button = node("button", "settings-tab", name);
+    const button = element("button", "settings-tab", name);
     button.type = "button";
-    const page = node("div", "settings-page");
+    const page = element("div", "settings-page");
     page.dataset.page = name;
     const activate = () => {
       tabs.querySelectorAll("button").forEach(item => item.classList.toggle("active", item === button));
@@ -91,16 +85,16 @@ export function openAppSettingsDialog(
   bind("startAtLogin", startAtLogin.querySelector("input")!);
   general.append(startAtLogin);
   general.append(fieldRow("App folder", bind("mountBase", textField(initial.mountBase))));
-  const mode = node("div", "window-mode-choices");
+  const mode = element("div", "window-mode-choices");
   for (const [value, label, description] of [
     ["single", "Single window", "Dock files beside the remote list."],
     ["multiple", "Multiple windows", "Open Mountlet Files as a separate window."],
   ]) {
-    const choice = node("label", "window-mode-choice");
-    const radio = node("input") as HTMLInputElement;
+    const choice = element("label", "window-mode-choice");
+    const radio = element("input") as HTMLInputElement;
     radio.type = "radio"; radio.name = "window-mode"; radio.value = value; radio.checked = initial.windowMode === value;
     choice.title = description;
-    choice.append(radio, node("strong", "", label), node("small", "", description));
+    choice.append(radio, element("strong", "", label), element("small", "", description));
     mode.append(choice);
   }
   general.append(fieldRow("Window mode", mode));
@@ -113,7 +107,7 @@ export function openAppSettingsDialog(
         radio.checked = true;
       }
     }
-    general.append(node("p", "settings-warning", "Wayland requires a single window."));
+    general.append(element("p", "settings-warning", "Wayland requires a single window."));
   }
   general.append(fieldRow("Theme", bind("theme", selectField(initial.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]]))));
 
@@ -145,7 +139,7 @@ export function openAppSettingsDialog(
   files.append(fieldRow("Maximum visible items", maximum));
   const checkInterval = bind("remoteCheckInterval", textField(String(initial.remoteCheckInterval), "number"));
   checkInterval.title = "Seconds between background checks for cloud-side changes in cached and offline files. Use 0 for manual sync only.";
-  files.append(fieldRow("Cloud check interval", checkInterval), node("p", "settings-warning", "Mountlet file edits are direct, permanent, and not undoable."));
+  files.append(fieldRow("Cloud check interval", checkInterval), element("p", "settings-warning", "Mountlet file edits are direct, permanent, and not undoable."));
 
   const sync = addPage("Config Sync");
   const syncRemote = bind("configSyncRemote", selectField(initial.configSyncRemote, [["", "Not set"], ...remotes.map(remote => [remote.id, `${remote.name} (${remote.providerLabel})`] as [string, string]) ]));
@@ -157,12 +151,12 @@ export function openAppSettingsDialog(
     fieldRow("Info", bind("noticeInfoDisplay", selectField(initial.noticeInfoDisplay, [["tray", "Tray notification"], ["dialog", "Dialog"], ["off", "Off"]]))),
     fieldRow("Important", bind("noticeImportantDisplay", selectField(initial.noticeImportantDisplay, displays))),
     fieldRow("Check interval", bind("noticeCheckInterval", textField(String(initial.noticeCheckInterval), "number"))),
-    node("p", "settings-warning", "Critical notices are always shown."),
+    element("p", "settings-warning", "Critical notices are always shown."),
   );
 
-  const actions = node("div", "dialog-actions");
-  const cancel = node("button", "", "Cancel"); cancel.type = "button";
-  const save = node("button", "primary", "Save"); save.type = "button"; save.disabled = true;
+  const actions = element("div", "dialog-actions");
+  const cancel = element("button", "", "Cancel"); cancel.type = "button";
+  const save = element("button", "primary", "Save"); save.type = "button"; save.disabled = true;
   actions.append(cancel, save);
   cancel.dataset.dialogCancel = "true";
   save.dataset.dialogConfirm = "true";

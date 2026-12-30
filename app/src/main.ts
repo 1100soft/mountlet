@@ -1,33 +1,32 @@
-import "./style.css";
-import { bindLicenseKeyPaste } from "./license_key_paste.ts";
-import { authenticationFieldChanged, defaultOAuthClient, describeRemoteFailure, OAUTH_REMOTE_TYPES, SIGN_IN_REQUIRED } from "./remote_auth.ts";
-import { completeStartupSmoke, exportConfigBundle, importConfigBundle, markCrashReported, pullConfigSync, pushConfigSync, startupSmokeEnabled, submitBugReport, unreportedCrash } from "./backend.ts";
-import { changedOfflineRemotes } from "./backend.ts";
-import { refreshNativeTrayMenu } from "./backend.ts";
-import { detectRemoteCacheChanges } from "./backend.ts";
-import { configSyncStatus } from "./backend.ts";
-import { dragPreviewIcon, materializeEntriesForDrag } from "./backend.ts";
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import { activateLicense, clipboardText, deactivateLicenseDevice, oauthClientAvailability, licenseDefaultDeviceLabel, licenseDevices, licenseStatus, refreshLicense, type LicenseStatus } from "./backend.ts";
 import { openAddRemoteDialog } from "./add_remote_dialog.ts";
+import { applyWindowLayout, appVersion, autoMountRemoteIds, bugReportPreview, changedOfflineRemotes, checkPrerequisites, clearResolvedCache, completeStartupSmoke, configWizardStep, createRemoteFile, createRemoteFolder, deleteRemote, deleteRemoteEntry, desktopHints, detectRemoteCacheChanges, dragPreviewIcon, emitBrowserState, emitRemoteAttention, emitRemoteAuthenticated, emitUiPreferences, ensureGooglePair, focusNativeWindow, getBrowserState, invalidateFolder, licenseStatus, listenBrowserAuthStarted, listenBrowserState, listenFolderUpdated, listenGoogleService, listenNativeFileDrop, listenNativeLayout, listenRemoteAttention, listenRemoteAuthenticated, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, listFileManagers, listFolder, listRemotes, loadAppSettings, loadBrowserMemory, loadPreferences, loadRemoteConfig, loadShortcuts, makeRemoteEntryOffline, materializeEntriesForDrag, oauthClientAvailability, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteEntry, openRemoteWeb, persistBrowserMemory, quitApp, reauthenticateRemote, reconcileGoogleRemotes, refreshLicense, refreshNativeTrayMenu, refreshRemoteUsage, rememberBrowserState, rememberSelection, remoteRegistrationOrder, removeOfflineCopies, removeRemoteEntryOffline, renameRemoteEntry, reorderRemotes, requestGoogleService, resolveOfflineConflict, saveAppSettings, saveRemoteConfig, searchIndex, setDetachedBrowser, setWindowPinned, showStartupWindows, startInitialMetadataIndex, startupSmokeEnabled, syncOffline, toggleRemoteMount, transferRemoteEntry, uploadLocalPaths, type BrowserMemory, type LicenseStatus, type OfflineConflict, type RemoteAttention, type SearchEntry } from "./backend.ts";
+import { browserState, fileColumns, forgetShownFolder, isShown, rememberFolder, showFolder, showNoRemote, shownRemote } from "./browser_state.ts";
+import { currentConfigSyncStatus, exportBundle, importBundle, pullConfiguration, pushConfiguration } from "./config_bundle.ts";
+import { showContextMenu, type ContextAction } from "./context_menu.ts";
+import { confirmOwned, promptOwned, promptWizardOption, showError, trapModalFocus } from "./dialogs.ts";
+import { bounded, element, showToast } from "./dom.ts";
+import { applyMetricVariables, metricsAt, scaledMetric } from "./geometry.ts";
 import { openGoogleAccountDialog } from "./google_account_dialog.ts";
-import { emitRemoteAttention, type RemoteAttention, emitRemoteAuthenticated, listenRemoteAuthenticated, ensureGooglePair, reconcileGoogleRemotes, listenBrowserAuthStarted, listenGoogleService, listenRemoteAttention, requestGoogleService } from "./backend.ts";
 import { googleCards, isGoogle, sameRemoteCard } from "./google_remotes.ts";
-import { browserState, fileColumns, forgetShownFolder, isShown, rememberFolder, showFolder, shownRemote, showNoRemote } from "./browser_state.ts";
+import { askAboutCrash, reportBug, showAbout, showRcloneOutput } from "./help_dialogs.ts";
+import { actionIcon, chromeIcon, fileIcon, providerIcon, refreshTintedIcons } from "./icons.ts";
+import { showLicense } from "./license_dialog.ts";
+import { resolveStartupLicense } from "./license_startup.ts";
 import { licenseLocked, licenseState, setLicense } from "./license_state.ts";
+import { formatBytes, MAX_ZOOM_STEP, MIN_ZOOM_STEP, parentPath, zoomFactor, type FileEntry, type FolderSnapshot, type Preferences, type Remote } from "./model.ts";
+import { refreshNoticeIndicator, scheduleNoticeCheck, showNotices } from "./notices.ts";
+import { authenticationFieldChanged, defaultOAuthClient, describeRemoteFailure, OAUTH_REMOTE_TYPES, SIGN_IN_REQUIRED } from "./remote_auth.ts";
+import { checkRemoteSettingsForm } from "./remote_dialog_smoke.ts";
+import { armRemoteHover, hoverSelects, suppressRemoteHover } from "./remote_hover.ts";
 import { clearRemoteProblems, isOnCard, remoteById, remoteState, updateRemote } from "./remote_state.ts";
 import { finishSearch, searchHasResults, searchIsActive, searchState, type SearchScope } from "./search_state.ts";
-import { isBrowserWindow, preferences, settingsState } from "./settings_state.ts";
-import { resolveStartupLicense } from "./license_startup.ts";
-import { checkRemoteSettingsForm } from "./remote_dialog_smoke.ts";
-import { appVersion, applyWindowLayout, autoMountRemoteIds, bugReportPreview, checkPrerequisites, clearResolvedCache, configWizardStep, createRemoteFile, createRemoteFolder, deleteNotification, deleteRemote, deleteRemoteEntry, desktopHints, emitBrowserState, emitUiPreferences, focusNativeWindow, getBrowserState, invalidateFolder, listFileManagers, listFolder, listRemotes, listenBrowserState, listenFolderUpdated, listenNativeFileDrop, listenNativeLayout, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, loadAppSettings, loadBrowserMemory, loadPreferences, loadRemoteConfig, loadShortcuts, makeRemoteEntryOffline, markNotificationSeen, markNotificationsSeen, notificationHistory, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteEntry, openRemoteWeb, persistBrowserMemory, pickConfigBundlePath, pollNotifications, quitApp, reauthenticateRemote, refreshRemoteUsage, resolveOfflineConflict, rcloneOutput, rememberBrowserState, rememberSelection, remoteRegistrationOrder, removeOfflineCopies, removeRemoteEntryOffline, renameRemoteEntry, reorderRemotes, saveAppSettings, saveRemoteConfig, searchIndex, setDetachedBrowser, setWindowPinned, showDesktopNotification, showStartupWindows, startInitialMetadataIndex, syncOffline, toggleRemoteMount, transferRemoteEntry, uploadLocalPaths, type BrowserMemory, type OfflineConflict, type SearchEntry } from "./backend.ts";
-import { actionIcon, chromeIcon, fileIcon, providerIcon, refreshTintedIcons } from "./icons.ts";
-import { applyMetricVariables, metricsAt, scaledMetric } from "./geometry.ts";
-import { MAX_ZOOM_STEP, MIN_ZOOM_STEP, formatBytes, parentPath, zoomFactor, type FileEntry, type FolderSnapshot, type Notice, type Preferences, type Remote } from "./model.ts";
 import { openAppSettingsDialog } from "./settings_dialog.ts";
+import { isBrowserWindow, preferences, settingsState } from "./settings_state.ts";
+import { resolveShortcutSettings, matchesShortcut as shortcutMatches } from "./shortcuts.ts";
 import { openShortcutDialog } from "./shortcuts_dialog.ts";
-import { matchesShortcut as shortcutMatches, resolveShortcutSettings } from "./shortcuts.ts";
-import { confirmOwned, promptOwned, promptWizardOption, showError, trapModalFocus } from "./dialogs.ts";
+import "./style.css";
+import { finishTutorial, hideTutorial, startTutorial, tutorialIsActive, tutorialWasSeen } from "./tutorial.ts";
 
 
 // The browser can temporarily display a hover preview without changing selection.
@@ -43,8 +42,6 @@ let zoomRenderTimer = 0;
 let persistUiTimer = 0;
 let cachedBrowserSide: "left" | "right" = "right";
 let nativeBrowserInnerHeight = 0;
-let remoteHoverArmed = false;
-let lastPointer = { x: Number.NaN, y: Number.NaN };
 let lastFocusOwner: "main" | "browser" | "global-search" | "remote-search" = "main";
 let parkedFocusOwner: "main" | "browser" | "global-search" | "remote-search" | null = null;
 let globalPreviewGeneration = 0;
@@ -55,33 +52,10 @@ let usageRefreshActive = 0;
 let folderPollTimer = 0;
 let browserMemory: BrowserMemory = {};
 let draggedRemote = "";
-let cachedConfigSyncStatus = { localChanged: false, remoteChanged: false };
-const TUTORIAL_SEEN_KEY = "mountlet-add-remote-tutorial-seen";
-let addRemoteTutorialActive = false;
-let configSyncStatusCheckedAt = 0;
-let configSyncStatusPending: Promise<typeof cachedConfigSyncStatus> | null = null;
-
-function currentConfigSyncStatus(): Promise<typeof cachedConfigSyncStatus> {
-  const now = Date.now();
-  if (now - configSyncStatusCheckedAt < 30_000) return Promise.resolve(cachedConfigSyncStatus);
-  configSyncStatusPending ??= configSyncStatus().then(status => {
-    cachedConfigSyncStatus = status;
-    configSyncStatusCheckedAt = Date.now();
-    return status;
-  }).finally(() => { configSyncStatusPending = null; });
-  return configSyncStatusPending;
-}
 let windowPinned = false;
 type FileClipboard = { entries: Array<{ remoteId: string; path: string }>; move: boolean };
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
-
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.className = className;
-  if (text) node.textContent = text;
-  return node;
-}
 
 function requireIntegratedEdits(): boolean {
   if (preferences.integratedFileEdits) return true;
@@ -125,73 +99,29 @@ async function renewStoredLicense(): Promise<void> {
     if (licenseState.revision !== revision || licenseState.current?.licenseKey !== key || licenseState.current.state === "licensed") return;
     applyLicense(renewed);
     if (renewed.state === "licensed") await resumeLicensedUi();
-    if (document.querySelector(".license-dialog") && (!keyInput || keyInput.value.trim() === key)) void showLicense();
+    if (document.querySelector(".license-dialog") && (!keyInput || keyInput.value.trim() === key)) void openLicense();
   } catch {
     // Remain locked, retaining the key so offline/server failures are retryable.
     const keyInput = document.querySelector<HTMLInputElement>(".license-key-controls input");
-    if (keyInput && keyInput.value.trim() === licenseState.current?.licenseKey && !document.activeElement?.closest(".license-form")) void showLicense();
+    if (keyInput && keyInput.value.trim() === licenseState.current?.licenseKey && !document.activeElement?.closest(".license-form")) void openLicense();
   } finally { licenseRenewalPending = false; }
 }
 
-function bounded<T>(operation: Promise<T>, milliseconds: number, message: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error(message)), milliseconds);
-    operation.then(value => { window.clearTimeout(timer); resolve(value); }, error => { window.clearTimeout(timer); reject(error); });
+async function openLicense(): Promise<void> {
+  if (licenseState.checking && startupLicenseRequest) await startupLicenseRequest;
+  await showLicense({
+    apply: applyLicense,
+    async activated() {
+      await resumeLicensedUi();
+      scheduleNativeLayout(0);
+    },
+    async deactivated(status) {
+      licenseState.current = status;
+      await setDetachedBrowser(false);
+      render();
+      scheduleNativeLayout(0);
+    },
   });
-}
-
-function formatLocalDate(value: string): string {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
-interface ContextAction { label?: string; enabled?: boolean; run?: () => void; separator?: boolean; children?: ContextAction[] }
-
-function dismissContextMenu(): void {
-  document.querySelectorAll(".context-menu").forEach(menu => menu.remove());
-}
-
-function showContextMenu(event: MouseEvent, actions: ContextAction[]): void {
-  event.preventDefault();
-  event.stopPropagation();
-  dismissContextMenu();
-  const menu = element("div", "context-menu");
-  menu.setAttribute("role", "menu");
-  const appendActions = (target: HTMLElement, items: ContextAction[]) => {
-    for (const action of items) {
-      if (action.separator) { target.append(element("hr")); continue; }
-      const item = element("div", `context-item${action.children?.length ? " has-children" : ""}`);
-      const button = element("button", "context-action", action.label || "");
-      button.type = "button"; button.disabled = action.enabled === false; button.setAttribute("role", "menuitem");
-      if (action.children?.length) {
-        button.append(element("span", "context-cascade", "›"));
-        const child = element("div", "context-submenu"); child.setAttribute("role", "menu"); appendActions(child, action.children); item.append(button, child);
-      } else {
-        button.addEventListener("click", () => { suppressRemoteHover(); dismissContextMenu(); action.run?.(); }); item.append(button);
-      }
-      target.append(item);
-    }
-  };
-  appendActions(menu, actions);
-  document.body.append(menu);
-  const width = menu.offsetWidth;
-  const height = menu.offsetHeight;
-  menu.style.left = `${Math.max(0, Math.min(event.clientX, innerWidth - width))}px`;
-  menu.style.top = `${Math.max(0, Math.min(event.clientY, innerHeight - height))}px`;
-  menu.classList.toggle("open-left", event.clientX + width * 2 > innerWidth);
-  (menu.querySelector("button:not(:disabled)") as HTMLButtonElement | null)?.focus({ preventScroll: true });
-  const dismiss = (dismissEvent: Event) => {
-    if (!(dismissEvent.target as Element | null)?.closest?.(".context-menu")) dismissContextMenu();
-  };
-  queueMicrotask(() => document.addEventListener("mousedown", dismiss, { once: true }));
-}
-
-window.addEventListener("blur", dismissContextMenu);
-document.addEventListener("visibilitychange", () => { if (document.hidden) dismissContextMenu(); });
-
-function suppressRemoteHover(): void {
-  remoteHoverArmed = false;
 }
 
 function fileListHasFocus(): boolean {
@@ -430,246 +360,6 @@ function resetZoom(): void {
   }, 80);
 }
 
-function noticeDisplayTime(notice: Notice): string {
-  if (!notice.updatedAt) return "Date unavailable";
-  const date = new Date(notice.updatedAt);
-  if (Number.isNaN(date.getTime())) return "Date unavailable";
-  const parts = new Intl.DateTimeFormat(undefined, {
-    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
-  }).formatToParts(date).reduce<Record<string, string>>((values, part) => { values[part.type] = part.value; return values; }, {});
-  return `Sent ${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
-}
-
-function showNoticeDetails(notice: Notice): Promise<void> {
-  return new Promise(resolve => {
-    const layer = element("div", "modal-layer");
-    const dialog = element("section", `modal-dialog notice-detail level-${notice.level}${notice.critical ? " critical" : ""}`);
-    dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
-    const title = element("h2", "", notice.title);
-    const sent = element("p", "notification-date", noticeDisplayTime(notice));
-    const body = element("p", "notification-detail-message", notice.message);
-    const actions = element("div", "dialog-actions");
-    const close = element("button", "primary", "OK"); close.type = "button";
-    const dismiss = async () => { layer.remove(); await markNotificationSeen(notice.key); void refreshNotificationIndicator(); resolve(); };
-    if (notice.url) {
-      const open = element("button", "", "Open link"); open.type = "button";
-      open.addEventListener("click", () => void openExternal(notice.url)); actions.append(open);
-    }
-    close.addEventListener("click", () => void dismiss()); actions.append(close);
-    layer.addEventListener("keydown", event => {
-      if (event.key === "Escape" || (event.key === "Enter" && event.target === dialog)) { event.preventDefault(); void dismiss(); }
-    });
-    dialog.append(title, sent, body, actions); layer.append(dialog); document.body.append(layer);
-    trapModalFocus(layer, dialog, close);
-  });
-}
-
-async function showNotifications(): Promise<void> {
-  try { await pollNotifications(); } catch { /* Keep locally stored history available offline. */ }
-  const layer = element("div", "modal-layer");
-  const dialog = element("section", "modal-dialog notification-dialog");
-  dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
-  const title = element("h2", "", "Notifications");
-  const list = element("div", "notification-list");
-  const close = element("button", "primary", "Close"); close.type = "button";
-  const renderNotifications = async () => {
-    const notices = await notificationHistory();
-    if (!notices.length) { list.replaceChildren(element("p", "notification-empty", "No notifications")); return; }
-    list.replaceChildren(...notices.map(notice => {
-      const card = element("article", `notification-card level-${notice.level}${notice.critical ? " critical" : ""}${notice.seen ? " seen" : " unseen"}`);
-      card.tabIndex = 0; card.setAttribute("role", "button");
-      const heading = element("div", "notification-title", notice.title);
-      const sent = element("div", "notification-date", noticeDisplayTime(notice));
-      const body = element("p", "notification-message", notice.message);
-      const open = () => void showNoticeDetails(notice);
-      card.addEventListener("click", open);
-      card.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } });
-      const remove = actionIcon("", "Delete"); remove.classList.add("notification-delete"); remove.disabled = !notice.deletable;
-      remove.title = notice.deletable ? "Delete notification" : "Critical notifications cannot be deleted.";
-      remove.addEventListener("click", async event => { event.stopPropagation(); if (await deleteNotification(notice.key)) { await renderNotifications(); await refreshNotificationIndicator(); } });
-      card.append(heading, sent, body, remove);
-      return card;
-    }));
-    await markNotificationsSeen(notices.map(notice => notice.key));
-    void refreshNotificationIndicator();
-  };
-  const dismiss = () => layer.remove();
-  close.addEventListener("click", dismiss);
-  layer.addEventListener("mousedown", event => { if (event.target === layer) dismiss(); });
-  layer.addEventListener("keydown", event => { if (event.key === "Escape") dismiss(); });
-  const actions = element("div", "dialog-actions");
-  const viewAll = element("button", "", "View all"); viewAll.type = "button";
-  viewAll.addEventListener("click", () => void openExternal("https://mountlet.app/#notifications"));
-  actions.append(viewAll, close); dialog.append(title, list, actions);
-  layer.append(dialog); document.body.append(layer);
-  await renderNotifications();
-  trapModalFocus(layer, dialog, close);
-}
-
-async function refreshNotificationIndicator(): Promise<void> {
-  const button = document.querySelector<HTMLButtonElement>(".notification-button");
-  if (!button) return;
-  const unseen = (await notificationHistory()).filter(notice => !notice.seen).length;
-  button.classList.toggle("has-notice", unseen > 0);
-  button.title = unseen ? `Notifications (${unseen} unread)` : "Notifications";
-  button.setAttribute("aria-label", button.title);
-}
-
-let noticePollTimer = 0;
-let noticePollPending = false;
-async function pollNoticeServer(): Promise<void> {
-  if (isBrowserWindow || noticePollPending) return;
-  noticePollPending = true;
-  try {
-    const notices = await pollNotifications();
-    for (const notice of notices) {
-      const display = notice.level === "important"
-        ? settingsState.saved?.noticeImportantDisplay
-        : settingsState.saved?.noticeInfoDisplay;
-      if (notice.critical || display === "dialog") await showNoticeDetails(notice);
-      else if (display === "off") await markNotificationSeen(notice.key);
-      else if (display === "tray") {
-        await showDesktopNotification(notice.title, notice.message);
-        await markNotificationSeen(notice.key);
-      }
-    }
-    await refreshNotificationIndicator();
-  } catch { /* Notice availability must never delay or interrupt the application. */ }
-  finally { noticePollPending = false; }
-  const seconds = Math.max(60, settingsState.saved?.noticeCheckInterval ?? 14400);
-  if ((settingsState.saved?.noticeCheckInterval ?? 14400) > 0) noticePollTimer = window.setTimeout(pollNoticeServer, seconds * 1000);
-}
-
-async function bundlePassword(title: string, confirm = false): Promise<string | null> {
-  const first = await promptWizardOption(title, "Bundle password. Leave blank for an unencrypted bundle.", "", true, []);
-  if (first === null || !confirm || !first) return first;
-  const second = await promptWizardOption("Confirm bundle password", "Enter the same password again.", "", true, []);
-  if (second === null) return null;
-  if (first !== second) { await showError("Config bundle", "The passwords did not match."); return null; }
-  return first;
-}
-
-async function exportBundle(): Promise<void> {
-  const destination = await pickConfigBundlePath(true, "config.mountlet")
-    || await promptOwned("Export Mountlet config bundle", "Destination path", "~/mountlet-config.mountlet");
-  if (!destination) return;
-  const password = await bundlePassword("Export bundle password", true); if (password === null) return;
-  if (!password && !await confirmOwned("Export without password?", "This bundle contains cloud credentials and will not be encrypted. Continue?", "Export")) return;
-  try { showToast(`Exported to ${await exportConfigBundle(destination, password)}.`); } catch (error) { await showError("Export config", error); }
-}
-
-async function importBundle(): Promise<void> {
-  const source = await pickConfigBundlePath(false, "config.mountlet")
-    || await promptOwned("Import Mountlet config bundle", "Bundle path", "~/mountlet-config.mountlet");
-  if (!source || !await confirmOwned("Import Mountlet config?", "Replace this device's shared Mountlet and rclone settings? Mountlet will first create a restorable backup.", "Import")) return;
-  const password = await bundlePassword("Import bundle password"); if (password === null) return;
-  try { const backup = await importConfigBundle(source, password); await refreshRemoteStatus(); showToast(`Imported configuration.${backup ? ` Backup: ${backup}` : ""}`); }
-  catch (error) { await showError("Import config", error); }
-}
-
-async function syncConfiguration(direction: "push" | "pull"): Promise<void> {
-  settingsState.saved ??= await loadAppSettings();
-  if (!settingsState.saved.configSyncRemote) { showToast("Set a config sync remote in App configuration first."); return; }
-  if (direction === "pull" && !await confirmOwned("Pull synced config?", "Replace this device's shared Mountlet and rclone settings? A backup will be created first.", "Pull")) return;
-  const password = await bundlePassword("Sync bundle password", direction === "push"); if (password === null) return;
-  if (direction === "push" && !password && !await confirmOwned("Sync without password?", "The remote bundle contains cloud credentials and will not be encrypted. Continue?", "Push")) return;
-  try {
-    if (direction === "push") { await pushConfigSync(password); showToast("Configuration pushed to the sync location."); }
-    else { const backup = await pullConfigSync(password); await refreshRemoteStatus(); showToast(`Configuration pulled.${backup ? ` Backup: ${backup}` : ""}`); }
-    configSyncStatusCheckedAt = 0;
-    document.querySelectorAll(".sync-dirty").forEach(element => element.classList.remove("sync-dirty"));
-  } catch (error) { await showError(direction === "push" ? "Push config" : "Pull config", error); }
-}
-
-async function showLicense(): Promise<void> {
-  if (licenseState.checking && startupLicenseRequest) await startupLicenseRequest;
-  document.querySelector(".modal-layer")?.remove();
-  const layer = element("div", "modal-layer"); const dialog = element("section", "modal-dialog license-dialog");
-  dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
-  const title = element("h2", "", "License"); const content = element("div", "license-content"); content.append(element("p", "dialog-status", "Checking license…")); const actions = element("div", "dialog-actions");
-  const close = element("button", "primary", "Close"); close.addEventListener("click", () => layer.remove()); actions.append(close); dialog.append(title, content, actions); layer.append(dialog); document.body.append(layer);
-  trapModalFocus(layer, dialog, close);
-  layer.addEventListener("keydown", event => { if (event.key === "Escape") layer.remove(); });
-  const defaultDeviceLabelPromise = bounded(licenseDefaultDeviceLabel(), 5000, "Could not identify this device.").catch(() => "This device");
-  const renderLicense = async (status: LicenseStatus, defaultDeviceLabel: string) => {
-    if (!layer.isConnected) return;
-    applyLicense(status); content.replaceChildren();
-    content.append(element("p", `license-summary${status.state === "expired" ? " error" : ""}`, status.summary));
-    const expiry = status.licenseKind === "beta" && status.state === "licensed"
-      ? "Public beta access renews daily and can end when the beta closes."
-      : status.expiresAt ? `${status.state === "trial" ? "Ends" : status.state === "expired" ? "Expired" : "Renews"}: ${formatLocalDate(status.expiresAt)}` : "";
-    if (expiry) content.append(element("p", "license-expiry", expiry));
-    const form = element("div", "license-form");
-    const keyRow = element("label", "dialog-field"); keyRow.append(element("span", "", "License key"));
-    const keyControls = element("span", "license-key-controls"); const key = element("input", "") as HTMLInputElement; key.value = status.licenseKey; key.placeholder = "MNT-…"; key.readOnly = status.state === "licensed";
-    const copy = actionIcon("", "Copy"); copy.classList.add("license-key-button"); copy.disabled = !key.value;
-    let copyCheckGeneration = 0;
-    const updateCopyState = async () => {
-      const generation = ++copyCheckGeneration;
-      let copied = false;
-      try { copied = Boolean(key.value.trim()) && (await clipboardText()).trim() === key.value.trim(); } catch { copied = false; }
-      if (generation !== copyCheckGeneration) return;
-      copy.classList.toggle("copied", copied);
-      copy.title = copied ? "Copied to clipboard." : "Copy the license key.";
-    };
-    copy.addEventListener("click", async () => { await navigator.clipboard.writeText(key.value.trim()); await updateCopyState(); });
-    copy.addEventListener("focus", () => void updateCopyState());
-    const onWindowFocus = () => void updateCopyState(); window.addEventListener("focus", onWindowFocus);
-    const onCopy = () => window.setTimeout(() => void updateCopyState(), 50); document.addEventListener("copy", onCopy);
-    const clipboardTimer = window.setInterval(() => { if (document.hasFocus()) void updateCopyState(); }, 400);
-    const copyObserver = new MutationObserver(() => { if (!copy.isConnected) { window.removeEventListener("focus", onWindowFocus); document.removeEventListener("copy", onCopy); window.clearInterval(clipboardTimer); copyObserver.disconnect(); } }); copyObserver.observe(content, { childList: true });
-    const paste = actionIcon("", "Paste"); paste.classList.add("license-key-button"); paste.disabled = key.readOnly; paste.title = key.readOnly ? "Deactivate this device before changing the license key." : "Paste a license key from the clipboard.";
-    bindLicenseKeyPaste(key, paste, clipboardText, error => showError("Paste license key", error));
-    keyControls.append(key, copy, paste); keyRow.append(keyControls);
-    const deviceRow = element("label", "dialog-field"); deviceRow.append(element("span", "", "Device name")); const device = element("input", "") as HTMLInputElement; device.value = status.deviceLabel || defaultDeviceLabel; device.placeholder = defaultDeviceLabel; device.disabled = status.state === "licensed"; deviceRow.append(device);
-    const controls = element("div", "license-controls");
-    const activate = element("button", "primary", "Activate"); activate.disabled = status.state === "licensed" || !key.value;
-    activate.dataset.dialogConfirm = "true";
-    key.addEventListener("input", () => { copy.disabled = !key.value; activate.disabled = !key.value || status.state === "licensed"; void updateCopyState(); });
-    void updateCopyState();
-    activate.addEventListener("click", async () => { activate.disabled = true; try { const next = await activateLicense(key.value, device.value); applyLicense(next); await resumeLicensedUi(); scheduleNativeLayout(0); await renderLicense(next, device.value || defaultDeviceLabel); showToast("Mountlet is activated on this device."); } catch (error) { await showError("License activation", error); } finally { activate.disabled = false; } });
-    const buy = element("button", "", "Buy license"); buy.addEventListener("click", () => void openExternal("https://mountlet.app/#pricing"));
-    controls.append(activate); if (status.state !== "licensed") controls.append(buy);
-    form.append(keyRow, deviceRow, controls); content.append(form);
-    if (status.state !== "licensed") return;
-    // The public beta key is shared by every beta user. Its server-side device
-    // records are not meaningful account data and must not be exposed here.
-    if (status.licenseKind === "beta") return;
-    const deviceSection = element("section", "license-device-section"); const heading = element("div", "license-device-heading"); const headingText = element("strong", "", "Activated devices");
-    const addDevices = element("button", "", "+ Add devices"); addDevices.addEventListener("click", () => void openExternal(`https://mountlet.app/?license_action=add_devices&license_key=${encodeURIComponent(status.licenseKey)}#pricing`)); heading.append(headingText, addDevices); deviceSection.append(heading);
-    try {
-      const result = await licenseDevices(); const devices = Array.isArray(result.devices) ? result.devices as Array<Record<string, unknown>> : []; const used = Number(result.usedDevices ?? devices.length); const maximum = Number(result.maxDevices ?? status.maxDevices);
-      headingText.textContent = `Activated devices (${used}${maximum ? `/${maximum}` : ""})`;
-      const list = element("div", "license-devices");
-      if (!devices.length) list.append(element("p", "license-devices-empty", "No activated devices were returned."));
-      for (const item of devices) {
-        const row = element("div", "license-device"); const label = String(item.deviceLabel ?? item.device_label ?? item.label ?? "Unnamed device"); const meta = [item.platform, formatLocalDate(String(item.activatedAt ?? item.activated_at ?? "")), item.current ? "current" : ""].filter(Boolean).join(" · ");
-        const text = element("span"); text.append(element("strong", "", label)); if (meta) text.append(element("small", "", meta));
-        const remove = element("button", "", item.current ? "Deactivate this device" : "Deactivate"); remove.addEventListener("click", async () => { const id = String(item.deviceId ?? item.device_id ?? item.id ?? ""); if (!await confirmOwned("Deactivate device?", `Deactivate ${label} and free one device slot?`, "Deactivate")) return; await deactivateLicenseDevice(id); if (item.current) { licenseState.current = await licenseStatus(); await setDetachedBrowser(false); render(); scheduleNativeLayout(0); } await renderLicense(licenseState.current ?? await licenseStatus(), defaultDeviceLabel); }); row.append(text, remove); list.append(row);
-      }
-      deviceSection.append(list);
-    } catch (error) { deviceSection.append(element("p", "dialog-status error", String(error))); }
-    const deactivate = element("button", "", "Deactivate this device"); deactivate.addEventListener("click", async () => { if (!await confirmOwned("Deactivate this device?", "Deactivate this Mountlet installation and free one device slot?", "Deactivate")) return; await deactivateLicenseDevice(); const next = await licenseStatus(); licenseState.current = next; await setDetachedBrowser(false); render(); scheduleNativeLayout(0); await renderLicense(next, defaultDeviceLabel); });
-    deviceSection.append(deactivate); content.append(deviceSection);
-  };
-  const cached = licenseState.current;
-  if (cached) await renderLicense(cached, cached.deviceLabel || "This device");
-  const revision = licenseState.revision;
-  try {
-    const [status, defaultDeviceLabel] = await Promise.all([
-      bounded(licenseStatus(), 15000, "License status timed out. Please try again."),
-      defaultDeviceLabelPromise,
-    ]);
-    if (revision === licenseState.revision) await renderLicense(status, defaultDeviceLabel);
-  }
-  catch (error) {
-    if (!content.querySelector(".license-summary")) {
-      content.replaceChildren(element("p", "dialog-status error", String(error)));
-      const buy = element("button", "", "Buy license"); buy.addEventListener("click", () => void openExternal("https://mountlet.app/#pricing")); content.append(buy);
-    }
-  }
-}
-
 function renderToolbar(): HTMLElement {
   const header = element("header", "app-header");
   const menu = element("nav", "menu-bar");
@@ -685,9 +375,9 @@ function renderToolbar(): HTMLElement {
   const settingsButton = actionIcon("⚙", "App configuration");
   settingsButton.addEventListener("click", () => void showAppSettings());
   const pushConfig = actionIcon("⇧", "Push configuration");
-  pushConfig.addEventListener("click", () => void syncConfiguration("push"));
+  pushConfig.addEventListener("click", () => void pushConfiguration());
   const pullConfig = actionIcon("⇩", "Pull configuration");
-  pullConfig.addEventListener("click", () => void syncConfiguration("pull"));
+  pullConfig.addEventListener("click", () => void pullConfiguration(refreshRemoteStatus));
   if (settingsState.saved?.configSyncRemote) void currentConfigSyncStatus().then(status => {
     if (!pushConfig.isConnected || !pullConfig.isConnected) return;
     pushConfig.classList.toggle("sync-dirty", status.localChanged);
@@ -756,7 +446,7 @@ function renderToolbar(): HTMLElement {
   });
   const notifications = actionIcon("♧", "Notifications");
   notifications.classList.add("notification-button");
-  notifications.addEventListener("click", () => void showNotifications());
+  notifications.addEventListener("click", () => void showNotices());
   const pin = actionIcon("⌖", "Keep window visible");
   pin.classList.toggle("active", windowPinned);
   if (settingsState.hints && !settingsState.hints.pinSupported) {
@@ -767,7 +457,7 @@ function renderToolbar(): HTMLElement {
   }
   toolbar.append(sort, notifications, pin);
   header.append(toolbar);
-  queueMicrotask(() => void refreshNotificationIndicator());
+  queueMicrotask(() => void refreshNoticeIndicator());
   return header;
 }
 
@@ -778,7 +468,7 @@ function showApplicationMenu(label: string, event: MouseEvent): void {
     { label: "Sync cached files now", run: () => void synchronizeAllOffline() },
     { label: "Remove all offline files", run: () => void removeAllOffline() },
     { label: "Clear all resolved cache", run: () => void clearAllCache() }, separators,
-    { label: "License", run: () => void showLicense() }, separators,
+    { label: "License", run: () => void openLicense() }, separators,
     { label: "Quit", run: () => void quitApp() },
   ]);
   else if (label === "Mount") showContextMenu(event, [
@@ -787,19 +477,19 @@ function showApplicationMenu(label: string, event: MouseEvent): void {
     { label: "Add remote", run: () => void showAddRemote() },
   ]);
   else if (label === "Config") showContextMenu(event, [
-    { label: "Export config bundle", run: () => void exportBundle() }, { label: "Import config bundle", run: () => void importBundle() },
+    { label: "Export config bundle", run: () => void exportBundle() }, { label: "Import config bundle", run: () => void importBundle(refreshRemoteStatus) },
     { label: "Open config backup folder", run: () => void openConfigBackupFolder() }, separators,
-    { label: "Set config sync location", run: () => void showAppSettings("Config Sync") }, { label: "Push config to sync location", run: () => void syncConfiguration("push") },
-    { label: "Pull config from sync location", run: () => void syncConfiguration("pull") }, separators,
+    { label: "Set config sync location", run: () => void showAppSettings("Config Sync") }, { label: "Push config to sync location", run: () => void pushConfiguration() },
+    { label: "Pull config from sync location", run: () => void pullConfiguration(refreshRemoteStatus) }, separators,
     { label: "Open rclone config file", run: () => void openConfigFile("rclone") },
     { label: "Open App config file", run: () => void openConfigFile("app") },
     { label: "Open Mounts config file", run: () => void openConfigFile("mounts") },
   ]);
   else showContextMenu(event, [
-    { label: "Add a remote tutorial", run: () => startAddRemoteTutorial() },
+    { label: "Add a remote tutorial", run: () => startRemoteTutorial() },
     { label: "Keyboard shortcuts", run: () => void showShortcuts() },
     { separator: true },
-    { label: "Report bug", run: () => void reportBug() },
+    { label: "Report bug", run: () => reportBug() },
     { label: "About Mountlet", run: () => void showAbout() },
   ]);
 }
@@ -956,14 +646,6 @@ function hideBrowserAuthNotice(): void {
   document.querySelector(".browser-auth-notice")?.remove();
 }
 
-function showToast(message: string): void {
-  document.querySelector(".toast")?.remove();
-  const toast = element("div", "toast", message);
-  toast.setAttribute("role", "status");
-  document.body.append(toast);
-  window.setTimeout(() => toast.remove(), 5000);
-}
-
 function queueUsageRefresh(remoteId: string): void {
   usageRefreshQueue.add(remoteId);
   if (usageRefreshTimer) return;
@@ -1036,72 +718,6 @@ async function runRemoteConfigWizard(remoteId: string, localAuth?: boolean): Pro
     }
   }
   throw new Error("rclone returned too many configuration questions");
-}
-
-async function showRcloneOutput(): Promise<void> {
-  document.querySelector(".modal-layer")?.remove();
-  const layer = element("div", "modal-layer"); const dialog = element("section", "modal-dialog output-dialog");
-  dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true"); dialog.append(element("h2", "", "rclone output"));
-  const output = element("pre", "rclone-output", await rcloneOutput()); output.tabIndex = 0; dialog.append(output);
-  const actions = element("div", "dialog-actions"); const copy = element("button", "", "Copy"); const refresh = element("button", "", "Refresh"); const close = element("button", "primary", "Close");
-  copy.addEventListener("click", () => void navigator.clipboard.writeText(output.textContent ?? ""));
-  refresh.addEventListener("click", async () => { output.textContent = await rcloneOutput(); output.scrollTop = output.scrollHeight; });
-  close.addEventListener("click", () => layer.remove()); actions.append(copy, refresh, close); dialog.append(actions); layer.append(dialog); document.body.append(layer);
-  layer.addEventListener("keydown", event => { if (event.key === "Escape") layer.remove(); });
-  trapModalFocus(layer, dialog, close);
-}
-
-async function showAbout(): Promise<void> {
-  document.querySelector(".modal-layer")?.remove();
-  const layer = element("div", "modal-layer"); const dialog = element("section", "modal-dialog about-dialog");
-  dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true"); dialog.append(element("h2", "", "About Mountlet"));
-  const version = element("p", "about-version", "Version …");
-  dialog.append(element("p", "about-product", "Mountlet"), version, element("p", "", "Cloud storage access from your desktop."));
-  const actions = element("div", "dialog-actions");
-  const website = element("button", "", "Website"); website.addEventListener("click", () => void openExternal("https://mountlet.app"));
-  const close = element("button", "primary", "Close"); close.addEventListener("click", () => layer.remove());
-  actions.append(website, close); dialog.append(actions); layer.append(dialog); document.body.append(layer);
-  layer.addEventListener("keydown", event => { if (event.key === "Escape") layer.remove(); });
-  trapModalFocus(layer, dialog, close);
-  try { version.textContent = `Version ${await bounded(appVersion(), 5000, "Version is unavailable.")}`; }
-  catch (error) { version.textContent = String(error); }
-}
-
-async function reportBug(crash = ""): Promise<void> {
-  document.querySelector(".modal-layer")?.remove();
-  const layer = element("div", "modal-layer"); const dialog = element("section", "modal-dialog report-dialog");
-  dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
-  const kind = crash ? "crash" : "bug"; dialog.append(element("h2", "", crash ? "Crash report" : "Report bug"));
-  dialog.append(element("p", "", "Review the report before sending. Redacted diagnostics can still include file paths, remote names, and filenames."));
-  const fields = element("div", "report-fields");
-  const contactLabel = element("label", "dialog-field"); contactLabel.append(element("span", "", "Contact email (optional)")); const contact = element("input", "") as HTMLInputElement; contact.type = "email"; contact.autocomplete = "email"; contactLabel.append(contact);
-  const messageLabel = element("label", "dialog-field"); messageLabel.append(element("span", "", "What happened?")); const message = element("textarea", "report-message") as HTMLTextAreaElement; message.placeholder = "Describe what you expected, what happened, and how to reproduce it."; messageLabel.append(message);
-  if (crash) message.value = "Mountlet closed unexpectedly. Please describe what you were doing.";
-  const logsLabel = element("label", "report-logs"); const logs = element("input", "") as HTMLInputElement; logs.type = "checkbox"; logs.checked = true; logsLabel.append(logs, document.createTextNode(" Include recent diagnostics and rclone output"));
-  fields.append(contactLabel, messageLabel, logsLabel);
-  const previewLabel = element("label", "dialog-field report-preview-field"); previewLabel.append(element("span", "", "Report preview")); const preview = element("pre", "rclone-output", "Preparing report…"); preview.tabIndex = 0; previewLabel.append(preview);
-  const status = element("p", "dialog-status"); const actions = element("div", "dialog-actions");
-  const send = element("button", "primary", "Send"); send.addEventListener("click", async () => { send.disabled = true; status.textContent = "Sending report…"; try { const url = await bounded(submitBugReport(kind, message.value, contact.value, logs.checked, crash), 20000, "Sending the report timed out. Please try again."); status.textContent = url ? `Report sent: ${url}` : "Report sent. Thank you."; if (url) { const open = element("button", "", "Open report"); open.addEventListener("click", () => void openExternal(url)); actions.prepend(open); } } catch (error) { status.textContent = String(error); send.disabled = false; } });
-  const close = element("button", "", "Close"); close.addEventListener("click", () => layer.remove());
-  actions.append(send, close); dialog.append(fields, previewLabel, status, actions); layer.append(dialog); document.body.append(layer);
-  let previewGeneration = 0; let previewTimer = 0;
-  const updatePreview = () => { const generation = ++previewGeneration; window.clearTimeout(previewTimer); previewTimer = window.setTimeout(async () => { try { const text = await bounded(bugReportPreview(kind, message.value, contact.value, logs.checked, crash), 8000, "Report preview timed out."); if (generation === previewGeneration) preview.textContent = text; } catch (error) { if (generation === previewGeneration) preview.textContent = `Could not prepare report preview: ${String(error)}`; } }, 100); };
-  message.addEventListener("input", updatePreview); contact.addEventListener("input", updatePreview); logs.addEventListener("change", updatePreview); updatePreview();
-  layer.addEventListener("keydown", event => { if (event.key === "Escape") layer.remove(); });
-  trapModalFocus(layer, dialog, close);
-}
-
-async function maybePromptCrashReport(): Promise<void> {
-  const crash = await unreportedCrash().catch(() => "");
-  if (!crash || licenseLocked()) return;
-  const choice = await promptWizardOption(
-    "Mountlet closed unexpectedly",
-    "Mountlet found a crash log from the previous run. You can keep using the app or review and send it.",
-    "later", false,
-    [{ value: "review", label: "Review report" }, { value: "ignore", label: "Ignore this crash" }, { value: "later", label: "Later" }],
-  );
-  if (choice === "review") await reportBug(crash);
-  else if (choice === "ignore") await markCrashReported(crash);
 }
 
 function persistRemoteOrder(): void {
@@ -1217,7 +833,7 @@ function remoteCard(representative: Remote): HTMLElement {
     ]);
   });
   card.addEventListener("pointerenter", () => {
-    if (!remoteHoverArmed || remote.id === remoteState.target) return;
+    if (!hoverSelects() || remote.id === remoteState.target) return;
     void selectRemote(remote.id, true);
   });
   card.addEventListener("click", () => void selectRemote(remote.id));
@@ -1305,7 +921,7 @@ async function signInToRemote(remoteId: string): Promise<boolean> {
 }
 
 async function changeRemoteMount(remoteId: string, interactive = true): Promise<boolean> {
-  if (licenseLocked()) { void showLicense(); return false; }
+  if (licenseLocked()) { void openLicense(); return false; }
   if (remoteState.pendingMounts.has(remoteId)) return false;
   remoteState.pendingMounts.add(remoteId);
   remoteState.errors.delete(remoteId);
@@ -1465,40 +1081,18 @@ async function showRemoteConfig(remote: Remote): Promise<void> {
   } });
   if (result && result !== "external") await selectRemote(result.remoteId);
 }
-function finishAddRemoteTutorial(): void {
-  addRemoteTutorialActive = false;
-  localStorage.setItem(TUTORIAL_SEEN_KEY, "true");
-  document.querySelector(".tutorial-overlay")?.remove();
-  document.querySelectorAll(".tutorial-highlight").forEach(item => item.classList.remove("tutorial-highlight"));
+function startRemoteTutorial(): void {
+  startTutorial(() => void showAddRemote(true));
 }
 
-function startAddRemoteTutorial(): void {
-  dismissContextMenu();
-  addRemoteTutorialActive = true;
-  document.querySelector(".tutorial-overlay")?.remove();
-  const add = document.querySelector<HTMLButtonElement>('[data-tutorial="add-remote"]');
-  if (!add) { void showAddRemote(true); return; }
-  add.classList.add("tutorial-highlight");
-  const overlay = element("aside", "tutorial-overlay");
-  overlay.setAttribute("role", "status");
-  overlay.append(element("strong", "", "Start by adding a remote."));
-  const skip = element("button", "tutorial-skip", "Skip tutorial");
-  skip.type = "button";
-  skip.addEventListener("click", finishAddRemoteTutorial);
-  overlay.append(skip);
-  document.body.append(overlay);
-  add.focus();
-}
-
-async function showAddRemote(tutorial = addRemoteTutorialActive): Promise<void> {
-  document.querySelector(".tutorial-overlay")?.remove();
-  document.querySelector('[data-tutorial="add-remote"]')?.classList.remove("tutorial-highlight");
-  const result = await openAddRemoteDialog({ tutorial, onTutorialSkip: finishAddRemoteTutorial });
-  if (!result) { if (tutorial && addRemoteTutorialActive) startAddRemoteTutorial(); return; }
+async function showAddRemote(tutorial = tutorialIsActive()): Promise<void> {
+  hideTutorial();
+  const result = await openAddRemoteDialog({ tutorial, onTutorialSkip: finishTutorial });
+  if (!result) { if (tutorial && tutorialIsActive()) startRemoteTutorial(); return; }
   remoteState.all = await listRemotes();
   if (result === "external") {
     render();
-    if (tutorial) finishAddRemoteTutorial();
+    if (tutorial) finishTutorial();
     return;
   }
   remoteState.target = ""; ++browserState.selectionGeneration;
@@ -1516,7 +1110,7 @@ async function showAddRemote(tutorial = addRemoteTutorialActive): Promise<void> 
   render();
   if (remoteState.all.some(remote => remote.id === result.remoteId)) await selectRemote(result.remoteId);
   if (result.mountAfter && remoteById(result.remoteId)?.configured !== false) await changeRemoteMount(result.remoteId);
-  if (tutorial) finishAddRemoteTutorial();
+  if (tutorial) finishTutorial();
 }
 
 function selectAdjacentRemote(delta: number): void {
@@ -1685,7 +1279,7 @@ function renderGlobalResults(): void {
     remoteCell.append(element("span", "", remote?.name || result.remoteDisplay));
     row.append(text, remoteCell);
     row.addEventListener("pointerenter", () => {
-      if (!remoteHoverArmed) return;
+      if (!hoverSelects()) return;
       setGlobalSearchSelection(index);
       void previewGlobalSearchResult(result);
     });
@@ -1783,7 +1377,7 @@ function renderFooter(): void {
   if (!footer) return;
   const add = actionIcon("＋", "Add remote");
   add.dataset.tutorial = "add-remote";
-  if (addRemoteTutorialActive) add.classList.add("tutorial-highlight");
+  if (tutorialIsActive()) add.classList.add("tutorial-highlight");
   add.addEventListener("click", () => void showAddRemote());
   const zoom = element("div", "zoom-controls");
   const minus = actionIcon("−", "Zoom out");
@@ -1799,7 +1393,7 @@ function renderFooter(): void {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  if (addRemoteTutorialActive && !document.querySelector(".modal-layer")) startAddRemoteTutorial();
+  if (tutorialIsActive() && !document.querySelector(".modal-layer")) startRemoteTutorial();
   else restoreFocusOwner();
 });
 
@@ -2769,20 +2363,6 @@ document.addEventListener("mousedown", event => {
   if (target?.closest(".icon-button, .source-button, .menu-button, .zoom-label")) event.preventDefault();
 });
 
-document.addEventListener("pointermove", event => {
-  if (event.pointerType && event.pointerType !== "mouse") {
-    remoteHoverArmed = true;
-    return;
-  }
-  const moved = Number.isFinite(lastPointer.x) && (event.clientX !== lastPointer.x || event.clientY !== lastPointer.y);
-  lastPointer = { x: event.clientX, y: event.clientY };
-  if (moved) remoteHoverArmed = true;
-});
-
-document.addEventListener("pointerdown", () => {
-  remoteHoverArmed = true;
-});
-
 document.addEventListener("focusin", event => rememberFocusOwner(event.target));
 window.addEventListener("blur", () => {
   parkedFocusOwner = lastFocusOwner;
@@ -2899,7 +2479,7 @@ async function checkRemoteHoverSelection(mode: Preferences["mode"]): Promise<voi
     if (previewCard && (getComputedStyle(previewCard).outlineStyle !== "dashed"
       || !previewCard.hasAttribute("aria-description"))) throw new Error("Remote preview indicator is not visible or described");
   };
-  remoteHoverArmed = true;
+  armRemoteHover();
   card(b).dispatchEvent(new PointerEvent("pointerenter"));
   await settle(b);
   assertState(a, b);
@@ -3030,7 +2610,7 @@ async function start(): Promise<void> {
     return;
   }
   await listenRestoreKeyboardFocus(firstShow => {
-    if (addRemoteTutorialActive && !document.querySelector(".modal-layer")) startAddRemoteTutorial();
+    if (tutorialIsActive() && !document.querySelector(".modal-layer")) startRemoteTutorial();
     scheduleFocusRestore(firstShow);
   });
   // Do not make native license, rclone, or network initialization a prerequisite
@@ -3125,12 +2705,12 @@ async function start(): Promise<void> {
       else if (command === "unmount-all") void setAllMounted(false);
       else if (command === "add-remote") void showAddRemote();
       else if (command === "settings") void showAppSettings();
-      else if (command === "license") void showLicense();
+      else if (command === "license") void openLicense();
       else if (command === "about") void showAbout();
       else if (command === "report-bug") void reportBug();
       else if (command === "shortcuts") void showShortcuts();
       else if (command === "export-config") void exportBundle();
-      else if (command === "import-config") void importBundle();
+      else if (command === "import-config") void importBundle(refreshRemoteStatus);
       else if (command === "sync-all") void synchronizeAllOffline();
       else if (command === "remove-all-offline") void removeAllOffline();
       else if (command === "clear-all-cache") void clearAllCache();
@@ -3207,14 +2787,14 @@ async function start(): Promise<void> {
     });
   }
   render();
-  if (!isBrowserWindow && !localStorage.getItem(TUTORIAL_SEEN_KEY)) queueMicrotask(startAddRemoteTutorial);
+  if (!isBrowserWindow && !tutorialWasSeen()) queueMicrotask(startRemoteTutorial);
   if (!isBrowserWindow) window.setInterval(() => void renewStoredLicense(), 60_000);
   if (!isBrowserWindow && preferences.mode === "multiple" && !licenseLocked()) {
     await setDetachedBrowser(true);
     await emitBrowserState(browserState.remoteId, browserState.path);
   } else if (!isBrowserWindow && licenseLocked()) {
     void setDetachedBrowser(false);
-    void showLicense();
+    void openLicense();
     void layoutNativeWindows().then(() => showStartupWindows());
     return;
   }
@@ -3251,13 +2831,12 @@ async function startRemoteBrowsing(): Promise<void> {
     }
   }, Math.max(0, (settingsState.saved?.autoMountDelay ?? 2) * 1000));
   if (!isBrowserWindow) {
-    window.clearTimeout(noticePollTimer);
-    noticePollTimer = window.setTimeout(pollNoticeServer, 2500);
+    scheduleNoticeCheck(2500);
   }
   if (!isBrowserWindow) {
     window.clearTimeout(offlineReconcileTimer);
     offlineReconcileTimer = window.setTimeout(scanOfflineChanges, 2000);
-    window.setTimeout(() => void maybePromptCrashReport(), 1200);
+    window.setTimeout(() => void askAboutCrash(), 1200);
   }
   // The first native focus event can arrive while startup is still awaiting
   // configuration and folder data, before the focused row exists. Restore the

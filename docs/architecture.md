@@ -91,8 +91,16 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `google_account_dialog.ts` | The shared settings form for a Google account |
 | `google_remotes.ts` | Which remotes share one card |
 | `remote_auth.ts` | OAuth client choices, and what to show for an error |
+| `dom.ts` ✓ | Making elements, a time limit for a reply, the short message at the bottom |
 | `dialogs.ts` | Dialog frame, focus trap, confirm and prompt, scaled menus |
 | `settings_dialog.ts`, `shortcuts_dialog.ts` | Their dialogs |
+| `license_dialog.ts` ✓ | The key, activation and the devices of a license |
+| `notices.ts` ✓ | Notices from the server: list, single notice, mark on the button, regular check |
+| `config_bundle.ts` ✓ | Export, import and sync of the configuration |
+| `help_dialogs.ts` ✓ | Output of rclone, About, and the bug or crash report |
+| `tutorial.ts` ✓ | The hint to add the first remote |
+| `context_menu.ts` ✓ | The menu at the pointer |
+| `remote_hover.ts` ✓ | Whether the pointer may choose a remote by being over it |
 | `shortcuts.ts` | The one list of keyboard shortcuts, and matching |
 | `geometry.ts` | Sizes at each zoom step |
 | `icons.ts` | Provider, action and file icons |
