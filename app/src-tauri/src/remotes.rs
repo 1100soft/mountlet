@@ -13,6 +13,7 @@ use crate::rclone_process::find_rclone;
 use crate::remote_paths::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::Path;
 use std::sync::RwLock as StdRwLock;
 
 /// Reads all files that describe the remotes. `None` without a configuration file.
@@ -45,7 +46,7 @@ pub(crate) fn discover_state() -> Option<AppState> {
             index,
             Remote {
                 google_group,
-                configured: remote_is_configured(id, &provider),
+                configured: platform::remote_section_is_configured(&provider, values),
                 id: id.clone(),
                 name: id_parts(id).0.trim().into(),
                 provider_label: provider_label(id, &provider, values),
@@ -103,15 +104,21 @@ fn provider_label(id: &str, provider: &str, values: &HashMap<String, String>) ->
 }
 
 /// Whether the options that the service needs are present, such as a token. This
-/// does not show that the service accepts them.
-pub(crate) fn remote_is_configured(remote_id: &str, provider: &str) -> bool {
-    let Some(config) = default_rclone_config_path() else {
-        return true;
+/// does not show that the service accepts them. True if the file cannot be read.
+fn remote_is_configured(config: &Path, remote_id: &str, provider: &str) -> bool {
+    read_rclone_section(config, remote_id).map_or(true, |values| {
+        platform::remote_section_is_configured(provider, &values)
+    })
+}
+
+/// The remotes that are set up, for the tray.
+pub(crate) fn configured_remotes(state: &AppState) -> Vec<Remote> {
+    let Ok(config) = state.config_file() else {
+        return Vec::new();
     };
-    let Ok(values) = read_rclone_section(&config, remote_id) else {
-        return true;
-    };
-    platform::remote_section_is_configured(provider, &values)
+    let mut remotes = state.remote_list().unwrap_or_default();
+    remotes.retain(|remote| remote_is_configured(config, &remote.id, &remote.provider));
+    remotes
 }
 
 /// Reads the list again after `rclone.conf` or the mount settings changed.
@@ -139,10 +146,13 @@ pub(crate) fn refresh_remote_state(state: &AppState) -> Result<(), String> {
 #[tauri::command]
 pub(crate) async fn list_remotes(state: tauri::State<'_, AppState>) -> Result<Vec<Remote>, String> {
     let remotes = state.remote_list()?;
+    let Ok(config) = state.config_file().map(Path::to_path_buf) else {
+        return Ok(Vec::new());
+    };
     tauri::async_runtime::spawn_blocking(move || {
         remotes
             .into_iter()
-            .map(with_current_status)
+            .map(|remote| with_current_status(&config, remote))
             .filter(|remote| remote.google_group.is_some() || remote.configured)
             .collect()
     })
@@ -150,8 +160,8 @@ pub(crate) async fn list_remotes(state: tauri::State<'_, AppState>) -> Result<Ve
     .map_err(|error| error.to_string())
 }
 
-fn with_current_status(mut remote: Remote) -> Remote {
-    remote.configured = remote_is_configured(&remote.id, &remote.provider);
+fn with_current_status(config: &Path, mut remote: Remote) -> Remote {
+    remote.configured = remote_is_configured(config, &remote.id, &remote.provider);
     remote.mounted = remote_mount_path(&remote.id).is_ok_and(|path| path_is_mounted(&path));
     remote
 }
@@ -252,7 +262,7 @@ pub(crate) async fn refresh_remote_usage(
     Ok(Remote {
         used_bytes: used,
         total_bytes: total,
-        ..with_current_status(remote)
+        ..with_current_status(state.config_file()?, remote)
     })
 }
 

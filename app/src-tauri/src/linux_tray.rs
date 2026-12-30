@@ -247,17 +247,7 @@ impl Tray for LinuxTray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let remotes = self
-            .app
-            .state::<AppState>()
-            .remotes
-            .read()
-            .map(|remotes| remotes.clone())
-            .unwrap_or_default();
-        let remotes = remotes
-            .into_iter()
-            .filter(|remote| crate::remotes::remote_is_configured(&remote.id, &remote.provider))
-            .collect::<Vec<_>>();
+        let remotes = crate::remotes::configured_remotes(&self.app.state::<AppState>());
         let status = self
             .tooltip
             .strip_prefix("Mountlet - ")

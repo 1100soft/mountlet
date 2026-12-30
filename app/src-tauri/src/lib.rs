@@ -62,7 +62,7 @@ use rclone_messages::{Failure, FailureKind};
 use rclone_process::find_rclone;
 use redaction::redact_sensitive_text;
 use remote_paths::{checked_remote_path, path_is_mounted, remote_mount_path, remote_source};
-use remotes::{discover_state, refresh_remote_state, remote_is_configured};
+use remotes::{configured_remotes, discover_state, refresh_remote_state};
 use work_area::WorkArea;
 
 const RUNTIME_SESSION_MARKER: &str = "Mountlet Rust runtime started";
@@ -4894,17 +4894,7 @@ fn file_icon_data_url(name: String, is_dir: bool) -> Option<String> {
 }
 
 pub(crate) fn tray_status_tooltip(app: &tauri::AppHandle) -> String {
-    let remotes = app
-        .state::<AppState>()
-        .remotes
-        .read()
-        .map(|remotes| remotes.clone())
-        .unwrap_or_default();
-    let configured = remotes
-        .iter()
-        .filter(|remote| remote_is_configured(&remote.id, &remote.provider))
-        .cloned()
-        .collect::<Vec<_>>();
+    let configured = configured_remotes(&app.state::<AppState>());
     let mounted = configured
         .iter()
         .filter(|remote| {
@@ -4960,98 +4950,90 @@ fn build_tray_menu<M: Manager<tauri::Wry>>(app: &M) -> tauri::Result<Menu<tauri:
         true,
         &[&settings, &shortcuts, &export_config, &import_config],
     )?;
-    let remote_items = app
-        .state::<AppState>()
-        .remotes
-        .read()
-        .map(|remotes| {
-            remotes
-                .iter()
-                .filter(|remote| remote_is_configured(&remote.id, &remote.provider))
-                .map(|remote| {
-                    let select = MenuItem::with_id(
-                        app,
-                        format!("remote-action:select:{}", remote.id),
-                        "Open in Mountlet",
-                        true,
-                        None::<&str>,
-                    )?;
-                    let mount = MenuItem::with_id(
-                        app,
-                        format!("remote-action:mount:{}", remote.id),
-                        if remote.mounted { "Unmount" } else { "Mount" },
-                        true,
-                        None::<&str>,
-                    )?;
-                    let folder = MenuItem::with_id(
-                        app,
-                        format!("remote-action:folder:{}", remote.id),
-                        "Open mounted folder",
-                        remote.mounted,
-                        None::<&str>,
-                    )?;
-                    let web = MenuItem::with_id(
-                        app,
-                        format!("remote-action:web:{}", remote.id),
-                        "Open in web",
-                        true,
-                        None::<&str>,
-                    )?;
-                    let config = MenuItem::with_id(
-                        app,
-                        format!("remote-action:config:{}", remote.id),
-                        "Config",
-                        true,
-                        None::<&str>,
-                    )?;
-                    let reauth = MenuItem::with_id(
-                        app,
-                        format!("remote-action:reauth:{}", remote.id),
-                        "Reauthenticate",
-                        true,
-                        None::<&str>,
-                    )?;
-                    let sync = MenuItem::with_id(
-                        app,
-                        format!("remote-action:sync:{}", remote.id),
-                        "Sync cached files now",
-                        true,
-                        None::<&str>,
-                    )?;
-                    let remove_offline = MenuItem::with_id(
-                        app,
-                        format!("remote-action:remove-offline:{}", remote.id),
-                        "Remove offline files",
-                        true,
-                        None::<&str>,
-                    )?;
-                    let clear_cache = MenuItem::with_id(
-                        app,
-                        format!("remote-action:clear-cache:{}", remote.id),
-                        "Clear resolved cache",
-                        true,
-                        None::<&str>,
-                    )?;
-                    Submenu::with_items(
-                        app,
-                        format!("{} ({})", remote.name, remote.provider_label),
-                        true,
-                        &[
-                            &select,
-                            &mount,
-                            &folder,
-                            &web,
-                            &sync,
-                            &remove_offline,
-                            &clear_cache,
-                            &config,
-                            &reauth,
-                        ],
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()
+    let remote_items = configured_remotes(&app.state::<AppState>())
+        .iter()
+        .map(|remote| {
+            let select = MenuItem::with_id(
+                app,
+                format!("remote-action:select:{}", remote.id),
+                "Open in Mountlet",
+                true,
+                None::<&str>,
+            )?;
+            let mount = MenuItem::with_id(
+                app,
+                format!("remote-action:mount:{}", remote.id),
+                if remote.mounted { "Unmount" } else { "Mount" },
+                true,
+                None::<&str>,
+            )?;
+            let folder = MenuItem::with_id(
+                app,
+                format!("remote-action:folder:{}", remote.id),
+                "Open mounted folder",
+                remote.mounted,
+                None::<&str>,
+            )?;
+            let web = MenuItem::with_id(
+                app,
+                format!("remote-action:web:{}", remote.id),
+                "Open in web",
+                true,
+                None::<&str>,
+            )?;
+            let config = MenuItem::with_id(
+                app,
+                format!("remote-action:config:{}", remote.id),
+                "Config",
+                true,
+                None::<&str>,
+            )?;
+            let reauth = MenuItem::with_id(
+                app,
+                format!("remote-action:reauth:{}", remote.id),
+                "Reauthenticate",
+                true,
+                None::<&str>,
+            )?;
+            let sync = MenuItem::with_id(
+                app,
+                format!("remote-action:sync:{}", remote.id),
+                "Sync cached files now",
+                true,
+                None::<&str>,
+            )?;
+            let remove_offline = MenuItem::with_id(
+                app,
+                format!("remote-action:remove-offline:{}", remote.id),
+                "Remove offline files",
+                true,
+                None::<&str>,
+            )?;
+            let clear_cache = MenuItem::with_id(
+                app,
+                format!("remote-action:clear-cache:{}", remote.id),
+                "Clear resolved cache",
+                true,
+                None::<&str>,
+            )?;
+            Submenu::with_items(
+                app,
+                format!("{} ({})", remote.name, remote.provider_label),
+                true,
+                &[
+                    &select,
+                    &mount,
+                    &folder,
+                    &web,
+                    &sync,
+                    &remove_offline,
+                    &clear_cache,
+                    &config,
+                    &reauth,
+                ],
+            )
         })
-        .unwrap_or_else(|_| Ok(Vec::new()))?;
+        .collect::<Result<Vec<_>, _>>()?;
     let remote_refs = remote_items
         .iter()
         .map(|item| item as &dyn IsMenuItem<_>)

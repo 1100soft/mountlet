@@ -258,6 +258,40 @@ fn rclone_options_are_read_without_rclone_on_the_path() {
     );
 }
 
+// rclone can use a file outside its default folder, such as `~/.rclone.conf`.
+#[cfg(unix)]
+#[test]
+fn setup_is_checked_in_the_file_that_rclone_uses() {
+    in_private_home("setup_is_checked_in_the_file_that_rclone_uses", |home| {
+        use std::os::unix::fs::PermissionsExt;
+        let config = home.join("elsewhere.conf");
+        write(
+            &config,
+            "[ready]\ntype = drive\ntoken = {\"access_token\":\"x\"}\n[new]\ntype = drive\n",
+        );
+        write(&home.join(".config/rclone/rclone.conf"), "");
+        let rclone = home.join("rclone");
+        write(
+            &rclone,
+            &format!("#!/bin/sh\necho '{}'\n", config.display()),
+        );
+        fs::set_permissions(&rclone, fs::Permissions::from_mode(0o700)).unwrap();
+        // Only this test runs in this process.
+        env::set_var("RCLONE_PATH", &rclone);
+        let state = discover_state().unwrap();
+        let configured: Vec<_> = state
+            .remote_list()
+            .unwrap()
+            .into_iter()
+            .map(|remote| (remote.id, remote.configured))
+            .collect();
+        assert_eq!(configured, [("ready".into(), true), ("new".into(), false)]);
+        let shown = remotes::configured_remotes(&state);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, "ready");
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn password_is_not_an_argument_of_rclone() {
