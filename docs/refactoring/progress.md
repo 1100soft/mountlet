@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M08.
+**Next step:** M09.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -14,7 +14,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M05 | Verified | The commit that adds `sign_in.rs`, and the fix after it |
 | M06 | Verified | The commit that adds `remotes.rs`, and the fixes after it |
 | M07 | Verified | The commit that adds `notices.rs`, and the fixes after it |
-| M08–M20 | Not started | |
+| M08 | Verified | The commit that adds `folders.rs`, and the fixes after it |
+| M09–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -141,6 +142,21 @@ file names at `&` and ran the rest. Sync now returns a `Failure`; 9 functions st
 Not run: a real report, notice or sync, because they reach servers. Windows and macOS after platform gate 1.
 Next: M08.
 
+## M08, verified, 30 December 2026
+
+Changed: 29 items moved from `lib.rs` to `folders.rs`, `metadata_index.rs` and `file_changes.rs`. The index had its table
+definitions and its insert twice, and now once. A listing takes the service of the remote from the known list. It
+started `rclone config file` each time before. `rclone_process.rs` got `run_rclone` and `output_within`.
+Checks: full gate passes. A temporary test compared the old and new code for listing, index and search on 3,200 generated
+folders with a fake rclone, all equal. It first showed that equal names came in another order, because the new query
+did not use the index of the database. New tests for search, stored folders, Google Photos rules and time limits.
+Changed on purpose: failures of file changes and of the first indexing are in the rclone log. The commands return a
+`Failure`. Five functions still return rclone's text, all in M09.
+Still pointing up: `folders.rs` uses `offline_records` and `cache_state` (M09), and `signal_rclone_mount` (M10).
+Bugs: see the commits after this one. Open: 14 to 16.
+Not run: listing or changing a real remote.
+Next: M09.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
@@ -167,6 +183,13 @@ Numbers are not used again. 1, 2, 3, 6 and 8 are fixed.
 
 13. `run()` prepares the missing iCloud remote in the default configuration file, not in the one that rclone uses. Fix
     with the startup in M12.
+
+14. A refresh that started before a file change can finish after it. The folder then shows the old state until the next
+    check, 30 seconds by default, because a folder has one refresh at a time (`start_refresh` in `folders.rs`).
+15. The search index has one row per path. Google Photos shows `media/all/x.jpg` in several date folders, so the folder
+    listed last takes the row from the others. Those then open incomplete until rclone answers.
+16. Pasting, dropping or uploading replaces a file of the same name at the destination without a question. Needs a
+    decision on what to ask, also for folders and several files.
 
 ## Entry format
 

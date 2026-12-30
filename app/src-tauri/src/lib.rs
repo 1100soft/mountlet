@@ -5,7 +5,6 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 #[cfg(not(target_os = "linux"))]
 use tauri::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -23,13 +22,16 @@ mod config_bundle;
 mod config_sync;
 mod desktop_shell;
 mod diagnostics;
+mod file_changes;
 mod file_managers;
+mod folders;
 mod google_accounts;
 mod icloud_accounts;
 mod json_file;
 mod license;
 #[cfg(target_os = "linux")]
 mod linux_tray;
+mod metadata_index;
 mod mount_settings;
 mod notices;
 mod oauth_clients;
@@ -51,20 +53,19 @@ mod toml_text;
 mod work_area;
 use app_settings::app_settings;
 use app_state::{
-    append_rclone_log, run_on_main_async, AppState, CacheState, FileEntry, Remote, WindowAnchor,
-    WindowLayoutRequest,
+    append_rclone_log, run_on_main_async, AppState, CacheState, WindowAnchor, WindowLayoutRequest,
 };
-use browser_memory::cached_selection_index;
 use build_info::build_id;
 use child_process::Command;
 use desktop_shell::open_local_path;
 use diagnostics::{begin_runtime_log_session, install_panic_log, mark_clean_shutdown};
+use folders::EntryRequest;
 use icloud_accounts::share_icloud_session;
 use json_file::write_json;
 use mount_settings::{mount_settings, split_shell_words};
 use paths::{home_relative, mount_slug, mountlet_config_dir, mountlet_state_dir, offline_root};
 use rclone_config::{default_rclone_config_path, parse_rclone_config, rclone_section_value};
-use rclone_messages::{Failure, FailureKind};
+use rclone_messages::Failure;
 use rclone_process::find_rclone;
 use remote_paths::{checked_remote_path, path_is_mounted, remote_mount_path, remote_source};
 use remotes::{configured_remotes, discover_state};
@@ -95,87 +96,6 @@ struct RemoteMetadataEntry {
     modified: String,
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FolderSnapshot {
-    remote_id: String,
-    path: String,
-    revision: u64,
-    selected_index: usize,
-    entries: Vec<FileEntry>,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FolderRequest {
-    remote_id: String,
-    path: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EntryRequest {
-    remote_id: String,
-    path: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RenameRequest {
-    remote_id: String,
-    path: String,
-    new_name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TransferRequest {
-    source_remote_id: String,
-    source_path: String,
-    destination_remote_id: String,
-    destination_path: String,
-    move_entry: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UploadRequest {
-    remote_id: String,
-    destination_path: String,
-    local_paths: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CreateFileRequest {
-    remote_id: String,
-    path: String,
-    contents: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SearchRequest {
-    query: String,
-    remote_id: Option<String>,
-    limit: usize,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SearchEntry {
-    remote_id: String,
-    remote_display: String,
-    provider: String,
-    name: String,
-    path: String,
-    parent_path: String,
-    is_dir: bool,
-    size: u64,
-    modified: String,
-    quality: String,
-}
-
 const PANEL_ICON_MARGIN: f64 = 8.0;
 const DEFAULT_TRAY_ICON_SIZE: f64 = 24.0;
 const PROGRAMMATIC_MOVE_GRACE: Duration = Duration::from_millis(400);
@@ -186,293 +106,6 @@ const TRAY_ACTIVATE_DEBOUNCE: Duration = Duration::from_millis(280);
 struct NativeLayoutEvent {
     browser_side: String,
     browser_inner_height: f64,
-}
-
-fn search_terms(query: &str) -> Vec<String> {
-    let mut result = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    for character in query.chars() {
-        if character == '"' {
-            quoted = !quoted;
-            continue;
-        }
-        if character.is_whitespace() && !quoted {
-            if !current.is_empty() {
-                result.push(current.to_lowercase());
-                current.clear();
-            }
-        } else {
-            current.push(character);
-        }
-    }
-    if !current.is_empty() {
-        result.push(current.to_lowercase());
-    }
-    result
-}
-
-fn sql_literal(value: &str) -> String {
-    value.replace('\'', "''")
-}
-
-fn search_metadata(request: &SearchRequest) -> Result<Vec<SearchEntry>, String> {
-    let terms = search_terms(&request.query);
-    if terms.is_empty() || request.limit == 0 {
-        return Ok(Vec::new());
-    }
-    let Some(database) = home_relative(&[".local", "state", "mountlet", "metadata-index.sqlite3"])
-    else {
-        return Ok(Vec::new());
-    };
-    if !database.is_file() {
-        return Ok(Vec::new());
-    }
-    let matches = terms
-        .iter()
-        .map(|term| format!("instr(name_folded, '{}') > 0", sql_literal(term)))
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    let normalized = sql_literal(&terms.join(" "));
-    let remote_clause = request
-        .remote_id
-        .as_ref()
-        .map(|remote| format!(" AND remote_name = '{}'", sql_literal(remote)))
-        .unwrap_or_default();
-    let sql = format!(
-        "SELECT remote_name AS remoteId, remote_display AS remoteDisplay, provider, name, path, parent_path AS parentPath, is_dir AS isDir, size, modified, CASE WHEN name_folded = '{normalized}' THEN 'exact' WHEN instr(name_folded, '{normalized}') > 0 THEN 'phrase' ELSE 'filename' END AS quality FROM entries WHERE {matches}{remote_clause} ORDER BY CASE WHEN name_folded = '{normalized}' THEN 0 WHEN instr(name_folded, '{normalized}') > 0 THEN 1 ELSE 2 END, is_dir DESC, name_folded ASC LIMIT {};",
-        request.limit.saturating_add(1),
-    );
-    let connection =
-        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| error.to_string())?;
-    let mut statement = connection
-        .prepare(&sql)
-        .map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(SearchEntry {
-                remote_id: row.get(0)?,
-                remote_display: row.get(1)?,
-                provider: row.get(2)?,
-                name: row.get(3)?,
-                path: row.get(4)?,
-                parent_path: row.get(5)?,
-                is_dir: row.get::<_, i64>(6)? != 0,
-                size: row.get::<_, i64>(7)?.max(0) as u64,
-                modified: row.get(8)?,
-                quality: row.get(9)?,
-            })
-        })
-        .map_err(|error| error.to_string())?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| error.to_string())
-}
-
-fn metadata_database() -> Option<PathBuf> {
-    home_relative(&[".local", "state", "mountlet", "metadata-index.sqlite3"])
-}
-
-fn indexed_folder(remote_id: &str, path: &str) -> Result<Vec<FileEntry>, String> {
-    let Some(database) = metadata_database().filter(|path| path.is_file()) else {
-        return Ok(Vec::new());
-    };
-    let connection =
-        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| error.to_string())?;
-    let mut statement = connection.prepare(
-        "SELECT path, name, is_dir, size, modified FROM entries WHERE remote_name = ?1 AND parent_path = ?2 ORDER BY is_dir DESC, name_folded ASC"
-    ).map_err(|error| error.to_string())?;
-    let records = offline_records(remote_id);
-    let remote_offline_root = offline_root().map(|root| root.join(mount_slug(remote_id)));
-    let rows = statement
-        .query_map(rusqlite::params![remote_id, path], |row| {
-            let entry_path: String = row.get(0)?;
-            let is_dir = row.get::<_, i64>(2)? != 0;
-            Ok(FileEntry {
-                id: format!("{remote_id}:{entry_path}"),
-                remote_id: remote_id.into(),
-                path: entry_path.clone(),
-                name: row.get(1)?,
-                is_dir,
-                size: row.get::<_, i64>(3)?.max(0) as u64,
-                modified: row.get(4)?,
-                cache: cache_state(
-                    &records,
-                    remote_offline_root.as_deref(),
-                    &entry_path,
-                    is_dir,
-                ),
-            })
-        })
-        .map_err(|error| error.to_string())?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| error.to_string())
-}
-
-fn store_indexed_folder(
-    remote_id: &str,
-    remote_display: &str,
-    provider: &str,
-    path: &str,
-    entries: &[FileEntry],
-) -> Result<(), String> {
-    let Some(database) = metadata_database() else {
-        return Ok(());
-    };
-    if let Some(parent) = database.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let mut connection = rusqlite::Connection::open(database).map_err(|error| error.to_string())?;
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS entries (remote_name TEXT NOT NULL, remote_display TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', backend_type TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, parent_path TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, name_folded TEXT NOT NULL, is_dir INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0, modified TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL DEFAULT 0, PRIMARY KEY (remote_name, path)); CREATE INDEX IF NOT EXISTS idx_entries_parent ON entries(remote_name, parent_path); CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name_folded);").map_err(|error| error.to_string())?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    transaction
-        .execute(
-            "DELETE FROM entries WHERE remote_name = ?1 AND parent_path = ?2",
-            rusqlite::params![remote_id, path],
-        )
-        .map_err(|error| error.to_string())?;
-    {
-        let mut insert = transaction.prepare("INSERT OR REPLACE INTO entries (remote_name, remote_display, provider, backend_type, path, parent_path, name, name_folded, is_dir, size, modified, updated_at) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, unixepoch())").map_err(|error| error.to_string())?;
-        for entry in entries {
-            insert
-                .execute(rusqlite::params![
-                    remote_id,
-                    remote_display,
-                    provider,
-                    entry.path,
-                    path,
-                    entry.name,
-                    entry.name.to_lowercase(),
-                    entry.is_dir as i64,
-                    entry.size as i64,
-                    entry.modified
-                ])
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    transaction.commit().map_err(|error| error.to_string())
-}
-
-fn remote_fully_indexed(remote_id: &str) -> bool {
-    let Some(database) = metadata_database().filter(|path| path.is_file()) else {
-        return false;
-    };
-    rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .ok()
-        .and_then(|connection| {
-            connection
-                .query_row(
-                    "SELECT complete FROM index_state WHERE remote_name = ?1",
-                    rusqlite::params![remote_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .ok()
-        })
-        == Some(1)
-}
-
-fn index_remote_tree(rclone: &str, config: &Path, remote: &Remote) -> Result<usize, String> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct IndexedRcloneEntry {
-        name: String,
-        path: String,
-        is_dir: bool,
-        #[serde(default)]
-        size: i64,
-        #[serde(default)]
-        mod_time: String,
-    }
-
-    let target = checked_remote_path(&remote.id, "")?;
-    let output = Command::low_priority(rclone)
-        .args(["--config"])
-        .arg(config)
-        .args(["lsjson", &target, "--recursive", "--no-mimetype"])
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    let entries: Vec<IndexedRcloneEntry> =
-        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    let database = metadata_database().ok_or("Metadata index path is unavailable")?;
-    if let Some(parent) = database.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let mut connection = rusqlite::Connection::open(database).map_err(|error| error.to_string())?;
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS entries (remote_name TEXT NOT NULL, remote_display TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', backend_type TEXT NOT NULL DEFAULT '', path TEXT NOT NULL, parent_path TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, name_folded TEXT NOT NULL, is_dir INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0, modified TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL DEFAULT 0, PRIMARY KEY (remote_name, path)); CREATE INDEX IF NOT EXISTS idx_entries_parent ON entries(remote_name, parent_path); CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name_folded); CREATE TABLE IF NOT EXISTS index_state (remote_name TEXT PRIMARY KEY, complete INTEGER NOT NULL DEFAULT 0, completed_at REAL NOT NULL DEFAULT 0);").map_err(|error| error.to_string())?;
-    let transaction = connection
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    transaction
-        .execute(
-            "DELETE FROM entries WHERE remote_name = ?1",
-            rusqlite::params![remote.id],
-        )
-        .map_err(|error| error.to_string())?;
-    {
-        let mut insert = transaction.prepare("INSERT OR REPLACE INTO entries (remote_name, remote_display, provider, backend_type, path, parent_path, name, name_folded, is_dir, size, modified, updated_at) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, unixepoch())").map_err(|error| error.to_string())?;
-        for entry in &entries {
-            let path = entry.path.trim_matches('/');
-            let parent = path
-                .rsplit_once('/')
-                .map(|(parent, _)| parent)
-                .unwrap_or("");
-            insert
-                .execute(rusqlite::params![
-                    remote.id,
-                    remote.name,
-                    remote.provider,
-                    path,
-                    parent,
-                    entry.name,
-                    entry.name.to_lowercase(),
-                    entry.is_dir as i64,
-                    entry.size.max(0),
-                    entry
-                        .mod_time
-                        .get(..16)
-                        .unwrap_or(&entry.mod_time)
-                        .replace('T', " ")
-                ])
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    transaction.execute("INSERT OR REPLACE INTO index_state (remote_name, complete, completed_at) VALUES (?1, 1, unixepoch())", rusqlite::params![remote.id]).map_err(|error| error.to_string())?;
-    transaction.commit().map_err(|error| error.to_string())?;
-    Ok(entries.len())
-}
-
-#[tauri::command]
-async fn start_initial_metadata_index(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let rclone = state.rclone.clone().ok_or("rclone is unavailable")?;
-    let config = state
-        .rclone_config
-        .clone()
-        .ok_or("rclone configuration is unavailable")?;
-    let remotes = state
-        .remotes
-        .read()
-        .map_err(|_| "Remote state is unavailable")?
-        .clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        for remote in remotes {
-            // Google Photos exposes virtual/date trees that cannot be reliably
-            // represented by one recursive listing. It remains visit-indexed.
-            if remote.provider == "gphotos" || remote_fully_indexed(&remote.id) {
-                continue;
-            }
-            let _ = index_remote_tree(&rclone, &config, &remote);
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    Ok(())
 }
 
 fn offline_records(remote_id: &str) -> serde_json::Map<String, serde_json::Value> {
@@ -1224,299 +857,6 @@ fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-#[tauri::command]
-async fn search_index(request: SearchRequest) -> Result<Vec<SearchEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || search_metadata(&request))
-        .await
-        .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn list_folder(
-    request: FolderRequest,
-    cached_only: Option<bool>,
-    state: tauri::State<'_, AppState>,
-    app: tauri::AppHandle,
-) -> Result<FolderSnapshot, String> {
-    let key = (request.remote_id.clone(), request.path.clone());
-    let cached = state.folders.read().await.get(&key).cloned();
-    let mut entries = if let Some(entries) = cached {
-        entries
-    } else {
-        let remote_id = request.remote_id.clone();
-        let path = request.path.clone();
-        tauri::async_runtime::spawn_blocking(move || indexed_folder(&remote_id, &path))
-            .await
-            .map_err(|error| error.to_string())??
-    };
-    // Folder snapshots cache remote metadata, not local availability. External
-    // editors can close and trigger a repaint long before the next remote
-    // listing, so always derive badges from the manifest and actual files.
-    let records = offline_records(&request.remote_id);
-    let local_root = offline_root().map(|root| root.join(mount_slug(&request.remote_id)));
-    for entry in &mut entries {
-        entry.cache = cache_state(&records, local_root.as_deref(), &entry.path, entry.is_dir);
-    }
-    let cached_file_bytes: u64 = entries
-        .iter()
-        .filter(|entry| !entry.is_dir)
-        .map(|entry| entry.size)
-        .sum();
-    let should_refresh = !cached_only.unwrap_or(false)
-        && state
-            .folder_refreshes
-            .lock()
-            .is_ok_and(|mut pending| pending.insert(key.clone()));
-    if should_refresh {
-        if let (Some(rclone), Some(config)) = (state.rclone.clone(), state.rclone_config.clone()) {
-            let request_copy = request.clone();
-            let key_copy = key.clone();
-            let remote = state.remotes.read().ok().and_then(|remotes| {
-                remotes
-                    .iter()
-                    .find(|remote| remote.id == request.remote_id)
-                    .cloned()
-            });
-            tauri::async_runtime::spawn(async move {
-                let state_handle = app.state::<AppState>();
-                let remote_id = request_copy.remote_id.clone();
-                let path = request_copy.path.clone();
-                let listed = tauri::async_runtime::spawn_blocking(move || {
-                    list_rclone_folder(&rclone, &config, &remote_id, &path)
-                })
-                .await;
-                match listed {
-                    Ok(Ok(listed)) => {
-                        let refreshed_file_bytes: u64 = listed
-                            .iter()
-                            .filter(|entry| !entry.is_dir)
-                            .map(|entry| entry.size)
-                            .sum();
-                        state_handle
-                            .folders
-                            .write()
-                            .await
-                            .insert(key_copy.clone(), listed.clone());
-                        if let Some(remote) = remote {
-                            let remote_id = request_copy.remote_id.clone();
-                            let path = request_copy.path.clone();
-                            let display = remote.name;
-                            let provider = remote.provider;
-                            let copy = listed.clone();
-                            let _ = tauri::async_runtime::spawn_blocking(move || {
-                                store_indexed_folder(&remote_id, &display, &provider, &path, &copy)
-                            })
-                            .await;
-                        }
-                        if let Ok(mut pending) = state_handle.folder_refreshes.lock() {
-                            pending.remove(&key_copy);
-                        }
-                        let _ = app.emit("folder-updated", request_copy.clone());
-                        if refreshed_file_bytes != cached_file_bytes {
-                            let _ = app.emit("remote-usage-dirty", request_copy.remote_id.clone());
-                        }
-                    }
-                    Ok(Err(failure)) => {
-                        append_rclone_log(&state_handle, failure.log_text());
-                        if failure.kind() != Some(FailureKind::OnlyNotices) {
-                            let _ = app.emit(
-                                "remote-attention",
-                                serde_json::json!({
-                                    "remoteId": request_copy.remote_id,
-                                    "failure": failure,
-                                }),
-                            );
-                        }
-                        if let Ok(mut pending) = state_handle.folder_refreshes.lock() {
-                            pending.remove(&key_copy);
-                        }
-                    }
-                    Err(_) => {
-                        if let Ok(mut pending) = state_handle.folder_refreshes.lock() {
-                            pending.remove(&key_copy);
-                        }
-                    }
-                }
-            });
-        } else if let Ok(mut pending) = state.folder_refreshes.lock() {
-            pending.remove(&key);
-        }
-    }
-    let selected_index = state
-        .selections
-        .read()
-        .await
-        .get(&key)
-        .copied()
-        .or_else(|| cached_selection_index(&request.remote_id, &request.path))
-        .unwrap_or(0);
-    Ok(FolderSnapshot {
-        remote_id: request.remote_id,
-        path: request.path,
-        revision: 1,
-        selected_index,
-        entries,
-    })
-}
-
-fn list_rclone_folder(
-    rclone: &str,
-    config: &Path,
-    remote_id: &str,
-    path: &str,
-) -> Result<Vec<FileEntry>, Failure> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct RcloneEntry {
-        name: String,
-        path: String,
-        is_dir: bool,
-        #[serde(default)]
-        size: i64,
-        #[serde(default)]
-        mod_time: String,
-    }
-    let relative = path.trim_matches('/');
-    let parts = relative.split('/').collect::<Vec<_>>();
-    let provider = rclone_section_value(remote_id, "type").unwrap_or_default();
-    let date_prefix =
-        if provider == "gphotos" && parts.len() == 3 && parts[..2] == ["media", "by-year"] {
-            Some(parts[2].to_string())
-        } else if provider == "gphotos"
-            && parts.len() == 4
-            && (parts[..2] == ["media", "by-month"] || parts[..2] == ["media", "by-day"])
-        {
-            Some(parts[3].to_string())
-        } else {
-            None
-        };
-    let listing_path = if date_prefix.is_some() {
-        "media/all"
-    } else {
-        path
-    };
-    let target = checked_remote_path(remote_id, listing_path)?;
-    let mut child = Command::new(rclone)
-        .args(["--config"])
-        .arg(config)
-        .args(["lsjson", &target, "--no-mimetype"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    let mut stdout_pipe = child.stdout.take().ok_or("Could not read rclone output")?;
-    let mut stderr_pipe = child.stderr.take().ok_or("Could not read rclone errors")?;
-    let stdout_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout_pipe.read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr_pipe.read_to_end(&mut bytes).map(|_| bytes)
-    });
-    let timeout = if provider == "gphotos"
-        && (relative.starts_with("album/") || relative.starts_with("feature/"))
-    {
-        Duration::from_secs(30)
-    } else {
-        Duration::from_secs(60)
-    };
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            break status;
-        }
-        if started.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(if provider == "gphotos" {
-                format!("Google Photos did not return this virtual folder within {} seconds. Try Google Photos in your browser instead.", timeout.as_secs()).into()
-            } else {
-                Failure::Rclone {
-                    kind: FailureKind::TimedOut,
-                    output: format!(
-                        "Folder listing timed out after {} seconds",
-                        timeout.as_secs()
-                    ),
-                }
-            });
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let stdout = stdout_reader
-        .join()
-        .map_err(|_| "Could not join rclone output reader")?
-        .map_err(|error| error.to_string())?;
-    let stderr = stderr_reader
-        .join()
-        .map_err(|_| "Could not join rclone error reader")?
-        .map_err(|error| error.to_string())?;
-    if !status.success() {
-        let output = String::from_utf8_lossy(&stderr).trim().to_string();
-        let failure = Failure::from_rclone(output);
-        if provider == "gphotos" {
-            match failure.kind() {
-                Some(FailureKind::TooManyRequests) => {
-                    return Err(Failure::Rclone {
-                        kind: FailureKind::GooglePhotosQuota,
-                        output: failure.log_text().into(),
-                    });
-                }
-                Some(FailureKind::NotFound) if relative.eq_ignore_ascii_case("upload") => {
-                    return Ok(Vec::new());
-                }
-                _ => {}
-            }
-        }
-        return Err(failure);
-    }
-    let mut values: Vec<RcloneEntry> =
-        serde_json::from_slice(&stdout).map_err(|error| error.to_string())?;
-    values.sort_by(|left, right| {
-        (!left.is_dir, left.name.to_lowercase()).cmp(&(!right.is_dir, right.name.to_lowercase()))
-    });
-    let records = offline_records(remote_id);
-    let remote_offline_root = offline_root().map(|root| root.join(mount_slug(remote_id)));
-    Ok(values
-        .into_iter()
-        .filter(|value| {
-            date_prefix
-                .as_ref()
-                .map(|prefix| !value.is_dir && value.mod_time.starts_with(prefix))
-                .unwrap_or(true)
-        })
-        .map(|value| {
-            let entry_path = if date_prefix.is_some() {
-                format!("media/all/{}", value.name)
-            } else if path.is_empty() {
-                value.path
-            } else {
-                format!("{path}/{}", value.name)
-            };
-            let cache = cache_state(
-                &records,
-                remote_offline_root.as_deref(),
-                &entry_path,
-                value.is_dir,
-            );
-            FileEntry {
-                id: format!("{remote_id}:{entry_path}"),
-                remote_id: remote_id.into(),
-                path: entry_path,
-                name: value.name,
-                is_dir: value.is_dir,
-                size: value.size.max(0) as u64,
-                modified: value
-                    .mod_time
-                    .get(..16)
-                    .unwrap_or(&value.mod_time)
-                    .replace('T', " "),
-                cache,
-            }
-        })
-        .collect())
-}
-
 fn frame_overhead(window: &tauri::WebviewWindow) -> (f64, f64) {
     let scale = window.scale_factor().unwrap_or(1.0);
     let outer = window.outer_size().ok();
@@ -2192,270 +1532,6 @@ fn layout_windows(
         (desired_browser_outer_height - browser_frame_h).max(1.0),
     );
     Ok(())
-}
-
-#[tauri::command]
-async fn invalidate_folder(
-    request: FolderRequest,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    {
-        let remote_id = request.remote_id.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            if let Ok(path) = remote_mount_path(&remote_id) {
-                if path_is_mounted(&path) {
-                    let _ = signal_rclone_mount(&remote_source(&remote_id), &path, "-HUP");
-                }
-            }
-        })
-        .await;
-    }
-    let key = (request.remote_id, request.path);
-    state.folders.write().await.remove(&key);
-    Ok(())
-}
-
-fn gphotos_mutation_error(remote_id: &str, path: &str, action: &str) -> Result<(), String> {
-    let provider = rclone_section_value(remote_id, "type").unwrap_or_default();
-    if provider != "gphotos" {
-        return Ok(());
-    }
-    if action == "create" {
-        return Err("Google Photos does not support creating ordinary files.".into());
-    }
-    if action == "mkdir" {
-        let parent = path
-            .trim_matches('/')
-            .rsplit_once('/')
-            .map(|(value, _)| value)
-            .unwrap_or("");
-        if parent.eq_ignore_ascii_case("album")
-            || path.trim_matches('/').eq_ignore_ascii_case("album")
-        {
-            return Ok(());
-        }
-        return Err("Albums can be created only inside the album folder.".into());
-    }
-    if !platform::gphotos_album_writable(path) {
-        return Err(if action == "delete" {
-            "Google Photos can remove media only from albums created through rclone.".into()
-        } else {
-            "Google Photos media can be moved only from albums created through rclone.".into()
-        });
-    }
-    Ok(())
-}
-
-async fn run_rclone_mutation(
-    state: &AppState,
-    operation: &'static str,
-    source: String,
-    destination: Option<String>,
-) -> Result<(), String> {
-    let (Some(rclone), Some(config)) = (state.rclone.clone(), state.rclone_config.clone()) else {
-        return Err("rclone is unavailable".into());
-    };
-    append_rclone_log(state, format!("$ rclone {operation} {source}"));
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let mut command = Command::new(rclone);
-        command
-            .args(["--config"])
-            .arg(config)
-            .arg(operation)
-            .arg(source);
-        if let Some(destination) = destination {
-            command.arg(destination);
-        }
-        let output = command.output().map_err(|error| error.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    if let Err(error) = &result {
-        append_rclone_log(state, error);
-    }
-    result
-}
-
-#[tauri::command]
-async fn rename_entry(
-    request: RenameRequest,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    let name = request.new_name.trim();
-    if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
-        return Err("Enter a valid file or folder name".into());
-    }
-    gphotos_mutation_error(&request.remote_id, &request.path, "move")?;
-    let parent = request
-        .path
-        .rsplit_once('/')
-        .map(|(value, _)| value)
-        .unwrap_or("");
-    let destination_path = if parent.is_empty() {
-        name.to_string()
-    } else {
-        format!("{parent}/{name}")
-    };
-    let source = checked_remote_path(&request.remote_id, &request.path)?;
-    let destination = checked_remote_path(&request.remote_id, &destination_path)?;
-    run_rclone_mutation(&state, "moveto", source, Some(destination)).await
-}
-
-#[tauri::command]
-async fn create_folder(
-    request: EntryRequest,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    gphotos_mutation_error(&request.remote_id, &request.path, "mkdir")?;
-    let target = checked_remote_path(&request.remote_id, &request.path)?;
-    run_rclone_mutation(&state, "mkdir", target, None).await
-}
-
-#[tauri::command]
-async fn create_file(
-    request: CreateFileRequest,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    if request.path.trim_matches('/').is_empty() || request.contents.len() > 1_000_000 {
-        return Err("Enter a valid file name".into());
-    }
-    gphotos_mutation_error(&request.remote_id, &request.path, "create")?;
-    let destination = checked_remote_path(&request.remote_id, &request.path)?;
-    let rclone = state.rclone.clone().ok_or("rclone is unavailable")?;
-    let config = state
-        .rclone_config
-        .clone()
-        .ok_or("rclone configuration is unavailable")?;
-    let contents = request.contents;
-    tauri::async_runtime::spawn_blocking(move || {
-        let path = env::temp_dir().join(format!(
-            "mountlet-new-file-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        fs::write(&path, contents).map_err(|error| error.to_string())?;
-        let output = Command::new(rclone)
-            .args(["--config"])
-            .arg(config)
-            .arg("copyto")
-            .arg(&path)
-            .arg(destination)
-            .output()
-            .map_err(|error| error.to_string());
-        let _ = fs::remove_file(path);
-        let output = output?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-        }
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn delete_entry(
-    request: EntryRequest,
-    is_dir: bool,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    gphotos_mutation_error(&request.remote_id, &request.path, "delete")?;
-    let target = checked_remote_path(&request.remote_id, &request.path)?;
-    run_rclone_mutation(
-        &state,
-        if is_dir { "purge" } else { "deletefile" },
-        target,
-        None,
-    )
-    .await
-}
-
-#[tauri::command]
-async fn transfer_entry(
-    request: TransferRequest,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    if request.move_entry {
-        gphotos_mutation_error(&request.source_remote_id, &request.source_path, "move")?;
-    }
-    let destination_provider =
-        rclone_section_value(&request.destination_remote_id, "type").unwrap_or_default();
-    if destination_provider == "gphotos"
-        && !platform::gphotos_album_writable(&request.destination_path)
-    {
-        return Err(
-            "Google Photos can receive media only in albums created through rclone.".into(),
-        );
-    }
-    let source = checked_remote_path(&request.source_remote_id, &request.source_path)?;
-    let destination =
-        checked_remote_path(&request.destination_remote_id, &request.destination_path)?;
-    run_rclone_mutation(
-        &state,
-        if request.move_entry {
-            "moveto"
-        } else {
-            "copyto"
-        },
-        source,
-        Some(destination),
-    )
-    .await
-}
-
-#[tauri::command]
-async fn upload_local_paths(
-    request: UploadRequest,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
-    if request.local_paths.is_empty() {
-        return Ok(());
-    }
-    let destination_root = checked_remote_path(&request.remote_id, &request.destination_path)?;
-    let (rclone, config) = (
-        state.rclone.clone().ok_or("rclone is unavailable")?,
-        state
-            .rclone_config
-            .clone()
-            .ok_or("rclone configuration is unavailable")?,
-    );
-    tauri::async_runtime::spawn_blocking(move || {
-        for local in request.local_paths {
-            let source = PathBuf::from(&local);
-            if !source.exists() {
-                return Err(format!("Local item does not exist: {local}"));
-            }
-            let name = source
-                .file_name()
-                .and_then(|value| value.to_str())
-                .ok_or_else(|| format!("Invalid local filename: {local}"))?;
-            let destination = format!("{}/{}", destination_root.trim_end_matches('/'), name);
-            let output = Command::new(&rclone)
-                .args(["--config"])
-                .arg(&config)
-                .arg(if source.is_dir() { "copy" } else { "copyto" })
-                .arg(&source)
-                .arg(destination)
-                .output()
-                .map_err(|error| error.to_string())?;
-            if !output.status.success() {
-                return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -3966,9 +3042,9 @@ pub fn run() {
             quit_app,
             browser_memory::load_browser_memory,
             browser_memory::persist_browser_memory,
-            list_folder,
-            search_index,
-            start_initial_metadata_index,
+            folders::list_folder,
+            metadata_index::search_index,
+            metadata_index::start_initial_metadata_index,
             browser_memory::remember_selection,
             toggle_mount,
             desktop_shell::open_remote_web,
@@ -3981,13 +3057,13 @@ pub fn run() {
             set_window_pinned,
             browser_window_side,
             apply_window_layout,
-            invalidate_folder,
-            rename_entry,
-            create_folder,
-            create_file,
-            delete_entry,
-            transfer_entry,
-            upload_local_paths,
+            folders::invalidate_folder,
+            file_changes::rename_entry,
+            file_changes::create_folder,
+            file_changes::create_file,
+            file_changes::delete_entry,
+            file_changes::transfer_entry,
+            file_changes::upload_local_paths,
             make_offline,
             materialize_entries_for_drag,
             desktop_shell::drag_preview_icon,
@@ -4092,11 +3168,7 @@ mod tests {
     }
 
     #[test]
-    fn quoted_search_terms_and_window_anchors_are_deterministic() {
-        assert_eq!(
-            search_terms("alpha \"two words\" beta"),
-            vec!["alpha", "two words", "beta"]
-        );
+    fn window_anchors_are_deterministic() {
         assert_eq!(anchored_axis(900.0, 100.0, 200.0, 0.0, 1000.0), 800.0);
         assert_eq!(anchored_axis(0.0, 100.0, 200.0, 0.0, 1000.0), 0.0);
         assert_eq!(
@@ -4243,21 +3315,6 @@ mod tests {
         assert!(directories.contains(&ordinary_child));
 
         let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    #[ignore = "requires the user's active metadata index"]
-    fn active_metadata_search_smoke_test() {
-        let results = search_metadata(&SearchRequest {
-            query: "pdf".into(),
-            remote_id: None,
-            limit: 10,
-        })
-        .expect("metadata search should complete");
-        assert!(results.len() <= 11);
-        assert!(results
-            .iter()
-            .all(|result| result.name.to_lowercase().contains("pdf")));
     }
 
     #[test]

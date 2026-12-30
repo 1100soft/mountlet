@@ -9,8 +9,8 @@
 
 use crate::app_state::{append_rclone_log, AppState};
 use crate::child_process::Command;
+use crate::folders::list_rclone_folder;
 use crate::icloud_accounts::share_icloud_session;
-use crate::list_rclone_folder;
 use crate::oauth_clients::is_oauth_provider;
 use crate::platform;
 use crate::rclone_config::read_rclone_section;
@@ -130,7 +130,7 @@ pub(crate) async fn config_wizard_step(
             // Apple accepting a verification code does not guarantee access to
             // the cloud service. Check before copying the session or dismissing
             // the sign-in prompt.
-            list_rclone_folder(&rclone, &config, &id, "")
+            list_rclone_folder(&rclone, &config, &id, "iclouddrive", "")
                 .map_err(Failure::after_icloud_verification)?;
             share_icloud_session(&config, &id, true)?;
         }

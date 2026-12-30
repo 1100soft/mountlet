@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::app_settings::save_app_settings_file;
+use crate::app_state::FileEntry;
 use crate::mount_settings::write_mount_settings;
 use crate::mount_settings::{remove_mount_section, save_remote_order_file, update_mount_section};
 use crate::paths::app_config_path;
@@ -429,6 +430,102 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
 
 /// A 1920 x 1080 screen with a 32 pixel panel at the top, in logical pixels.
 const SCREEN: (f64, f64, f64, f64) = (0.0, 32.0, 1920.0, 1048.0);
+
+fn listed(path: &str, is_dir: bool, size: u64) -> FileEntry {
+    test_samples::entry("a", path, is_dir, size, "2026-01-02 03:04")
+}
+
+#[test]
+fn search_index_finds_and_orders_names() {
+    use metadata_index::*;
+    in_private_home("search_index_finds_and_orders_names", |_| {
+        let search = |query: &str, remote: Option<&str>, limit| -> Vec<String> {
+            let request = SearchRequest {
+                query: query.into(),
+                remote_id: remote.map(Into::into),
+                limit,
+            };
+            search(&request)
+                .unwrap()
+                .into_iter()
+                .map(|found| format!("{}:{} {}", found.remote_id, found.path, found.quality))
+                .collect()
+        };
+        assert!(search("report", None, 10).is_empty());
+        let mut remote = test_samples::sample_state()
+            .remote_list()
+            .unwrap()
+            .remove(0);
+        for id in ["a", "b"] {
+            remote.id = id.into();
+            let entries = [
+                listed("Work/Report", true, 0),
+                listed("Work/report", false, 1),
+                listed("Work/It's a report 100%", false, 2),
+                listed("Work/report of a", false, 3),
+            ];
+            store_indexed_folder(&remote, "Work", &entries).unwrap();
+        }
+        assert_eq!(
+            search("REPORT", Some("a"), 10),
+            [
+                "a:Work/Report exact",
+                "a:Work/report exact",
+                "a:Work/It's a report 100% phrase",
+                "a:Work/report of a phrase",
+            ]
+        );
+        assert_eq!(search("report", None, 10).len(), 8);
+        assert_eq!(search("report", None, 2).len(), 3);
+        assert_eq!(
+            search("report it's", Some("b"), 10),
+            ["b:Work/It's a report 100% filename"]
+        );
+        assert_eq!(search("100%", Some("b"), 10).len(), 1);
+        assert!(search("\"report it's\"", None, 10).is_empty());
+
+        rename_remote("a", "c", "New name").unwrap();
+        assert!(search("report", Some("a"), 10).is_empty());
+        assert_eq!(search("report", Some("c"), 10).len(), 4);
+        forget_remote("c").unwrap();
+        assert!(search("report", Some("c"), 10).is_empty());
+        assert_eq!(search("report", Some("b"), 10).len(), 4);
+    });
+}
+
+#[test]
+fn listing_replaces_only_its_own_folder_in_the_index() {
+    use metadata_index::{indexed_folder, store_indexed_folder};
+    in_private_home("listing_replaces_only_its_own_folder_in_the_index", |_| {
+        let names = |path: &str| -> Vec<String> {
+            let entries = indexed_folder("a", path).unwrap();
+            entries.into_iter().map(|entry| entry.path).collect()
+        };
+        let mut remote = test_samples::sample_state()
+            .remote_list()
+            .unwrap()
+            .remove(0);
+        remote.id = "a".into();
+        let store = |path: &str, entries: &[FileEntry]| {
+            store_indexed_folder(&remote, path, entries).unwrap();
+        };
+        store(
+            "",
+            &[
+                listed("b", false, 1),
+                listed("a", false, 1),
+                listed("z", true, 0),
+            ],
+        );
+        store("z", &[listed("z/inside", false, 5)]);
+        assert_eq!(names(""), ["z", "a", "b"]);
+        store("", &[listed("z", true, 0), listed("c", false, 1)]);
+        assert_eq!(names(""), ["z", "c"]);
+        let inside = indexed_folder("a", "z").unwrap().remove(0);
+        assert_eq!((inside.size, inside.is_dir), (5, false));
+        assert_eq!(inside.modified, "2026-01-02 03:04");
+    });
+}
 
 #[test]
 fn popup_placement_follows_the_tray_edge() {

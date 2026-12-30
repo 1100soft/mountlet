@@ -8,8 +8,10 @@ use crate::browser_memory;
 use crate::child_process::Command;
 use crate::google_accounts::sign_in_url;
 use crate::json_file::write_json;
+use crate::metadata_index;
 use crate::mount_settings::*;
 use crate::oauth_clients::*;
+use crate::offline_manifest_path;
 use crate::paths::*;
 use crate::provider_fields::*;
 use crate::rclone_config::*;
@@ -18,7 +20,6 @@ use crate::rclone_process::{obscure_secret, output_text};
 use crate::redaction::redact_sensitive_text;
 use crate::remote_paths::*;
 use crate::remotes::refresh_remote_state;
-use crate::{metadata_database, offline_manifest_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -427,17 +428,6 @@ fn rename_in_json_file(path: Option<PathBuf>, old: &str, new: &str) -> Result<()
     write_json(&path, &value)
 }
 
-/// The search index, if there is one.
-fn open_metadata_index() -> Result<Option<rusqlite::Connection>, String> {
-    let Some(database) = metadata_database().filter(|path| path.exists()) else {
-        return Ok(None);
-    };
-    let connection = rusqlite::Connection::open(database).map_err(|error| error.to_string())?;
-    // Older versions did not have this table.
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS index_state (remote_name TEXT PRIMARY KEY, complete INTEGER NOT NULL DEFAULT 0, completed_at REAL NOT NULL DEFAULT 0);").map_err(|error| error.to_string())?;
-    Ok(Some(connection))
-}
-
 /// Keeps offline files, storage use, browser position and the search index of a
 /// remote when its ID changes.
 fn rename_persistent_remote(old: &str, new: &str, display: &str) -> Result<(), String> {
@@ -456,36 +446,13 @@ fn rename_persistent_remote(old: &str, new: &str, display: &str) -> Result<(), S
             fs::rename(source, destination).map_err(|error| error.to_string())?;
         }
     }
-    if let Some(connection) = open_metadata_index()? {
-        connection
-            .execute(
-                "UPDATE entries SET remote_name = ?1, remote_display = ?2 WHERE remote_name = ?3",
-                rusqlite::params![new, display, old],
-            )
-            .map_err(|error| error.to_string())?;
-        connection
-            .execute(
-                "UPDATE index_state SET remote_name = ?1 WHERE remote_name = ?2",
-                rusqlite::params![new, old],
-            )
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    metadata_index::rename_remote(old, new, display)
 }
 
 /// Forgets the search index and the browser position. Offline files and storage use
 /// stay, and a new remote with the same ID takes them over.
 fn remove_persistent_remote(remote_id: &str) -> Result<(), String> {
-    if let Some(connection) = open_metadata_index()? {
-        for table in ["entries", "index_state"] {
-            connection
-                .execute(
-                    &format!("DELETE FROM {table} WHERE remote_name = ?1"),
-                    [remote_id],
-                )
-                .map_err(|error| error.to_string())?;
-        }
-    }
+    metadata_index::forget_remote(remote_id)?;
     browser_memory::forget_remote(remote_id)
 }
 

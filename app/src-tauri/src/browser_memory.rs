@@ -2,9 +2,9 @@
 //! each folder. Both windows write it.
 
 use crate::app_state::AppState;
+use crate::folders::FolderRequest;
 use crate::json_file::{read_json, write_json};
 use crate::paths::home_relative;
-use crate::FolderRequest;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::Mutex;
