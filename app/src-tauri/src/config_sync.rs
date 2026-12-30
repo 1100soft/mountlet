@@ -120,20 +120,25 @@ pub(crate) async fn push_config_sync(
 
 /// Replaces the settings here with the synced copy. Returns the path of the backup.
 #[tauri::command]
-pub(crate) fn pull_config_sync(
+pub(crate) async fn pull_config_sync(
     password: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
     let source = required_sync_address()?;
     let (rclone, config) = state.rclone_command()?;
-    let temporary = temporary_bundle();
-    let imported = copy_with_rclone(&rclone, &config, &source, &temporary)
-        .and_then(|_| config_bundle::import(&temporary, &config, &password));
-    let _ = fs::remove_file(temporary);
-    let backup = imported?;
+    let backup = tauri::async_runtime::spawn_blocking(move || {
+        let temporary = temporary_bundle();
+        let imported = copy_with_rclone(&rclone, &config, &source, &temporary)
+            .and_then(|_| config_bundle::import(&temporary, &config, &password));
+        let _ = fs::remove_file(temporary);
+        let backup = imported?;
+        let signature = remote_config_signature(&rclone, &config, &source).ok();
+        record_config_sync(&config, signature.as_deref())?;
+        Ok::<_, String>(backup)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     refresh_remote_state(&state)?;
-    let signature = remote_config_signature(&rclone, &config, &source).ok();
-    record_config_sync(&config, signature.as_deref())?;
     Ok(display_path(backup))
 }
 
