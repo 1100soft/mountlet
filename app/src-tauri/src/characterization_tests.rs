@@ -564,7 +564,8 @@ folder() { case "$1" in drive:*) echo "$HOME/cloud/${1#*:}";; *) echo "$1";; esa
 source=$(folder "$1"); target=$(folder "$2")
 [ -e "$source" ] || { echo "ERROR : object not found" >&2; exit 3; }
 case $operation in
-    copy) mkdir -p "$target"; cp -rp $keep "$source/." "$target/";;
+    # With -n, cp fails on macOS if it skips a file. rclone does not.
+    copy) mkdir -p "$target"; cp -rp $keep "$source/." "$target/" || [ "$keep" ];;
     copyto) mkdir -p "$(dirname "$target")"; cp -p "$source" "$target";;
     moveto) mkdir -p "$(dirname "$target")"; mv "$source" "$target";;
     purge | deletefile) rm -r "$source";;
