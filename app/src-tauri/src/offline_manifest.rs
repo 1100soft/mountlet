@@ -419,6 +419,72 @@ fn remove_copy(root: &Path, relative: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Lets the copies follow an entry that was moved in the cloud, also to another
+/// remote. Each place is a remote ID and a path.
+///
+/// Replaces copies at the new place, as rclone replaced the files there. A copy that
+/// cannot be moved keeps its record, and the result is an error.
+pub(crate) fn move_copies(from: (&str, &str), to: (&str, &str)) -> Result<(), String> {
+    let (source, destination) = (offline_folder(from.0)?, offline_folder(to.0)?);
+    let failed = edit_manifest(|remotes| {
+        let Some(records) = remotes.get_mut(from.0).and_then(Value::as_object_mut) else {
+            return Ok(None);
+        };
+        let mut failed = None;
+        let mut moved = Vec::new();
+        let paths = deepest_first(records, |path, _| is_within(path, from.1));
+        for path in &paths {
+            let new_path = format!("{}{}", to.1, &path[from.1.len()..]);
+            let (old, new) = (source.join(path), destination.join(&new_path));
+            let is_folder = records.get(path).is_some_and(is_folder);
+            let result = if is_folder {
+                fs::create_dir_all(&new).map(|_| {
+                    // Fails if something is left in it. That can stay.
+                    let _ = fs::remove_dir(&old);
+                })
+            } else if old.exists() {
+                new.parent()
+                    .map_or(Ok(()), fs::create_dir_all)
+                    .and_then(|_| fs::rename(&old, &new))
+            } else {
+                Ok(())
+            };
+            match result {
+                Ok(()) => moved.extend(records.remove(path).map(|record| (new_path, record))),
+                Err(error) => failed = Some(error.to_string()),
+            }
+        }
+        if records.is_empty() {
+            remotes.remove(from.0);
+        }
+        if !moved.is_empty() {
+            let records = remotes
+                .entry(to.0)
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or("Invalid remote manifest")?;
+            records.extend(moved);
+        }
+        Ok(failed)
+    })?;
+    failed.map_or(Ok(()), Err)
+}
+
+/// Removes the copies of an entry that was deleted in the cloud, also those that were
+/// saved for offline use.
+pub(crate) fn remove_copies(remote_id: &str, path: &str) -> Result<(), String> {
+    edit_records(Some(remote_id), |root, records| {
+        let paths = deepest_first(records, |candidate, _| is_within(candidate, path));
+        for path in &paths {
+            // Without a record, a copy that is still open somewhere does no harm.
+            let _ = remove_copy(root, path);
+            records.remove(path);
+        }
+        Ok(paths.len())
+    })
+    .map(|_| ())
+}
+
 /// Keeps the records and copies of a remote when its ID changes.
 pub(crate) fn rename_remote(old: &str, new: &str) -> Result<(), String> {
     edit_manifest(|remotes| {

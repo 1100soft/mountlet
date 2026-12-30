@@ -6,6 +6,7 @@
 
 use crate::app_state::{append_rclone_log, AppState};
 use crate::folders::EntryRequest;
+use crate::offline_manifest::{has_edits, move_copies, recorded_files, remove_copies};
 use crate::platform::gphotos_album_writable;
 use crate::rclone_messages::Failure;
 use crate::rclone_process::run_rclone;
@@ -93,6 +94,53 @@ fn provider(state: &AppState, remote_id: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Moves an entry to another path or remote, with its copies on this computer. Each
+/// place is a remote ID and a path.
+pub(crate) async fn move_item(
+    state: &AppState,
+    from: (String, String),
+    to: (String, String),
+) -> Result<(), Failure> {
+    let addresses = vec![
+        checked_remote_path(&from.0, &from.1)?,
+        checked_remote_path(&to.0, &to.1)?,
+    ];
+    if [&from.1, &to.1]
+        .iter()
+        .any(|path| path.trim_matches('/').is_empty())
+    {
+        return Err("The top folder of a remote cannot be moved.".into());
+    }
+    if !recorded_files(&to.0, &to.1, has_edits)?.is_empty() {
+        return Err(format!("The copy of {} on this computer has changes that are not in the cloud yet. Sync it first.", to.1).into());
+    }
+    change_remote(state, "moveto", addresses).await?;
+    tauri::async_runtime::spawn_blocking(move || move_copies((&from.0, &from.1), (&to.0, &to.1)))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| {
+            format!("Moved in the cloud, but not the copy on this computer: {error}").into()
+        })
+}
+
+pub(crate) async fn delete_item(
+    state: &AppState,
+    remote_id: String,
+    path: String,
+    is_dir: bool,
+) -> Result<(), Failure> {
+    let target = checked_remote_path(&remote_id, &path)?;
+    let operation = if is_dir { "purge" } else { "deletefile" };
+    if path.trim_matches('/').is_empty() {
+        return Err("The top folder of a remote cannot be deleted.".into());
+    }
+    change_remote(state, operation, vec![target]).await?;
+    tauri::async_runtime::spawn_blocking(move || remove_copies(&remote_id, &path))
+        .await
+        .map_err(|error| error.to_string())??;
+    Ok(())
+}
+
 /// Runs an rclone command on one or two addresses, and notes it in the rclone log.
 async fn change_remote(
     state: &AppState,
@@ -124,11 +172,8 @@ pub(crate) async fn rename_entry(
         Some((parent, _)) if !parent.is_empty() => format!("{parent}/{name}"),
         _ => name.to_string(),
     };
-    let addresses = vec![
-        checked_remote_path(&request.remote_id, &request.path)?,
-        checked_remote_path(&request.remote_id, &destination)?,
-    ];
-    change_remote(&state, "moveto", addresses).await
+    let from = (request.remote_id.clone(), request.path);
+    move_item(&state, from, (request.remote_id, destination)).await
 }
 
 #[tauri::command]
@@ -186,9 +231,7 @@ pub(crate) async fn delete_entry(
 ) -> Result<(), Failure> {
     let provider = provider(&state, &request.remote_id);
     check_change(&provider, &request.path, Change::Delete)?;
-    let target = checked_remote_path(&request.remote_id, &request.path)?;
-    let operation = if is_dir { "purge" } else { "deletefile" };
-    change_remote(&state, operation, vec![target]).await
+    delete_item(&state, request.remote_id, request.path, is_dir).await
 }
 
 /// Copies or moves an entry, also between two remotes.
@@ -208,16 +251,16 @@ pub(crate) async fn transfer_entry(
             "Google Photos can receive media only in albums created through rclone.".into(),
         );
     }
+    let source = (request.source_remote_id, request.source_path);
+    let destination = (request.destination_remote_id, request.destination_path);
+    if request.move_entry {
+        return move_item(&state, source, destination).await;
+    }
     let addresses = vec![
-        checked_remote_path(&request.source_remote_id, &request.source_path)?,
-        checked_remote_path(&request.destination_remote_id, &request.destination_path)?,
+        checked_remote_path(&source.0, &source.1)?,
+        checked_remote_path(&destination.0, &destination.1)?,
     ];
-    let operation = if request.move_entry {
-        "moveto"
-    } else {
-        "copyto"
-    };
-    change_remote(&state, operation, addresses).await
+    change_remote(&state, "copyto", addresses).await
 }
 
 /// Uploads one item after the other. Stops at the first error, and keeps what was

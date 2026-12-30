@@ -671,6 +671,65 @@ fn clearing_the_cache_keeps_what_is_not_in_the_cloud() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn local_copies_follow_changes_in_the_cloud() {
+    use file_changes::{delete_item, move_item};
+    in_private_home("local_copies_follow_changes_in_the_cloud", |home| {
+        let state = AppState::new(Some(folder_rclone(home)), Some(home.join("rclone.conf")));
+        let offline = home.join("Mountlet/offline/drive");
+        for name in ["docs/a.txt", "docs/sub/b.txt", "docsx/c.txt"] {
+            write(&home.join("cloud").join(name), "cloud");
+            write(&offline.join(name), "cloud");
+        }
+        for folder in ["docs", "docsx"] {
+            let copy = offline.join(folder);
+            record_download("drive", folder, &copy, true, &HashSet::new()).unwrap();
+        }
+        let files = || -> Vec<String> {
+            let mut files: Vec<_> = recorded_files("drive", "", |_, _| true)
+                .unwrap()
+                .into_iter()
+                .collect();
+            files.sort();
+            files
+        };
+        let edited = || recorded_files("drive", "", has_edits).unwrap();
+        let rename = |from: &str, to: &str| {
+            let place = |path: &str| ("drive".to_string(), path.to_string());
+            tauri::async_runtime::block_on(move_item(&state, place(from), place(to)))
+        };
+        append(&offline.join("docs/sub/b.txt"), " and an edit");
+
+        rename("docs", "new/docs").unwrap();
+        assert_eq!(
+            files(),
+            ["docsx/c.txt", "new/docs/a.txt", "new/docs/sub/b.txt"]
+        );
+        assert!(!offline.join("docs").exists());
+        assert!(offline_records("drive").values().all(is_protected));
+        assert!(edited().contains("new/docs/sub/b.txt"));
+
+        // The edit would be lost under the file that takes its place.
+        assert!(rename("docsx/c.txt", "new/docs/sub/b.txt").is_err());
+        assert!(home.join("cloud/docsx/c.txt").exists());
+        rename("docsx/c.txt", "new/docs/a.txt").unwrap();
+        assert_eq!(files(), ["new/docs/a.txt", "new/docs/sub/b.txt"]);
+
+        let config = home.join("rclone.conf");
+        let rclone = state.rclone.as_deref().unwrap();
+        let synced = offline_sync::sync_remote(rclone, &config, "drive").unwrap();
+        assert!(synced.failures.is_empty() && edited().is_empty());
+
+        let delete = delete_item(&state, "drive".into(), "new/docs/sub".into(), true);
+        tauri::async_runtime::block_on(delete).unwrap();
+        assert_eq!(files(), ["new/docs/a.txt"]);
+        assert!(!offline.join("new/docs/sub").exists());
+        let synced = offline_sync::sync_remote(rclone, &config, "drive").unwrap();
+        assert!(synced.failures.is_empty());
+    });
+}
+
 #[test]
 fn popup_placement_follows_the_tray_edge() {
     let size = (400.0, 600.0);
