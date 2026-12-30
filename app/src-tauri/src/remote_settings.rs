@@ -281,17 +281,13 @@ pub(crate) fn create_remote(
     }
     let rclone = state.rclone.as_deref().ok_or("rclone is unavailable")?;
     let options = new_remote_options(&request, config)?;
-    let mut command = Command::new(rclone);
-    command.args(["--config"]).arg(config).args([
-        "config",
-        "create",
+    let mut command = create_command(
+        rclone,
+        config,
         &remote_id,
         &request.provider,
-    ]);
-    for (key, value) in &options.rclone {
-        command.args([key, value]);
-    }
-    command.arg("--non-interactive");
+        &options.rclone,
+    );
     let output = command.output().map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
@@ -309,6 +305,29 @@ pub(crate) fn create_remote(
     )?;
     refresh_remote_state(&state)?;
     Ok(remote_id)
+}
+
+fn create_command(
+    rclone: &str,
+    config: &Path,
+    remote_id: &str,
+    provider: &str,
+    options: &BTreeMap<String, String>,
+) -> std::process::Command {
+    let mut command = Command::new(rclone);
+    // After `--`, a password that starts with a dash is not taken for a flag.
+    command.args(["--config"]).arg(config).args([
+        "config",
+        "create",
+        "--non-interactive",
+        "--",
+        remote_id,
+        provider,
+    ]);
+    for (key, value) in options {
+        command.args([key, value]);
+    }
+    command
 }
 
 struct NewRemoteOptions {
@@ -491,4 +510,24 @@ fn remove_persistent_remote(remote_id: &str) -> Result<(), String> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_values_cannot_become_rclone_flags() {
+        let options = BTreeMap::from([("pass".into(), "-secret".into())]);
+        let command = create_command("rclone", Path::new("c.conf"), "Dav", "webdav", &options);
+        let arguments: Vec<_> = command
+            .get_args()
+            .map(|part| part.to_str().unwrap())
+            .collect();
+        let end_of_flags = arguments.iter().position(|part| *part == "--").unwrap();
+        assert_eq!(
+            arguments[end_of_flags + 1..],
+            ["Dav", "webdav", "pass", "-secret"]
+        );
+    }
 }
