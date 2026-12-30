@@ -3,11 +3,13 @@
 //! The copy is an encrypted bundle, see `config_bundle.rs`.
 
 use crate::app_settings::app_settings;
-use crate::app_state::AppState;
+use crate::app_state::{append_rclone_log, AppState};
 use crate::child_process::Command;
 use crate::config_bundle;
 use crate::json_file::{read_json, write_json};
 use crate::paths::{app_config_path, mountlet_config_dir, mountlet_state_dir, user_path};
+use crate::rclone_messages::Failure;
+use crate::rclone_process::output_text;
 use crate::remotes::refresh_remote_state;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -83,7 +85,7 @@ fn copy_with_rclone(
     config: &Path,
     source: impl AsRef<OsStr>,
     destination: impl AsRef<OsStr>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let output = Command::new(rclone)
         .args(["--config"])
         .arg(config)
@@ -93,7 +95,7 @@ fn copy_with_rclone(
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        return Err(Failure::from_rclone(output_text(&output)));
     }
     Ok(())
 }
@@ -102,20 +104,23 @@ fn copy_with_rclone(
 pub(crate) async fn push_config_sync(
     password: String,
     state: tauri::State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let destination = required_sync_address()?;
     let (rclone, config) = state.rclone_command()?;
     tauri::async_runtime::spawn_blocking(move || {
         let temporary = temporary_bundle();
         let copied = config_bundle::export(&temporary, &config, &password, false)
+            .map_err(Failure::from)
             .and_then(|_| copy_with_rclone(&rclone, &config, &temporary, &destination));
         let _ = fs::remove_file(temporary);
         copied?;
         let signature = remote_config_signature(&rclone, &config, &destination).ok();
-        record_config_sync(&config, signature.as_deref())
+        record_config_sync(&config, signature.as_deref())?;
+        Ok(())
     })
     .await
     .map_err(|error| error.to_string())?
+    .inspect_err(|failure: &Failure| append_rclone_log(&state, failure.log_text()))
 }
 
 /// Replaces the settings here with the synced copy. Returns the path of the backup.
@@ -123,21 +128,22 @@ pub(crate) async fn push_config_sync(
 pub(crate) async fn pull_config_sync(
     password: String,
     state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let source = required_sync_address()?;
     let (rclone, config) = state.rclone_command()?;
     let backup = tauri::async_runtime::spawn_blocking(move || {
         let temporary = temporary_bundle();
         let imported = copy_with_rclone(&rclone, &config, &source, &temporary)
-            .and_then(|_| config_bundle::import(&temporary, &config, &password));
+            .and_then(|_| Ok(config_bundle::import(&temporary, &config, &password)?));
         let _ = fs::remove_file(temporary);
         let backup = imported?;
         let signature = remote_config_signature(&rclone, &config, &source).ok();
         record_config_sync(&config, signature.as_deref())?;
-        Ok::<_, String>(backup)
+        Ok::<_, Failure>(backup)
     })
     .await
-    .map_err(|error| error.to_string())??;
+    .map_err(|error| error.to_string())?
+    .inspect_err(|failure| append_rclone_log(&state, failure.log_text()))?;
     refresh_remote_state(&state)?;
     Ok(display_path(backup))
 }
@@ -171,7 +177,7 @@ pub(crate) fn import_config_bundle(
 }
 
 /// Changes when the synced copy changes. Does not download it.
-fn remote_config_signature(rclone: &str, config: &Path, source: &str) -> Result<String, String> {
+fn remote_config_signature(rclone: &str, config: &Path, source: &str) -> Result<String, Failure> {
     let output = Command::new(rclone)
         .args(["--config"])
         .arg(config)
@@ -179,10 +185,10 @@ fn remote_config_signature(rclone: &str, config: &Path, source: &str) -> Result<
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        return Err(Failure::from_rclone(output_text(&output)));
     }
     let value: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "The synced configuration metadata is invalid.".to_string())?;
+        .map_err(|_| "The synced configuration metadata is invalid.")?;
     Ok(json!({
         "size": value.get("Size"),
         "modified": value.get("ModTime"),

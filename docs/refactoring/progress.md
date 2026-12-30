@@ -136,7 +136,8 @@ remote.
 Checks: full gate passes. A script compared every moved item. New tests for the notice history, crash detection and web
 addresses. Not a Compare module: the rewritten functions were read against the old ones.
 Changed on purpose: **Open in web** reads the known configuration file. It started rclone on the UI thread before.
-Bugs: two more fixed after the move, see the commits.
+Bugs: fixed after the move: downloading the synced settings blocked the windows. On Windows, `cmd` cut addresses and
+file names at `&` and ran the rest. Sync now returns a `Failure`; 9 functions still return rclone's text.
 Not run: a real report, notice or sync, because they reach servers. Windows and macOS after platform gate 1.
 Next: M08.
 
