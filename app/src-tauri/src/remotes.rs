@@ -4,7 +4,7 @@
 use crate::app_settings::app_settings;
 use crate::app_state::{AppState, Remote};
 use crate::child_process::Command;
-use crate::icloud_accounts::{icloud_group, icloud_service};
+use crate::icloud_accounts::{icloud_group, icloud_service, prepare_companions};
 use crate::json_file::{read_json, write_json};
 use crate::mount_settings::{mount_settings, save_remote_order_file};
 use crate::paths::{home_relative, mount_slug};
@@ -14,16 +14,23 @@ use crate::rclone_messages::Failure;
 use crate::rclone_process::{find_rclone, output_text};
 use crate::remote_paths::*;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock as StdRwLock;
 
 /// The state for a new process.
 pub(crate) fn startup_state() -> AppState {
+    let rclone = find_rclone();
+    let config = rclone_config_path(&rclone);
+    // The page starts only after this, so the first list is complete.
+    if let Some(config) = &config {
+        prepare_companions(config);
+    }
     // Sample remotes belong exclusively to the browser preview and tests. A
     // native launch with no rclone configuration must never display invented
     // accounts or let the user act on them.
-    discover_state()
-        .unwrap_or_else(|| AppState::new(Some(find_rclone()), default_rclone_config_path()))
+    config
+        .and_then(|config| read_state(rclone.clone(), config))
+        .unwrap_or_else(|| AppState::new(Some(rclone), default_rclone_config_path()))
 }
 
 /// Reads all files that describe the remotes. `None` without a configuration file.
@@ -32,6 +39,10 @@ pub(crate) fn startup_state() -> AppState {
 pub(crate) fn discover_state() -> Option<AppState> {
     let rclone = find_rclone();
     let config = rclone_config_path(&rclone)?;
+    read_state(rclone, config)
+}
+
+fn read_state(rclone: String, config: PathBuf) -> Option<AppState> {
     let sections = parse_rclone_config(&config).ok()?;
     let settings = mount_settings();
     let usage = usage_values();

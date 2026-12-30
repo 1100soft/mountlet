@@ -303,6 +303,31 @@ fn setup_is_checked_in_the_file_that_rclone_uses() {
 
 #[cfg(unix)]
 #[test]
+fn missing_icloud_service_is_added_to_the_file_that_rclone_uses() {
+    in_private_home(
+        "missing_icloud_service_is_added_to_the_file_that_rclone_uses",
+        |home| {
+            use std::os::unix::fs::PermissionsExt;
+            let account =
+                "[Cloud]\ntype = iclouddrive\napple_id = a@example.com\ntrust_token = x\n";
+            let used = home.join("elsewhere.conf");
+            let unused = home.join(".config/rclone/rclone.conf");
+            write(&used, account);
+            write(&unused, account);
+            let rclone = home.join("rclone");
+            write(&rclone, &format!("#!/bin/sh\necho '{}'\n", used.display()));
+            fs::set_permissions(&rclone, fs::Permissions::from_mode(0o700)).unwrap();
+            // Only this test runs in this process.
+            env::set_var("RCLONE_PATH", &rclone);
+            let state = crate::remotes::startup_state();
+            assert_eq!(state.remote_list().unwrap().len(), 2);
+            assert_eq!(fs::read_to_string(&unused).unwrap(), account);
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn password_is_not_an_argument_of_rclone() {
     in_private_home("password_is_not_an_argument_of_rclone", |home| {
         use std::os::unix::fs::PermissionsExt;

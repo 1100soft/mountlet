@@ -73,10 +73,6 @@ pub fn run() {
     // session. A second launch must not split the running process's report log.
     diagnostics::begin_runtime_log_session();
     diagnostics::install_panic_log();
-    // The page starts only after this, so the first list is complete.
-    if let Some(config) = rclone_config::default_rclone_config_path() {
-        icloud_accounts::prepare_companions(&config);
-    }
     let mut state = remotes::startup_state();
     state.instance_listener = listener.try_clone().ok();
     tauri::Builder::default()
