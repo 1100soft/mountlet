@@ -1,4 +1,4 @@
-use super::{mountlet_config_dir, mountlet_state_dir};
+use crate::paths::{mountlet_config_dir, mountlet_state_dir};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,

@@ -17,6 +17,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::RwLock as StdRwLock;
 
+/// The state for a new process.
+pub(crate) fn startup_state() -> AppState {
+    // Sample remotes belong exclusively to the browser preview and tests. A
+    // native launch with no rclone configuration must never display invented
+    // accounts or let the user act on them.
+    discover_state()
+        .unwrap_or_else(|| AppState::new(Some(find_rclone()), default_rclone_config_path()))
+}
+
 /// Reads all files that describe the remotes. `None` without a configuration file.
 ///
 /// Starts rclone to find the file, but does not use the network.

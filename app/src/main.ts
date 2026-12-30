@@ -3210,7 +3210,6 @@ async function start(): Promise<void> {
       else if (command === "remove-all-offline") void removeAllOffline();
       else if (command === "clear-all-cache") void clearAllCache();
       else if (command === "open-config-backup") void openConfigBackupFolder();
-      else if (command.startsWith("select-remote:")) void selectRemote(command.slice("select-remote:".length));
       else if (command.startsWith("remote-action:")) {
         const payload = command.slice("remote-action:".length);
         const separator = payload.indexOf(":");

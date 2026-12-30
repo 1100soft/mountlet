@@ -280,7 +280,7 @@ pub fn import(source: &Path, rclone: &Path, password: &str) -> Result<Option<Pat
     } else {
         None
     };
-    let local = super::app_settings();
+    let local = crate::app_settings::app_settings();
     let rclone_bytes = read_entry(&mut archive, "rclone.conf")?;
     let mut writes = vec![(rclone.to_path_buf(), rclone_bytes)];
     if let Ok(bytes) = read_entry(&mut archive, "config.toml") {

@@ -1,7 +1,6 @@
 //! Remotes and folders for tests.
 
-use super::*;
-use crate::app_state::{CacheState, FileEntry, Remote};
+use crate::app_state::{AppState, CacheState, FileEntry, Remote};
 use std::collections::HashMap;
 use std::sync::RwLock as StdRwLock;
 use tokio::sync::RwLock;

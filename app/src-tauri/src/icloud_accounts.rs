@@ -63,6 +63,15 @@ fn icloud_companion<'a>(
     matches.next().is_none().then_some(companion)
 }
 
+/// Creates the missing Drive or Photos remote of every Apple account.
+pub(crate) fn prepare_companions(config: &Path) {
+    for (id, _) in parse_rclone_config(config).unwrap_or_default() {
+        if let Err(error) = share_icloud_session(config, &id, false) {
+            eprintln!("[mountlet] Could not prepare iCloud services: {error}");
+        }
+    }
+}
+
 /// Copies the Apple session of a remote to its companion. Creates the companion if
 /// the account has no other remote.
 ///

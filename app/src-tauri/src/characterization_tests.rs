@@ -6,14 +6,16 @@
 //! changing the environment of this process would affect other tests.
 
 use super::*;
-use crate::app_settings::save_app_settings_file;
+use crate::app_settings::{app_settings, save_app_settings_file};
 use crate::app_state::FileEntry;
 use crate::child_process::Command;
 use crate::mount_settings::*;
 use crate::offline_manifest::*;
-use crate::paths::app_config_path;
+use crate::paths::{app_config_path, mountlet_config_dir};
 use crate::rclone_config::{read_rclone_section, write_rclone_section};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::{env, fs};
 
 const PRIVATE_HOME: &str = "MOUNTLET_PRIVATE_HOME_TEST";
 
@@ -230,7 +232,10 @@ fn base_folder_with_a_backslash_is_found() {
             &format!("[app]\nmount_base = {}\n", toml_text::toml_string(base)),
         );
         assert_eq!(app_settings().mount_base, base);
-        assert_eq!(offline_root().unwrap(), Path::new(base).join("offline"));
+        assert_eq!(
+            crate::paths::offline_root().unwrap(),
+            Path::new(base).join("offline")
+        );
     });
 }
 
@@ -253,7 +258,9 @@ fn rclone_options_are_read_without_rclone_on_the_path() {
             // Only this test runs in this process.
             env::set_var("RCLONE_PATH", &rclone);
             env::set_var("PATH", home);
-            let used = crate::rclone_config::rclone_config_path(&find_rclone()).unwrap();
+            let used =
+                crate::rclone_config::rclone_config_path(&crate::rclone_process::find_rclone())
+                    .unwrap();
             let options = read_rclone_section(&used, "photos").unwrap();
             assert_eq!(options["service"], "photos");
         },
@@ -280,7 +287,7 @@ fn setup_is_checked_in_the_file_that_rclone_uses() {
         fs::set_permissions(&rclone, fs::Permissions::from_mode(0o700)).unwrap();
         // Only this test runs in this process.
         env::set_var("RCLONE_PATH", &rclone);
-        let state = discover_state().unwrap();
+        let state = crate::remotes::discover_state().unwrap();
         let configured: Vec<_> = state
             .remote_list()
             .unwrap()
@@ -673,7 +680,10 @@ fn clearing_the_cache_keeps_what_is_not_in_the_cloud() {
 fn local_copies_follow_changes_in_the_cloud() {
     use file_changes::{delete_item, move_item};
     in_private_home("local_copies_follow_changes_in_the_cloud", |home| {
-        let state = AppState::new(Some(folder_rclone(home)), Some(home.join("rclone.conf")));
+        let state = crate::app_state::AppState::new(
+            Some(folder_rclone(home)),
+            Some(home.join("rclone.conf")),
+        );
         let offline = home.join("Mountlet/offline/drive");
         for name in ["docs/a.txt", "docs/sub/b.txt", "docsx/c.txt"] {
             write(&home.join("cloud").join(name), "cloud");

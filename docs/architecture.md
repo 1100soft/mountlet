@@ -24,7 +24,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 
 | File | Owns |
 | --- | --- |
-| `lib.rs` | Everything not listed below: tray, startup. Being divided |
+| `lib.rs` ✓ | Startup order, and the registration of commands. Nothing else |
 | `app_state.rs` ✓ | `AppState`, the types it holds, the rclone log, and running work on the UI thread |
 | `paths.rs` ✓ | Mountlet's own folders |
 | `remote_paths.rs` ✓ | A remote's rclone address, its mount folder, and whether that is mounted |
@@ -65,7 +65,11 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `config_bundle.rs` | Encrypted `.mountlet` export and import |
 | `file_managers.rs` | Finding file managers and opening folders in them |
 | `license.rs` | Trial, activation, renewal and their stored files |
-| `linux_tray.rs` | Tray icon and menu on Linux. Windows and macOS are in `lib.rs` |
+| `tray.rs` ✓ | What a click on the tray icon and its menu entries do |
+| `linux_tray.rs` ✓ | The icon and its menu on Linux |
+| `native_tray.rs` ✓ | The same on Windows and macOS |
+| `single_instance.rs` ✓ | A second start shows the window of the first |
+| `startup_smoke.rs` ✓ | The startup check of the packages |
 | `platform.rs` | System checks and dialogs: prerequisites, Wayland, sign-in port, notifications, file icons |
 | `work_area.rs` | Usable screen area without panels |
 | `characterization_tests.rs` ✓ | Exact file formats and popup placement, as tests |

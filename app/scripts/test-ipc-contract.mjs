@@ -123,6 +123,18 @@ for (const { command, argument, where } of calls) {
     nested += 1;
   }
 }
+// The tray sends the names of its menu entries in one event. Linux has a few more entries.
+const trays = rust.filter(({ name }) => /^(linux|native)_tray\.rs$/.test(name));
+const names = (text, pattern) => [...text.matchAll(pattern)].map(match => match[1]);
+const handler = read("../src", ".ts").map(({ text }) => /listenTrayCommand\(command => \{[\s\S]*?\n    \}\);/.exec(text)?.[0] ?? "").join("");
+for (const [sent, handled] of [
+  [/\b(?:command|entry)\(\s*(?:app,\s*)?"([\w-]+)"/g, /\bcommand === "([\w-]+)"/g],
+  [/\baction\(\s*"([\w-]+)"/g, /\baction === "([\w-]+)"/g],
+]) {
+  const entries = trays.map(({ text }) => names(text, sent));
+  assert(entries.length === 2 && entries.every(list => list.length), "The menu entries of a tray were not found");
+  assert.deepEqual(sorted(entries.flat()), sorted(names(handler, handled)), "Tray menu entries and their handlers differ");
+}
 assert.deepEqual(sorted(listens), sorted([...rustEmits, ...frontendEmits]), "Events sent and events listened for differ");
 
 console.log(`IPC contract passed: ${registered.length} commands, ${calls.length} calls, ${nested} request objects, ${listens.size} events.`);

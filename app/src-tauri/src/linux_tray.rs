@@ -1,19 +1,24 @@
-use std::sync::OnceLock;
+//! The tray icon and its menu on Linux, as a StatusNotifierItem over D-Bus.
+//!
+//! `ksni` calls the methods of [`LinuxTray`] in its own thread. Everything that touches
+//! a window goes through `on_ui`.
 
+use crate::app_state::{AppState, Remote};
+use crate::remotes::configured_remotes;
+use crate::tray::{clicked, quit, send_command, status_text};
+use crate::window_placement::cache_tray_anchor;
+use crate::windows::{hide_window_stack, show_window_stack};
 use ksni::menu::{StandardItem, SubMenu};
 use ksni::{Handle, Icon, MenuItem, ToolTip, Tray, TrayService};
-use tauri::{AppHandle, Emitter, Manager};
-
-use crate::app_state::AppState;
-use crate::window_placement::cache_tray_anchor;
-use crate::windows::{hide_window_stack, show_window_stack, toggle_window_stack};
-use crate::{tray_activate_is_duplicate, tray_status_tooltip};
+use std::sync::OnceLock;
+use tauri::{AppHandle, Manager};
 
 static HANDLE: OnceLock<Handle<LinuxTray>> = OnceLock::new();
 
-pub fn install(app: AppHandle) {
+pub(crate) fn install(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let app = app.clone();
     let tray = LinuxTray {
-        tooltip: tray_status_tooltip(&app),
+        tooltip: status_text(&app),
         app: app.clone(),
     };
     let service = TrayService::new(tray);
@@ -28,21 +33,19 @@ pub fn install(app: AppHandle) {
             on_ui(app, show_window_stack);
         }
     });
+    Ok(())
 }
 
 fn on_ui(app: AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
     let _ = app.clone().run_on_main_thread(move || f(&app));
 }
 
-pub fn refresh(app: &AppHandle) {
+pub(crate) fn refresh(app: &AppHandle) -> Result<(), String> {
     if let Some(handle) = HANDLE.get() {
-        let tooltip = tray_status_tooltip(app);
-        let app = app.clone();
-        handle.update(move |tray| {
-            tray.app = app;
-            tray.tooltip = tooltip;
-        });
+        let tooltip = status_text(app);
+        handle.update(move |tray| tray.tooltip = tooltip);
     }
+    Ok(())
 }
 
 fn pad_cascade_labels() -> bool {
@@ -147,33 +150,30 @@ fn rgba_to_argb(rgba: &[u8]) -> Vec<u8> {
     argb
 }
 
-fn emit_command(app: &AppHandle, command: &str) {
-    let command = command.to_string();
-    on_ui(app.clone(), move |app| {
-        show_window_stack(app);
-        let _ = app.emit("tray-command", command);
-    });
-}
-
-fn item<F>(label: &str, activate: F) -> MenuItem<LinuxTray>
-where
-    F: Fn(&mut LinuxTray) + Send + 'static,
-{
+fn item(
+    label: &str,
+    enabled: bool,
+    activate: impl Fn(&AppHandle) + Send + Sync + Clone + 'static,
+) -> MenuItem<LinuxTray> {
     StandardItem {
         label: label.into(),
-        activate: Box::new(activate),
+        enabled,
+        activate: Box::new(move |tray: &mut LinuxTray| {
+            on_ui(tray.app.clone(), activate.clone());
+        }),
         ..Default::default()
     }
     .into()
+}
+
+/// An entry that runs in the page.
+fn command(command: &str, label: &str) -> MenuItem<LinuxTray> {
+    let command = command.to_string();
+    item(label, true, move |app| send_command(app, &command))
 }
 
 fn inert(label: &str) -> MenuItem<LinuxTray> {
-    StandardItem {
-        label: label.into(),
-        enabled: false,
-        ..Default::default()
-    }
-    .into()
+    item(label, false, |_| {})
 }
 
 fn submenu(label: &str, items: Vec<MenuItem<LinuxTray>>) -> MenuItem<LinuxTray> {
@@ -185,18 +185,81 @@ fn submenu(label: &str, items: Vec<MenuItem<LinuxTray>>) -> MenuItem<LinuxTray> 
     .into()
 }
 
-pub struct LinuxTray {
-    app: AppHandle,
-    tooltip: String,
+fn remote_menu(remote: &Remote) -> MenuItem<LinuxTray> {
+    let action =
+        |name: &str, label: &str| command(&format!("remote-action:{name}:{}", remote.id), label);
+    submenu(
+        &format!("{} ({})", remote.name, remote.provider_label),
+        vec![
+            action("select", "Open in Mountlet"),
+            action("mount", if remote.mounted { "Unmount" } else { "Mount" }),
+            action("folder", "Open mounted folder"),
+            action("web", "Open in web"),
+            MenuItem::Separator,
+            action("sync", "Sync cached files now"),
+            action("remove-offline", "Remove offline files"),
+            action("clear-cache", "Clear resolved cache"),
+            MenuItem::Separator,
+            action("config", "Config"),
+            action("reauth", "Reauthenticate"),
+        ],
+    )
 }
 
-impl Clone for LinuxTray {
-    fn clone(&self) -> Self {
-        Self {
-            app: self.app.clone(),
-            tooltip: self.tooltip.clone(),
-        }
-    }
+fn menu(status: &str, remotes: &[Remote]) -> Vec<MenuItem<LinuxTray>> {
+    let remote_menus = if remotes.is_empty() {
+        vec![inert("No rclone remotes found")]
+    } else {
+        remotes.iter().map(remote_menu).collect()
+    };
+    let app_menu = vec![
+        inert(status),
+        MenuItem::Separator,
+        command("refresh", "Update status"),
+        command("sync-all", "Sync cached files now"),
+        command("remove-all-offline", "Remove all offline files"),
+        command("clear-all-cache", "Clear all resolved cache"),
+        command("report-bug", "Report bug"),
+        MenuItem::Separator,
+        command("license", "License"),
+        command("about", "About Mountlet"),
+    ];
+    let mount_menu = vec![
+        command("mount-all", "Mount all"),
+        command("unmount-all", "Unmount all"),
+        command("add-remote", "Add remote"),
+        MenuItem::Separator,
+        submenu("Remotes", remote_menus),
+    ];
+    let config_menu = vec![
+        command("settings", "App settings"),
+        command("shortcuts", "Keyboard shortcuts"),
+        MenuItem::Separator,
+        command("export-config", "Export config bundle"),
+        command("import-config", "Import config bundle"),
+        command("open-config-backup", "Open config backup folder"),
+    ];
+    vec![
+        item("Open Mountlet", true, show_window_stack),
+        submenu(
+            "More",
+            vec![
+                submenu("App", app_menu),
+                submenu("Mount", mount_menu),
+                submenu("Config", config_menu),
+            ],
+        ),
+        MenuItem::Separator,
+        item("Quit", true, |app| {
+            hide_window_stack(app);
+            quit(app);
+        }),
+    ]
+}
+
+struct LinuxTray {
+    app: AppHandle,
+    tooltip: String,
 }
 
 impl Tray for LinuxTray {
@@ -228,176 +291,21 @@ impl Tray for LinuxTray {
     }
 
     fn activate(&mut self, x: i32, y: i32) {
-        let x = f64::from(x);
-        let y = f64::from(y);
         on_ui(self.app.clone(), move |app| {
-            if tray_activate_is_duplicate(app) {
-                return;
-            }
-            cache_tray_anchor(app, x, y);
-            let _ = app.emit("tray-anchor-changed", ());
-            toggle_window_stack(app);
+            clicked(app, f64::from(x), f64::from(y));
         });
     }
 
     fn secondary_activate(&mut self, x: i32, y: i32) {
-        let x = f64::from(x);
-        let y = f64::from(y);
-        on_ui(self.app.clone(), move |app| cache_tray_anchor(app, x, y));
+        on_ui(self.app.clone(), move |app| {
+            cache_tray_anchor(app, f64::from(x), f64::from(y));
+        });
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let remotes = crate::remotes::configured_remotes(&self.app.state::<AppState>());
-        let status = self
-            .tooltip
-            .strip_prefix("Mountlet - ")
-            .unwrap_or(&self.tooltip)
-            .to_string();
-        let remote_items = if remotes.is_empty() {
-            vec![inert("No rclone remotes found")]
-        } else {
-            remotes
-                .iter()
-                .map(|remote| {
-                    let id = remote.id.clone();
-                    submenu(
-                        &format!("{} ({})", remote.name, remote.provider_label),
-                        vec![
-                            item("Open in Mountlet", {
-                                let id = id.clone();
-                                move |tray| {
-                                    emit_command(&tray.app, &format!("remote-action:select:{id}"))
-                                }
-                            }),
-                            item(if remote.mounted { "Unmount" } else { "Mount" }, {
-                                let id = id.clone();
-                                move |tray| {
-                                    emit_command(&tray.app, &format!("remote-action:mount:{id}"))
-                                }
-                            }),
-                            item("Open mounted folder", {
-                                let id = id.clone();
-                                move |tray| {
-                                    emit_command(&tray.app, &format!("remote-action:folder:{id}"))
-                                }
-                            }),
-                            item("Open in web", {
-                                let id = id.clone();
-                                move |tray| {
-                                    emit_command(&tray.app, &format!("remote-action:web:{id}"))
-                                }
-                            }),
-                            MenuItem::Separator,
-                            item("Sync cached files now", {
-                                let id = id.clone();
-                                move |tray| {
-                                    emit_command(&tray.app, &format!("remote-action:sync:{id}"))
-                                }
-                            }),
-                            item("Remove offline files", {
-                                let id = id.clone();
-                                move |tray| {
-                                    emit_command(
-                                        &tray.app,
-                                        &format!("remote-action:remove-offline:{id}"),
-                                    )
-                                }
-                            }),
-                            item("Clear resolved cache", {
-                                let id = id.clone();
-                                move |tray| {
-                                    emit_command(
-                                        &tray.app,
-                                        &format!("remote-action:clear-cache:{id}"),
-                                    )
-                                }
-                            }),
-                            MenuItem::Separator,
-                            item("Config", {
-                                let id = id.clone();
-                                move |tray| {
-                                    emit_command(&tray.app, &format!("remote-action:config:{id}"))
-                                }
-                            }),
-                            item("Reauthenticate", {
-                                let id = id.clone();
-                                move |tray| {
-                                    emit_command(&tray.app, &format!("remote-action:reauth:{id}"))
-                                }
-                            }),
-                        ],
-                    )
-                })
-                .collect()
-        };
-        vec![
-            item("Open Mountlet", |tray| {
-                on_ui(tray.app.clone(), show_window_stack);
-            }),
-            submenu(
-                "More",
-                vec![
-                    submenu(
-                        "App",
-                        vec![
-                            inert(&status),
-                            MenuItem::Separator,
-                            item("Update status", |tray| emit_command(&tray.app, "refresh")),
-                            item("Sync cached files now", |tray| {
-                                emit_command(&tray.app, "sync-all")
-                            }),
-                            item("Remove all offline files", |tray| {
-                                emit_command(&tray.app, "remove-all-offline")
-                            }),
-                            item("Clear all resolved cache", |tray| {
-                                emit_command(&tray.app, "clear-all-cache")
-                            }),
-                            item("Report bug", |tray| emit_command(&tray.app, "report-bug")),
-                            MenuItem::Separator,
-                            item("License", |tray| emit_command(&tray.app, "license")),
-                            item("About Mountlet", |tray| emit_command(&tray.app, "about")),
-                        ],
-                    ),
-                    submenu(
-                        "Mount",
-                        vec![
-                            item("Mount all", |tray| emit_command(&tray.app, "mount-all")),
-                            item("Unmount all", |tray| emit_command(&tray.app, "unmount-all")),
-                            item("Add remote", |tray| emit_command(&tray.app, "add-remote")),
-                            MenuItem::Separator,
-                            submenu("Remotes", remote_items),
-                        ],
-                    ),
-                    submenu(
-                        "Config",
-                        vec![
-                            item("App settings", |tray| emit_command(&tray.app, "settings")),
-                            item("Keyboard shortcuts", |tray| {
-                                emit_command(&tray.app, "shortcuts")
-                            }),
-                            MenuItem::Separator,
-                            item("Export config bundle", |tray| {
-                                emit_command(&tray.app, "export-config")
-                            }),
-                            item("Import config bundle", |tray| {
-                                emit_command(&tray.app, "import-config")
-                            }),
-                            item("Open config backup folder", |tray| {
-                                emit_command(&tray.app, "open-config-backup")
-                            }),
-                        ],
-                    ),
-                ],
-            ),
-            MenuItem::Separator,
-            item("Quit", |tray| {
-                on_ui(tray.app.clone(), |app| {
-                    hide_window_stack(app);
-                    crate::diagnostics::mark_clean_shutdown();
-                    app.exit(0);
-                });
-            }),
-        ]
+        let remotes = configured_remotes(&self.app.state::<AppState>());
+        let status = self.tooltip.strip_prefix("Mountlet - ");
+        menu(status.unwrap_or(&self.tooltip), &remotes)
     }
 }
 

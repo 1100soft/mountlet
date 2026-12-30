@@ -222,3 +222,29 @@ where
         .await
         .map_err(|_| "The UI thread did not run the request.".into())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::test_samples::sample_state;
+
+    #[test]
+    fn large_folder_is_an_immutable_backend_snapshot() {
+        let state = sample_state();
+        let folders = state.folders.blocking_read();
+        let entries = folders
+            .get(&("drive-ehol".into(), "Projects".into()))
+            .unwrap();
+        assert_eq!(entries.len(), 2500);
+        assert_eq!(entries.first().unwrap().name, "Project 0001.txt");
+        assert_eq!(entries.last().unwrap().name, "Project 2500.txt");
+    }
+
+    #[tokio::test]
+    async fn selections_are_constant_size_state_not_folder_rewrites() {
+        let state = sample_state();
+        let key = ("drive-ehol".to_string(), "Projects".to_string());
+        state.selections.write().await.insert(key.clone(), 2499);
+        assert_eq!(state.selections.read().await.get(&key), Some(&2499));
+        assert_eq!(state.folders.read().await.get(&key).unwrap().len(), 2500);
+    }
+}
