@@ -103,16 +103,13 @@ browser status line.
 
 **Invariants.**
 
-- Folder refresh, mounting, sign-in and the setup wizard send a typed `Failure`
+- Every command that runs rclone sends a typed `Failure` for its errors
   (`kind` and `message`). Code reacts to the kind and never to the wording.
 - The last error that rclone prints decides. Earlier ones can come from attempts
   that rclone repeated successfully.
 - An error that Mountlet does not recognize gets a general message that points to
   **Show rclone output**. rclone's own words go to that log only.
 - Mountlet's own messages are never classified.
-- **Temporary:** the other commands still return rclone's text, which
-  `describeRemoteFailure` in `app/src/remote_auth.ts` classifies a second time.
-  Delete that part when the last of them returns a `Failure`.
 - Shared Google client retirement notices alone produce no toast or status
   error.
 - Port `53682` already-in-use maps to “Sign-in is already open in the browser…”

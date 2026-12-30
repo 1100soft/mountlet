@@ -228,6 +228,7 @@ contract check fails if the page does not handle a tray command.
 Different on purpose: on Windows and macOS a second click within 280 ms no longer places the windows again, as on Linux.
 Bugs: 13 fixed. 9 fixed, tried with `gio launch` for spaces, quotes, `$`, `&` and backslashes. GLib does not start a
 path with `%`, quoted or not. A program that connected to the port of the running instance and sent nothing blocked it.
+Also: every command now sends a `Failure`, so the text classifier in `remote_auth.ts` is deleted (planned for M20).
 Not yet observed: the tray menu on a real desktop, and anything on Windows and macOS beyond Clippy.
 Next: platform gate 3, then M13.
 

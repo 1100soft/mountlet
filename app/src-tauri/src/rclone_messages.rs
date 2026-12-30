@@ -1,19 +1,14 @@
 //! Turns the output of a failed rclone command into a [`Failure`]: what went
 //! wrong, and the one sentence that a person sees.
 //!
-//! Folder refresh, mounting, sign-in and the setup wizard pass rclone's errors
-//! through here before they reach the WebView. The raw text belongs in the rclone
-//! log, which **Show rclone output** displays.
+//! Every command passes rclone's errors through here before they reach the WebView. The
+//! raw text belongs in the rclone log, which **Show rclone output** displays.
 //!
 //! Code that reacts to a failure uses its [`FailureKind`], never its wording. All
 //! wording is in [`FailureKind::message`].
 //!
 //! These functions only map text to values. Keep them free of state, files and
 //! processes, so that every message can be tested with a literal.
-//!
-//! Other commands still return rclone's text unchanged. For them,
-//! `describeRemoteFailure` in `src/remote_auth.ts` holds a second, temporary
-//! classifier. Delete it when the last of these commands returns a [`Failure`].
 
 use serde::{ser::SerializeStruct, Serialize, Serializer};
 
