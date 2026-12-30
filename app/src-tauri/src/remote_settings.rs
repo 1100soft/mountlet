@@ -3,7 +3,7 @@
 //! A secret that is already stored never goes to the page, which gets a mask
 //! instead.
 
-use crate::app_state::{AppState, Remote};
+use crate::app_state::{append_rclone_log, AppState, Remote};
 use crate::child_process::Command;
 use crate::google_accounts::sign_in_url;
 use crate::mount_settings::*;
@@ -11,7 +11,9 @@ use crate::oauth_clients::*;
 use crate::paths::*;
 use crate::provider_fields::*;
 use crate::rclone_config::*;
-use crate::rclone_process::obscure_secret;
+use crate::rclone_messages::Failure;
+use crate::rclone_process::{obscure_secret, output_text};
+use crate::redaction::redact_sensitive_text;
 use crate::remote_paths::*;
 use crate::remotes::refresh_remote_state;
 use crate::{metadata_database, offline_manifest_path};
@@ -141,7 +143,7 @@ fn checked_alias(alias: &str) -> Result<&str, String> {
 pub(crate) fn save_remote_config(
     request: SaveRemoteConfigRequest,
     state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let remote = state.require_remote(&request.remote_id)?;
     let alias = checked_alias(&request.alias)?;
     let new_id = match remote.id.rsplit_once("__") {
@@ -152,7 +154,7 @@ pub(crate) fn save_remote_config(
     if new_id != remote.id
         && read_rclone_section(config, &new_id).is_ok_and(|values| !values.is_empty())
     {
-        return Err(format!("{new_id} already exists in rclone.conf."));
+        return Err(format!("{new_id} already exists in rclone.conf.").into());
     }
     let updates = changed_options(&remote, &request, config, state.rclone.as_deref())?;
     write_rclone_section(config, &remote.id, &new_id, &updates)?;
@@ -181,7 +183,7 @@ fn changed_options(
     request: &SaveRemoteConfigRequest,
     config: &Path,
     rclone: Option<&str>,
-) -> Result<HashMap<String, String>, String> {
+) -> Result<HashMap<String, String>, Failure> {
     let provider = remote.provider.as_str();
     let is_google = matches!(provider, "drive" | "gphotos");
     let is_oauth = is_oauth_provider(provider);
@@ -266,7 +268,7 @@ fn changed_oauth_client(
 pub(crate) fn create_remote(
     request: CreateRemoteRequest,
     state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let alias = checked_alias(&request.alias)?;
     let service = request.provider_label.trim();
     let remote_id = if service.is_empty() {
@@ -277,7 +279,7 @@ pub(crate) fn create_remote(
     let config = state.config_file()?;
     create_rclone_config(config)?;
     if !read_rclone_section(config, &remote_id)?.is_empty() {
-        return Err(format!("{remote_id} already exists in rclone.conf."));
+        return Err(format!("{remote_id} already exists in rclone.conf.").into());
     }
     let rclone = state.rclone.as_deref().ok_or("rclone is unavailable")?;
     let options = new_remote_options(&request, config)?;
@@ -290,7 +292,9 @@ pub(crate) fn create_remote(
     );
     let output = command.output().map_err(|error| error.to_string())?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        let failure = Failure::from_rclone(output_text(&output));
+        append_rclone_log(&state, redact_sensitive_text(failure.log_text()));
+        return Err(failure);
     }
     if !options.mountlet.is_empty() {
         write_rclone_section(config, &remote_id, &remote_id, &options.mountlet)?;

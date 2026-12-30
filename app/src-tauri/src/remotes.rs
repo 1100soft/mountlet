@@ -9,7 +9,8 @@ use crate::mount_settings::{mount_settings, save_remote_order_file};
 use crate::paths::{home_relative, mount_slug};
 use crate::platform;
 use crate::rclone_config::*;
-use crate::rclone_process::find_rclone;
+use crate::rclone_messages::Failure;
+use crate::rclone_process::{find_rclone, output_text};
 use crate::remote_paths::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -231,7 +232,7 @@ pub(crate) fn auto_mount_remote_ids(state: tauri::State<'_, AppState>) -> Vec<St
 pub(crate) async fn refresh_remote_usage(
     remote_id: String,
     state: tauri::State<'_, AppState>,
-) -> Result<Remote, String> {
+) -> Result<Remote, Failure> {
     let remote = state.require_remote(&remote_id)?;
     let (rclone, config) = state.rclone_command()?;
     let source = remote_source(&remote_id);
@@ -246,7 +247,8 @@ pub(crate) async fn refresh_remote_usage(
     .await
     .map_err(|error| error.to_string())??;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        // Not logged: the page asks often, and ignores services that cannot tell.
+        return Err(Failure::from_rclone(output_text(&output)));
     }
     let value: serde_json::Value =
         serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;

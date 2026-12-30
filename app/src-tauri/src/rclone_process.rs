@@ -4,7 +4,7 @@
 //! network is slow, and a sign-in lasts until the person finishes it.
 
 use crate::child_process::Command;
-use crate::rclone_messages::browser_auth_line;
+use crate::rclone_messages::{browser_auth_line, Failure};
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -148,9 +148,19 @@ pub(crate) fn capture_rclone(
     })
 }
 
+/// Everything that rclone wrote, for [`Failure::from_rclone`].
+pub(crate) fn output_text(output: &std::process::Output) -> String {
+    [&output.stdout, &output.stderr]
+        .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string())
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Encodes a password the way `rclone.conf` stores it. This hides it from a glance
 /// only. Anyone with the file can decode it.
-pub(crate) fn obscure_secret(rclone: &str, value: &str) -> Result<String, String> {
+pub(crate) fn obscure_secret(rclone: &str, value: &str) -> Result<String, Failure> {
     // rclone reads one line, and would drop the rest without an error.
     if value.contains(['\n', '\r']) {
         return Err("A password cannot contain a line break.".into());
@@ -172,7 +182,7 @@ pub(crate) fn obscure_secret(rclone: &str, value: &str) -> Result<String, String
         .map_err(|error| error.to_string())?;
     let obscured = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if !output.status.success() || obscured.is_empty() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        return Err(Failure::from_rclone(output_text(&output)));
     }
     written.map_err(|error| error.to_string())?;
     Ok(obscured)

@@ -119,7 +119,10 @@ built-in OAuth clients, and gave the same replies, files, database rows and list
 detected, one of them only by cases made for it. One cannot change anything, because a disabled remote cannot be
 edited. One was missed, in a function that was moved unchanged; a test covers that case now.
 Still pointing up: `remote_settings.rs` uses `metadata_database` (M08) and `offline_manifest_path` (M09) in `lib.rs`.
-Bugs: fixed after the move, see the commits. Open: numbers 11 and 12.
+Bugs: four fixed after the move, each with a test that failed before. `rclone.conf` could become readable for other
+users when a remote was created or deleted. An option value could not start with a dash. A reused account without a
+client was stored as `custom`. Setup was checked in the default file, not in the one that rclone uses. Open: 11 to 13.
+Creating, editing and storage use now return a `Failure`. 12 functions still return rclone's text.
 Not run: signing in, or pairing two real accounts. Windows and macOS (platform gate 1).
 Next: platform gate 1, then M07.
 
@@ -146,6 +149,9 @@ Numbers are not used again. 1, 2, 3, 6 and 8 are fixed.
     deleted, creating the missing service of the card fails at every start with "no matching service configuration".
 12. Deleting a remote leaves its offline files and their manifest. A new remote with the same name takes them over. No
     document says whether this is intended. Decide in M09.
+
+13. `run()` prepares the missing iCloud remote in the default configuration file, not in the one that rclone uses. Fix
+    with the startup in M12.
 
 ## Entry format
 

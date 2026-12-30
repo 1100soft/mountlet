@@ -15,7 +15,7 @@ use crate::oauth_clients::is_oauth_provider;
 use crate::platform;
 use crate::rclone_config::read_rclone_section;
 use crate::rclone_messages::Failure;
-use crate::rclone_process::capture_rclone;
+use crate::rclone_process::{capture_rclone, output_text};
 use crate::redaction::redact_sensitive_text;
 use crate::remotes::refresh_remote_state;
 use serde::{Deserialize, Serialize};
@@ -75,15 +75,6 @@ fn require_mountlet_client(remote: &HashMap<String, String>) -> Result<(), Strin
         return Err("This build has no Mountlet client for this service. Choose an available client in settings.".into());
     }
     Ok(())
-}
-
-fn output_text(output: &Output) -> String {
-    [&output.stdout, &output.stderr]
-        .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string())
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// The answer to the last question. `state` and `result` are empty at the start.
