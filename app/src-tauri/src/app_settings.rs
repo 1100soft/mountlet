@@ -217,38 +217,39 @@ fn parse(text: &str) -> AppSettings {
             .filter(|value| !value.is_empty())
             .unwrap_or("Mountlet/config.mountlet")
             .into(),
-        shortcuts: parse_shortcuts(text),
+        shortcuts: values
+            .0
+            .iter()
+            .filter(|((section, _), _)| section == "shortcuts")
+            .map(|((_, action), text)| (action.clone(), split_shortcuts(text)))
+            .collect(),
     }
 }
 
-/// Lines such as `browser_copy = "Ctrl+C, Ctrl+Insert"`, at most three per action.
-fn parse_shortcuts(text: &str) -> HashMap<String, Vec<String>> {
-    let mut values = HashMap::new();
-    let mut in_shortcuts = false;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') {
-            in_shortcuts = line == "[shortcuts]";
-            continue;
+/// Splits `Ctrl+C, Ctrl+Insert`, at most three shortcuts per action.
+///
+/// The comma is also a key. It is one after a `+` that ends the modifiers, as in
+/// `Ctrl+,`, and where a shortcut would otherwise be empty, as in `F, ,`.
+fn split_shortcuts(text: &str) -> Vec<String> {
+    let mut shortcuts = vec![String::new()];
+    for (index, character) in text.char_indices() {
+        let current = shortcuts.last_mut().unwrap();
+        let typed = current.trim();
+        let rest = text[index + character.len_utf8()..].trim_start();
+        let after_modifiers = typed.ends_with('+') && typed != "+" && !typed.ends_with("++");
+        let alone = typed.is_empty() && (rest.is_empty() || rest.starts_with(','));
+        if character == ',' && !after_modifiers && !alone {
+            shortcuts.push(String::new());
+        } else {
+            current.push(character);
         }
-        if !in_shortcuts {
-            continue;
-        }
-        let Some((key, raw_value)) = line.split_once('=') else {
-            continue;
-        };
-        let parsed = raw_value
-            .trim()
-            .trim_matches('"')
-            .split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .take(3)
-            .map(str::to_string)
-            .collect();
-        values.insert(key.trim().into(), parsed);
     }
-    values
+    shortcuts
+        .iter()
+        .map(|shortcut| shortcut.trim().to_string())
+        .filter(|shortcut| !shortcut.is_empty())
+        .take(3)
+        .collect()
 }
 
 fn render(settings: &AppSettings) -> String {
@@ -307,4 +308,33 @@ fn render(settings: &AppSettings) -> String {
     }
     lines.push(String::new());
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_survives_saving_as_a_shortcut() {
+        let mut settings = parse("");
+        for (action, keys) in [
+            ("a", vec!["Ctrl+\\", "\\"]),
+            ("b", vec!["Ctrl+,", "F"]),
+            ("c", vec![",", "Ctrl+Shift+,"]),
+            ("d", vec!["Ctrl++", "+", "\""]),
+            ("e", vec![]),
+        ] {
+            let keys = keys.into_iter().map(str::to_string).collect();
+            settings.shortcuts.insert(action.into(), keys);
+        }
+        let saved = parse(&render(&settings));
+        assert_eq!(saved.shortcuts, settings.shortcuts);
+    }
+
+    #[test]
+    fn shortcuts_typed_by_hand_are_accepted() {
+        let shortcuts = parse("[shortcuts]\na = Ctrl+C,F2 , , Esc,Tab\nb = \"\"\n").shortcuts;
+        assert_eq!(shortcuts["a"], ["Ctrl+C", "F2", "Esc"]);
+        assert!(shortcuts["b"].is_empty());
+    }
 }
