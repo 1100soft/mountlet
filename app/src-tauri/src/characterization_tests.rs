@@ -255,6 +255,28 @@ fn rclone_options_are_read_without_rclone_on_the_path() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn password_is_not_an_argument_of_rclone() {
+    in_private_home("password_is_not_an_argument_of_rclone", |home| {
+        use std::os::unix::fs::PermissionsExt;
+        let rclone = home.join("rclone");
+        write(
+            &rclone,
+            "#!/bin/sh\nread -r line\nprintf '%s|%s\\n' \"$*\" \"$line\"\n",
+        );
+        fs::set_permissions(&rclone, fs::Permissions::from_mode(0o700)).unwrap();
+        let rclone = rclone.to_str().unwrap();
+        for password in ["-starts with a dash", r#"a\b "c" $d ü"#] {
+            assert_eq!(
+                rclone_process::obscure_secret(rclone, password).unwrap(),
+                format!("obscure -|{password}")
+            );
+        }
+        assert!(rclone_process::obscure_secret(rclone, "one\ntwo").is_err());
+    });
+}
+
 const RCLONE_CONFIG: &str = "# Written by hand\n[first]\ntype = drive\nclient_id = one\nunknown_option = keep me\n; a note\ntoken = {\"access_token\":\"a=b\"}\n\n[second]\ntype = drive\ntoken = other\n";
 
 #[test]

@@ -6,7 +6,7 @@
 use crate::child_process::Command;
 use crate::rclone_messages::browser_auth_line;
 use std::env;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tauri::Emitter;
@@ -151,14 +151,29 @@ pub(crate) fn capture_rclone(
 /// Encodes a password the way `rclone.conf` stores it. This hides it from a glance
 /// only. Anyone with the file can decode it.
 pub(crate) fn obscure_secret(rclone: &str, value: &str) -> Result<String, String> {
-    let output = Command::new(rclone)
-        .args(["obscure", value])
-        .output()
+    // rclone reads one line, and would drop the rest without an error.
+    if value.contains(['\n', '\r']) {
+        return Err("A password cannot contain a line break.".into());
+    }
+    // Other users of the computer can read a program's arguments, so the password
+    // goes through standard input.
+    let mut child = Command::new(rclone)
+        .args(["obscure", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let mut input = child.stdin.take().ok_or("Could not write to rclone")?;
+    let written = writeln!(input, "{value}");
+    drop(input);
+    let output = child
+        .wait_with_output()
         .map_err(|error| error.to_string())?;
     let obscured = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if output.status.success() && !obscured.is_empty() {
-        Ok(obscured)
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    if !output.status.success() || obscured.is_empty() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
+    written.map_err(|error| error.to_string())?;
+    Ok(obscured)
 }
