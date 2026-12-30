@@ -109,8 +109,7 @@ pub(crate) fn read_rclone_section(
 ///
 /// Can start rclone to find the file, so do not call this on the UI thread.
 pub(crate) fn rclone_section_value(remote_id: &str, key: &str) -> Option<String> {
-    let rclone = env::var("RCLONE_BINARY").unwrap_or_else(|_| "rclone".into());
-    let config = rclone_config_path(&rclone)?;
+    let config = rclone_config_path(&crate::find_rclone())?;
     let text = fs::read_to_string(config).ok()?;
     let mut current = false;
     for line in text.lines().map(str::trim) {

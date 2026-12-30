@@ -215,6 +215,33 @@ fn reordering_remotes_changes_only_the_order_lines() {
     });
 }
 
+// The packages bring their own rclone, so none has to be on the PATH.
+#[cfg(unix)]
+#[test]
+fn rclone_options_are_read_without_rclone_on_the_path() {
+    in_private_home(
+        "rclone_options_are_read_without_rclone_on_the_path",
+        |home| {
+            use std::os::unix::fs::PermissionsExt;
+            let config = home.join("elsewhere.conf");
+            write(&config, "[photos]\ntype = iclouddrive\nservice = photos\n");
+            let rclone = home.join("bundled-rclone");
+            write(
+                &rclone,
+                &format!("#!/bin/sh\necho '{}'\n", config.display()),
+            );
+            fs::set_permissions(&rclone, fs::Permissions::from_mode(0o700)).unwrap();
+            // Only this test runs in this process.
+            env::set_var("RCLONE_PATH", &rclone);
+            env::set_var("PATH", home);
+            assert_eq!(
+                rclone_section_value("photos", "service").as_deref(),
+                Some("photos")
+            );
+        },
+    );
+}
+
 const RCLONE_CONFIG: &str = "# Written by hand\n[first]\ntype = drive\nclient_id = one\nunknown_option = keep me\n; a note\ntoken = {\"access_token\":\"a=b\"}\n\n[second]\ntype = drive\ntoken = other\n";
 
 #[test]
