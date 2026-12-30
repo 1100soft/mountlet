@@ -137,7 +137,7 @@ fn render(all: &HashMap<String, RemoteMountSettings>) -> String {
             format!("remote_path = {}", toml_string(&settings.remote_path)),
             format!(
                 "mount_flags = {}",
-                toml_string(&settings.mount_flags.join(" "))
+                toml_string(&join_shell_words(&settings.mount_flags))
             ),
         ]);
         lines.extend(settings.auto_mount.map(|on| format!("auto_mount = {on}")));
@@ -248,4 +248,45 @@ pub(crate) fn split_shell_words(value: &str) -> Vec<String> {
         words.push(word);
     }
     words
+}
+
+/// Reverses [`split_shell_words`]: quotes the words that need it.
+pub(crate) fn join_shell_words(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|word| {
+            let special = |character: char| {
+                character.is_whitespace() || matches!(character, '\'' | '"' | '\\')
+            };
+            if !word.contains(special) {
+                word.clone()
+            } else if !word.contains('\'') {
+                format!("'{word}'")
+            } else {
+                toml_string(word)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mount_flags_survive_saving() {
+        for text in [
+            "--read-only --vfs-cache-mode full",
+            "--volname 'Work Drive' --cache-dir \"/data/Tom's files\"",
+            r#"--cache-dir 'C:\Cache files' --option 'say "hi"'"#,
+            r#"--option "it's \"both\" \\ here""#,
+        ] {
+            let flags = split_shell_words(text);
+            let mut settings = RemoteMountSettings::default();
+            settings.mount_flags.clone_from(&flags);
+            let saved = render(&HashMap::from([("A".to_string(), settings)]));
+            assert_eq!(parse(&saved)["A"].mount_flags, flags, "{saved}");
+        }
+    }
 }

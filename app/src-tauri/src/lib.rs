@@ -45,8 +45,8 @@ use app_state::{
 use build_info::{build_id, build_revision, BUILD_CHANNEL};
 use child_process::Command;
 use mount_settings::{
-    mount_settings, remove_mount_section, save_remote_order_file, split_shell_words,
-    update_mount_section, RemoteMountSettings,
+    join_shell_words, mount_settings, remove_mount_section, save_remote_order_file,
+    split_shell_words, update_mount_section, RemoteMountSettings,
 };
 use paths::{
     app_config_path, home_relative, mount_slug, mountlet_config_dir, mountlet_state_dir,
@@ -2249,7 +2249,7 @@ fn load_remote_config(
         provider_label: remote.provider_label,
         mount_path: mount.mount_path.unwrap_or_default(),
         remote_path: mount.remote_path,
-        mount_flags: mount.mount_flags.join(" "),
+        mount_flags: join_shell_words(&mount.mount_flags),
         auto_mount: mount.auto_mount,
         fields,
         secret_fields: keys
