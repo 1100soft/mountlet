@@ -147,8 +147,8 @@ fn start_mount(
 /// Starts the daemon and waits until rclone reports that it runs.
 ///
 /// If the daemon stops, rclone only reports its exit code. The reason is in the log
-/// of the daemon, so that has to be read too. The log is deleted afterwards, or it
-/// would grow for as long as the drive is mounted.
+/// of the daemon, so that has to be read too. The log is deleted afterwards. The
+/// daemon still writes to it, so its space is free again when the drive is released.
 #[cfg(not(target_os = "windows"))]
 fn start_mount(
     mut command: std::process::Command,
@@ -165,27 +165,33 @@ fn start_mount(
         .create(&folder)
         .map_err(|error| error.to_string())?;
     let log = folder.join("rclone.log");
-    let output = command
-        .arg("--log-file")
-        .arg(&log)
-        .args(["--log-level", "ERROR"])
-        .arg("mount")
-        .arg(source)
-        .arg(path)
-        .args(flags)
-        .arg("--daemon")
-        .output();
-    let logged = fs::read_to_string(&log).unwrap_or_default();
-    let _ = fs::remove_file(&log);
-    let _ = fs::remove_dir(&folder);
-    let output = output.map_err(|error| error.to_string())?;
-    if output.status.success() {
+    let errors = folder.join("errors.txt");
+    let status = fs::File::create(&errors).and_then(|errors| {
+        command
+            .arg("--log-file")
+            .arg(&log)
+            .args(["--log-level", "ERROR"])
+            .arg("mount")
+            .arg(source)
+            .arg(path)
+            .args(flags)
+            .arg("--daemon")
+            // Not a pipe: the daemon keeps its end open, so reading it would
+            // only end when the drive is released.
+            .stdout(std::process::Stdio::null())
+            .stderr(errors)
+            .status()
+    });
+    let read = |file: &Path| {
+        fs::read(file)
+            .map(|text| String::from_utf8_lossy(&text).trim().to_string())
+            .unwrap_or_default()
+    };
+    let details = format!("{}\n{}", read(&errors), read(&log));
+    let _ = fs::remove_dir_all(&folder);
+    if status.map_err(|error| error.to_string())?.success() {
         return Ok(None);
     }
-    let details = format!(
-        "{}\n{logged}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
     Err(Failure::from_rclone(
         crate::redaction::redact_sensitive_text(&details).trim(),
     ))
@@ -530,6 +536,8 @@ pub(crate) fn open_mounted_folder(request: EntryRequest) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os = "windows"))]
+    use crate::rclone_messages::FailureKind;
     use std::env;
 
     #[test]
@@ -547,5 +555,26 @@ mod tests {
         assert!(directories.contains(&ordinary_child));
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    // rclone's daemon keeps the error output of its parent open while it runs.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn mounting_does_not_wait_for_the_daemon_to_end() {
+        let script = |text: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", text]);
+            command
+        };
+        let started = std::time::Instant::now();
+        let result = start_mount(script("sleep 20 & exit 0"), "a:", Path::new("/a"), &[]);
+        assert_eq!(result, Ok(None));
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // What rclone says before it stops still counts.
+        let failing = script("sleep 20 & echo 'ERROR : empty token' >&2; exit 1");
+        let failure = start_mount(failing, "a:", Path::new("/a"), &[]).unwrap_err();
+        assert_eq!(failure.kind(), Some(FailureKind::SignInRequired));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }
