@@ -180,8 +180,11 @@ fn with_order(source: &str, order: &[String]) -> String {
         }
         let key = line.split_once('=').map(|(key, _)| key.trim());
         if !current.is_empty() && key == Some("order") {
-            output.extend(order_line(current));
-            inserted = true;
+            // Files from older versions can hold many of these lines per remote.
+            if !inserted {
+                output.extend(order_line(current));
+                inserted = true;
+            }
             continue;
         }
         output.push(raw.to_string());

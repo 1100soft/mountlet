@@ -208,16 +208,8 @@ fn reordering_remotes_changes_only_the_order_lines() {
             "# My notes\n\n[remotes.\"A\"]\nenabled = true\norder = 0\nfuture_key = 7\n\n[remotes.\"B\"]\nenabled = false\nmount_flags = \"--read-only\"\n",
         );
         save_remote_order_file(&["B".into(), "A".into(), "C".into()]).unwrap();
-        // Known defect: an existing order line is written twice. Readers accept
-        // that, so this test does too. See docs/refactoring/progress.md, M01.
-        let mut lines = fs::read_to_string(&path)
-            .unwrap()
-            .split_inclusive('\n')
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        lines.dedup_by(|line, previous| line == previous && line.starts_with("order = "));
         assert_eq!(
-            lines.concat(),
+            fs::read_to_string(&path).unwrap(),
             "# My notes\n\n[remotes.\"A\"]\nenabled = true\norder = 1\nfuture_key = 7\n\n[remotes.\"B\"]\nenabled = false\norder = 0\nmount_flags = \"--read-only\"\n\n[remotes.\"C\"]\nenabled = true\norder = 2\nmount_path = \"\"\nremote_path = \"\"\nmount_flags = \"\"\n"
         );
     });
