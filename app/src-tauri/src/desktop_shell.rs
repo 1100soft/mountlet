@@ -23,16 +23,22 @@ pub(crate) fn open_local_path(path: &Path) -> Result<(), String> {
 fn open_with_desktop(target: &OsStr) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut command = {
+        use std::os::windows::process::CommandExt;
+        // Rust adds quotes only around spaces. Without them, `cmd` ends an address
+        // or a file name at `&` and runs the rest as a command.
         let mut command = Command::new("cmd");
-        command.args(["/C", "start", ""]);
+        command
+            .args(["/C", "start", ""])
+            .raw_arg(cmd_quoted(target));
         command
     };
     #[cfg(target_os = "macos")]
     let mut command = Command::new("open");
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut command = Command::new("xdg-open");
+    #[cfg(not(target_os = "windows"))]
+    command.arg(target);
     command
-        .arg(target)
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
@@ -259,9 +265,24 @@ pub(crate) fn file_icon_data_url(name: String, is_dir: bool) -> Option<String> {
     platform::file_icon_data_url(&name, is_dir)
 }
 
+/// A quote inside would end the quoted part. File names cannot contain one, and an
+/// address can write it as `%22`.
+#[cfg(any(target_os = "windows", test))]
+fn cmd_quoted(target: &OsStr) -> String {
+    format!("\"{}\"", target.to_string_lossy().replace('"', "%22"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_cannot_end_the_windows_command() {
+        let quoted = cmd_quoted("https://a.example/?b=1&calc".as_ref());
+        assert_eq!(quoted, r#""https://a.example/?b=1&calc""#);
+        let quoted = cmd_quoted(r#"https://a.example/"&calc"#.as_ref());
+        assert_eq!(quoted, r#""https://a.example/%22&calc""#);
+    }
 
     #[test]
     fn remotes_open_the_right_web_page() {
