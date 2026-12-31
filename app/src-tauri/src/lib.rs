@@ -12,6 +12,8 @@ mod config_bundle;
 mod config_sync;
 mod desktop_shell;
 mod diagnostics;
+#[cfg(target_os = "linux")]
+mod dolphin;
 mod file_changes;
 mod file_icons;
 mod file_managers;

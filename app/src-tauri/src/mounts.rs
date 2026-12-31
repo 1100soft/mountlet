@@ -530,7 +530,7 @@ fn cleanup_directories(root: &Path, is_mounted: impl Fn(&Path) -> bool) -> Vec<P
 }
 
 /// Opens a folder of a mounted remote in the file manager from the settings.
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn open_mounted_folder(request: EntryRequest) -> Result<(), String> {
     let root = remote_mount_path(&request.remote_id)?;
     let folder = local_path(&root, &request.path).ok_or("Invalid mounted folder path.")?;
@@ -542,6 +542,7 @@ pub(crate) fn open_mounted_folder(request: EntryRequest) -> Result<(), String> {
         &folder,
         &settings.file_manager,
         &settings.open_folder_behavior,
+        settings.focus_file_manager,
     )
 }
 

@@ -60,7 +60,8 @@ fn resolve(identifier: &str) -> FileManager {
         .unwrap_or_else(|| FileManager::system("System folder handler".into(), true))
 }
 
-/// `behavior` is the setting **Open folders**.
+/// `behavior` is the setting **Open folders**, and `focus` the setting **Focus file manager**.
+/// Only Dolphin can be told not to come to the front.
 ///
 /// Does not check that the folder exists: a mounted remote can find a folder only when the
 /// file manager goes there.
@@ -68,6 +69,7 @@ pub(crate) fn open_mounted_folder(
     path: &Path,
     manager_id: &str,
     behavior: &str,
+    focus: bool,
 ) -> Result<(), String> {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let manager = resolve(manager_id);
@@ -77,14 +79,14 @@ pub(crate) fn open_mounted_folder(
         }
         "current_desktop" => {
             uses_dolphin(&manager)
-                && (open_dolphin_tab(&path, true)
+                && (open_dolphin_tab(&path, true, focus)
                     || start(&[
                         "dolphin".into(),
                         "--new-window".into(),
                         path.display().to_string(),
                     ]))
         }
-        "existing_window" => uses_dolphin(&manager) && open_dolphin_tab(&path, false),
+        "existing_window" => uses_dolphin(&manager) && open_dolphin_tab(&path, false, focus),
         _ => false,
     };
     if opened || open_with(&manager, &path, behavior == "new_window") {
@@ -194,31 +196,14 @@ fn show_with_file_manager_service(path: &Path) -> bool {
     ])
 }
 
-/// Opens the folder as a tab in a Dolphin window that is already open.
-fn open_dolphin_tab(path: &Path, current_desktop: bool) -> bool {
-    let Some(services) = output_of("qdbus", &["org.kde.dolphin*"]) else {
-        return false;
-    };
-    services
-        .lines()
-        .map(str::trim)
-        .filter(|service| service.contains("org.kde.dolphin"))
-        .filter(|service| {
-            let introspect = "org.freedesktop.DBus.Introspectable.Introspect";
-            !current_desktop
-                || output_of("qdbus", &[service, "/dolphin", introspect])
-                    .is_some_and(|text| text.contains("dolphinwindow"))
-        })
-        .any(|service| {
-            start(&[
-                "qdbus".into(),
-                service.into(),
-                "/dolphin/Dolphin_1".into(),
-                "org.kde.dolphin.MainWindow.openDirectories".into(),
-                file_address(path),
-                "false".into(),
-            ])
-        })
+#[cfg(target_os = "linux")]
+fn open_dolphin_tab(path: &Path, current_desktop: bool, focus: bool) -> bool {
+    crate::dolphin::open_tab(&file_address(path), current_desktop, focus)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_dolphin_tab(_path: &Path, _current_desktop: bool, _focus: bool) -> bool {
+    false
 }
 
 #[cfg(target_os = "windows")]

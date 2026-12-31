@@ -65,6 +65,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `config_bundle.rs` ✓ | Encrypted `.mountlet` export and import |
 | `file_icons.rs` ✓ | Icons for file types from the icon themes |
 | `file_managers.rs` ✓ | Finding file managers and opening folders in them |
+| `dolphin.rs` ✓ | Opening a folder as a tab in a Dolphin window, and bringing it to the front |
 | `license.rs` ✓ | License key and token: checking, activation, renewal, devices |
 | `license_files.rs` ✓ | Where the license is stored |
 | `machine.rs` ✓ | Which computer this is, for license and trial |

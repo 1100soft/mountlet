@@ -377,6 +377,18 @@ Bugs fixed on the way: two uploads with the same name from different folders rep
 into itself; one remote that could not be synced kept the background sync from reaching the next ones.
 Not yet observed: the questions with a real remote.
 
+## Bug 22, Focus file manager, 31 December 2026
+
+Changed: the setting brings the Dolphin window to the front again, as in the Python version. The tab it depends on did not
+open either: for **Current desktop**, the default, the app looked for text that Dolphin does not send, so every folder
+got a new window. It also needed a `qdbus` that works. The new `dolphin.rs` asks Dolphin over D-Bus without `qdbus`,
+finds all its windows, and compares desktops in X11. `open_mounted_folder` no longer runs on the main thread.
+Checks: full gate. In the sandbox with Dolphin 25.12 and KWin on X11: the tab opens behind or in front as the setting says,
+also for a name with `#`, a comma and spaces; a window on another desktop is used only for **Any existing file manager
+window**.
+Limits: on Wayland the desktop of a window is unknown, so **Current desktop** opens a new window, and KWin can refuse to
+bring a window to the front. Not tried on Wayland, or with a mounted remote.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
@@ -401,7 +413,6 @@ Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 16, 17 and 18 are fi
 21. The license does not tell Macs apart: `machine.rs` reads the white space after the hardware ID, not the ID. Two Macs
     with the same home folder therefore have the same machine hint. With the real ID, every licensed Mac would count as a
     new device at its next renewal, so this needs a plan for the server. Found by reading, not seen on a Mac.
-22. The setting **Focus file manager** is stored but nothing reads it. Decide whether to build or remove it.
 
 23. Website: the Stripe webhook stores a license and its payment in two steps. If the second fails, Stripe sends the event
     again and a second license is created, or devices are added twice. `DB.batch` would join them. Found by reading.
