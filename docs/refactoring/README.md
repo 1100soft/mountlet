@@ -200,7 +200,7 @@ The ledger lists these as *not yet observed* until you confirm them.
 ## 8. Prompt for each session
 
 ```text
-Work in /home/eh930/project/apps/mountlet-refactor. Implement module MNN of docs/refactoring/README.md, and only that module. Read AGENTS.md, the plan and
+Work in the worktree mountlet-refactor. Implement module MNN of docs/refactoring/README.md, and only that module. Read AGENTS.md, the plan and
 docs/refactoring/progress.md first, and check the actual state of the worktree. Follow section 5, run the gate,
 update the ledger and the code map, and commit locally. Do not push. Stop when the module
 is verified, or record the exact next step.

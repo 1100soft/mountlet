@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M20.
+**Next step:** platform gate 4.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M17 | Verified | The commit that adds `focus.ts` |
 | M18 | Verified | The commit that adds `startup.ts` |
 | M19 | Verified | The commit that adds `provider_fields.ts` |
-| M20 | Not started | |
+| M20 | In progress | The commit that adds `report.md`, and those before it since M19 |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -344,6 +344,22 @@ port. Without a scenario: the highlight of the tutorial came back after skipping
 Not yet observed: adding a real remote.
 Next: M20.
 
+## M20, 31 December 2026
+
+Changed: the files without a module of their own were reviewed and simplified, in the page and in Rust. The website and
+its API got comments. `AGENTS.md` has ownership rules. New: [report.md](report.md).
+Checks: gate passed; the five website checks passed. **Compare**, not in the repository: settings and shortcut dialogs
+(400 random sequences), license and trial states (4,000), bundles read both ways, provider completeness, file managers.
+Equal except for the fixes. The final review read the code again that deletes, overwrites or releases things, and
+sign-in, windows, browsing and startup. It was not done by a second reader.
+Bugs fixed, each with a test where one is possible: edits saved during a sync were lost; linked settings files became
+ordinary files; `rclone.conf`, bundles and backups were readable by other users after an import; text of a notification
+could end a quoted part of an AppleScript or PowerShell command; the app froze during export, import and file dialogs;
+folders with `#` or `%` opened wrongly; a deactivated device could activate itself again; ended helper programs stayed in
+the process table; two quick clicks saved settings twice; `npm run docs:vars` stopped with an error.
+Not yet observed: section 7 of the plan, and notifications, terminals and file dialogs on Windows and macOS.
+Next: platform gate 4.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
@@ -376,6 +392,12 @@ Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 13 and 17 are fixed.
     new device at its next renewal, so this needs a plan for the server. Found by reading, not seen on a Mac.
 22. The setting **Focus file manager** is stored but nothing reads it. Decide whether to build or remove it.
 
+23. Website: the Stripe webhook stores a license and its payment in two steps. If the second fails, Stripe sends the event
+    again and a second license is created, or devices are added twice. `DB.batch` would join them. Found by reading.
+24. Saving a folder for offline use can replace a file that is edited while the download runs.
+25. Website: the source link in `web/config.js` and `public-vars.js` names `eric-holt/mountlet`, but the repository is
+    `1100soft/mountlet`. It works only as long as GitHub redirects.
+
 ## Entry format
 
 ```text
@@ -399,3 +421,13 @@ Recorded in M00 at `ddf9ff8`, repeated in M20. *Relevant* counts the lines of th
 | 3. What decides whether an offline file is in conflict? | 1 | 224 | 10,095 | `sync_offline`, `resolve_offline_conflict`, `update_offline_baseline`, `cloud_snapshot_path` |
 | 4. Where is a new provider field added and saved? | 4 | 845 | 14,788 | `openAddRemoteDialog`, `backend.ts`, `save_remote_config`, `create_remote`, and field lists in `main.ts` and `lib.rs` |
 | 5. What happens when Mount all is chosen? | 3 | 285 | 14,127 | `setAllMounted`, `changeRemoteMount`, `backend.ts`, `toggle_mount` |
+
+Repeated in M20, with the files of the refactored code:
+
+| Task | Files | Relevant | To search | Where |
+| --- | --- | --- | --- | --- |
+| 1 | 7 | 373 | 2,546 | `rclone_messages.rs`, `folders.rs`, `sign_in.rs`, `remote_auth.ts`, `remote_sign_in.ts`, `remote_mount.ts`, `backend.ts` |
+| 2 | 4 | 365 | 1,302 | `tray.rs`, `windows.rs`, `window_placement.rs`, `window_geometry.rs` |
+| 3 | 2 | 147 | 1,016 | `offline_sync.rs`, `offline_manifest.rs` |
+| 4 | 5 | 542 | 1,769 | `provider_fields.rs`, `remote_settings.rs`, `provider_fields.ts`, `add_remote_dialog.ts`, `backend.ts` |
+| 5 | 3 | 138 | 1,324 | `remote_mount.ts`, `backend.ts`, `mounts.rs` |
