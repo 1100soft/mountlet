@@ -73,11 +73,18 @@ fn required_sync_address() -> Result<String, String> {
         .ok_or_else(|| "Set a config sync remote and path in App configuration first.".into())
 }
 
-fn temporary_bundle() -> PathBuf {
-    env::temp_dir().join(format!(
-        "mountlet-config-sync-{}.mountlet",
-        std::process::id()
-    ))
+/// Runs `work` with a path for the bundle, which rclone would let all users read in the
+/// common folder for temporary files.
+fn with_temporary_bundle<T>(work: impl FnOnce(&Path) -> Result<T, Failure>) -> Result<T, Failure> {
+    let folder = env::temp_dir().join(format!("mountlet-sync-{:016x}", rand::random::<u64>()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&folder).map_err(|error| error.to_string())?;
+    let result = work(&folder.join("config.mountlet"));
+    let _ = fs::remove_dir_all(folder);
+    result
 }
 
 fn copy_with_rclone(
@@ -108,12 +115,10 @@ pub(crate) async fn push_config_sync(
     let destination = required_sync_address()?;
     let (rclone, config) = state.rclone_command()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let temporary = temporary_bundle();
-        let copied = config_bundle::export(&temporary, &config, &password, false)
-            .map_err(Failure::from)
-            .and_then(|_| copy_with_rclone(&rclone, &config, &temporary, &destination));
-        let _ = fs::remove_file(temporary);
-        copied?;
+        with_temporary_bundle(|bundle| {
+            config_bundle::export(bundle, &config, &password, false)?;
+            copy_with_rclone(&rclone, &config, bundle, &destination)
+        })?;
         let signature = remote_config_signature(&rclone, &config, &destination).ok();
         record_config_sync(&config, signature.as_deref())?;
         Ok(())
@@ -132,11 +137,10 @@ pub(crate) async fn pull_config_sync(
     let source = required_sync_address()?;
     let (rclone, config) = state.rclone_command()?;
     let backup = tauri::async_runtime::spawn_blocking(move || {
-        let temporary = temporary_bundle();
-        let imported = copy_with_rclone(&rclone, &config, &source, &temporary)
-            .and_then(|_| Ok(config_bundle::import(&temporary, &config, &password)?));
-        let _ = fs::remove_file(temporary);
-        let backup = imported?;
+        let backup = with_temporary_bundle(|bundle| {
+            copy_with_rclone(&rclone, &config, &source, bundle)?;
+            Ok(config_bundle::import(bundle, &config, &password)?)
+        })?;
         let signature = remote_config_signature(&rclone, &config, &source).ok();
         record_config_sync(&config, signature.as_deref())?;
         Ok::<_, Failure>(backup)
@@ -154,24 +158,35 @@ fn display_path(path: Option<PathBuf>) -> String {
 }
 
 #[tauri::command]
-pub(crate) fn export_config_bundle(
+pub(crate) async fn export_config_bundle(
     destination: String,
     password: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
     let destination = user_path(&destination)?;
-    config_bundle::export(&destination, state.config_file()?, &password, false)
-        .map(|path| path.display().to_string())
+    let config = state.config_file()?.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        config_bundle::export(&destination, &config, &password, false)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map(|path| path.display().to_string())
 }
 
 /// Returns the path of the backup of the replaced settings.
 #[tauri::command]
-pub(crate) fn import_config_bundle(
+pub(crate) async fn import_config_bundle(
     source: String,
     password: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let backup = config_bundle::import(&user_path(&source)?, state.config_file()?, &password)?;
+    let source = user_path(&source)?;
+    let config = state.config_file()?.to_path_buf();
+    let backup = tauri::async_runtime::spawn_blocking(move || {
+        config_bundle::import(&source, &config, &password)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     refresh_remote_state(&state)?;
     Ok(display_path(backup))
 }

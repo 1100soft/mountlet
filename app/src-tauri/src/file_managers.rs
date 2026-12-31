@@ -1,155 +1,99 @@
-use crate::child_process::Command;
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+//! Which file managers this computer has, and opening a mounted folder in the chosen one.
 
+#[cfg(not(target_os = "macos"))]
+use crate::child_process::find_program;
+use crate::child_process::{start_detached, Command};
+use crate::desktop_shell::open_local_path;
+#[cfg(not(target_os = "windows"))]
+use crate::paths::home_relative;
 use serde::Serialize;
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
-pub const SYSTEM_FILE_MANAGER_ID: &str = "system";
+const SYSTEM_FILE_MANAGER_ID: &str = "system";
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FileManager {
-    pub identifier: String,
-    pub label: String,
+pub(crate) struct FileManager {
+    /// What the settings store. On Linux the name of its desktop file.
+    identifier: String,
+    label: String,
+    /// Empty for the program that the system chooses.
     #[serde(skip)]
-    pub command: Vec<String>,
-    pub is_system_default: bool,
-    pub supports_new_window: bool,
+    command: Vec<String>,
+    is_system_default: bool,
+    supports_new_window: bool,
 }
 
-pub fn discover() -> Vec<FileManager> {
-    #[cfg(target_os = "windows")]
-    {
-        windows_file_managers()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos_file_managers()
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        linux_file_managers()
-    }
-}
-
-pub fn resolve(identifier: &str) -> FileManager {
-    let managers = discover();
-    let requested = if identifier.trim().is_empty() {
-        default_id()
-    } else {
-        identifier.trim().to_string()
-    };
-    managers
-        .iter()
-        .find(|manager| manager.identifier == requested)
-        .cloned()
-        .or_else(|| {
-            managers
-                .iter()
-                .find(|manager| manager.identifier == default_id())
-                .cloned()
-        })
-        .or_else(|| managers.first().cloned())
-        .unwrap_or(FileManager {
+impl FileManager {
+    fn system(label: String, is_system_default: bool) -> Self {
+        Self {
             identifier: SYSTEM_FILE_MANAGER_ID.into(),
-            label: "System folder handler".into(),
+            label,
             command: Vec::new(),
-            is_system_default: true,
+            is_system_default,
             supports_new_window: false,
-        })
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn known(identifier: &str, label: &str, command: &[&str], is_system_default: bool) -> Self {
+        Self {
+            identifier: identifier.into(),
+            label: label.into(),
+            command: command.iter().map(|part| part.to_string()).collect(),
+            is_system_default,
+            supports_new_window: true,
+        }
+    }
 }
 
-pub fn open_mounted_folder(
+/// The chosen file manager, or the default if it is no longer there.
+fn resolve(identifier: &str) -> FileManager {
+    let managers = discover();
+    let find = |wanted: &str| managers.iter().find(|manager| manager.identifier == wanted);
+    let default = managers.iter().find(|manager| manager.is_system_default);
+    find(identifier.trim())
+        .or(default)
+        .cloned()
+        .unwrap_or_else(|| FileManager::system("System folder handler".into(), true))
+}
+
+/// `behavior` is the setting **Open folders**.
+///
+/// Does not check that the folder exists: a mounted remote can find a folder only when the
+/// file manager goes there.
+pub(crate) fn open_mounted_folder(
     path: &Path,
     manager_id: &str,
     behavior: &str,
-    focus: bool,
-) -> Result<(), String> {
-    // A lazy FUSE/WinFsp mount can resolve a leaf directory only when the file
-    // manager traverses it. Do not reject that target based on an eager host
-    // filesystem probe.
-    open_folder_impl(path, manager_id, behavior, focus)
-}
-
-fn open_folder_impl(
-    path: &Path,
-    manager_id: &str,
-    behavior: &str,
-    focus: bool,
 ) -> Result<(), String> {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let manager = resolve(manager_id);
-    if behavior == "file-manager-service"
-        && manager.identifier == SYSTEM_FILE_MANAGER_ID
-        && show_folder_with_file_manager_service(&path)
-    {
-        return Ok(());
-    }
-    if matches!(behavior, "current_desktop" | "existing_window")
-        && open_with_known_file_manager(&path, behavior, focus, &manager)
-    {
-        return Ok(());
-    }
-    if open_with_file_manager(&manager, &path, behavior == "new_window") {
-        return Ok(());
-    }
-    crate::desktop_shell::open_local_path(&path)
-}
-
-fn default_id() -> String {
-    if cfg!(target_os = "windows") {
-        "explorer".into()
-    } else if cfg!(target_os = "macos") {
-        "finder".into()
-    } else {
-        SYSTEM_FILE_MANAGER_ID.into()
-    }
-}
-
-fn expand_command(template: &[String], path: &Path) -> Vec<String> {
-    let mut command = Vec::new();
-    let mut inserted = false;
-    let path_text = path.to_string_lossy().into_owned();
-    for part in template {
-        if matches!(part.as_str(), "%f" | "%F" | "%u" | "%U") {
-            command.push(path_text.clone());
-            inserted = true;
-        } else if part.starts_with('%') {
-            continue;
-        } else {
-            command.push(part.clone());
+    let opened = match behavior {
+        "file-manager-service" => {
+            manager.identifier == SYSTEM_FILE_MANAGER_ID && show_with_file_manager_service(&path)
         }
+        "current_desktop" => {
+            uses_dolphin(&manager)
+                && (open_dolphin_tab(&path, true)
+                    || start(&[
+                        "dolphin".into(),
+                        "--new-window".into(),
+                        path.display().to_string(),
+                    ]))
+        }
+        "existing_window" => uses_dolphin(&manager) && open_dolphin_tab(&path, false),
+        _ => false,
+    };
+    if opened || open_with(&manager, &path, behavior == "new_window") {
+        return Ok(());
     }
-    if !inserted {
-        command.push(path_text);
-    }
-    command
+    open_local_path(&path)
 }
 
-fn new_window_command(identifier: &str, command: Vec<String>) -> Vec<String> {
-    let normalized = identifier.to_ascii_lowercase();
-    if normalized == "explorer" && !command.is_empty() {
-        let mut result = vec![command[0].clone(), "/n,".into()];
-        result.extend(command.into_iter().skip(1));
-        return result;
-    }
-    if !command.is_empty()
-        && (normalized.contains("dolphin")
-            || ["nautilus", "nemo", "thunar", "pcmanfm", "caja"]
-                .iter()
-                .any(|name| normalized.contains(name)))
-        && !command.iter().any(|part| part == "--new-window")
-    {
-        let mut result = vec![command[0].clone(), "--new-window".into()];
-        result.extend(command.into_iter().skip(1));
-        return result;
-    }
-    command
-}
-
-fn open_with_file_manager(manager: &FileManager, path: &Path, new_window: bool) -> bool {
+fn open_with(manager: &FileManager, path: &Path, new_window: bool) -> bool {
     if manager.command.is_empty() {
         return false;
     }
@@ -157,331 +101,275 @@ fn open_with_file_manager(manager: &FileManager, path: &Path, new_window: bool) 
     if new_window && manager.supports_new_window {
         command = new_window_command(&manager.identifier, command);
     }
-    spawn_detached(&command)
+    start(&command)
 }
 
-fn open_with_known_file_manager(
-    path: &Path,
-    behavior: &str,
-    focus: bool,
-    manager: &FileManager,
-) -> bool {
-    let selected = if manager.identifier == SYSTEM_FILE_MANAGER_ID {
-        default_directory_app()
+/// Puts the folder in the place of `%u` and its like, or at the end.
+fn expand_command(template: &[String], path: &Path) -> Vec<String> {
+    let is_place = |part: &str| matches!(part, "%f" | "%F" | "%u" | "%U");
+    let path = path.to_string_lossy().into_owned();
+    let mut command: Vec<String> = template
+        .iter()
+        .filter(|part| is_place(part) || !part.starts_with('%'))
+        .map(|part| {
+            if is_place(part) {
+                path.clone()
+            } else {
+                part.clone()
+            }
+        })
+        .collect();
+    if !template.iter().any(|part| is_place(part)) {
+        command.push(path);
+    }
+    command
+}
+
+/// Adds the option for a new window, if it is known.
+fn new_window_command(identifier: &str, mut command: Vec<String>) -> Vec<String> {
+    let identifier = identifier.to_ascii_lowercase();
+    let option = if identifier == "explorer" {
+        "/n,"
+    } else if ["dolphin", "nautilus", "nemo", "thunar", "pcmanfm", "caja"]
+        .iter()
+        .any(|name| identifier.contains(name))
+    {
+        "--new-window"
     } else {
-        manager.identifier.clone()
+        return command;
+    };
+    if !command.is_empty() && !command.iter().any(|part| part == option) {
+        command.insert(1, option.into());
     }
-    .to_ascii_lowercase();
-    if selected.contains("dolphin") {
-        if behavior == "new_window" {
-            return false;
-        }
-        if open_dolphin_tab(path, behavior == "current_desktop", focus) {
-            return true;
-        }
-        if behavior == "current_desktop" {
-            return spawn_detached(&[
-                "dolphin".into(),
-                "--new-window".into(),
-                path.display().to_string(),
-            ]);
-        }
-    }
-    false
+    command
 }
 
+fn start(command: &[String]) -> bool {
+    let Some((program, arguments)) = command.split_first() else {
+        return false;
+    };
+    start_detached(Command::new(program).args(arguments)).is_ok()
+}
+
+fn output_of(program: &str, arguments: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(arguments).output().ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    output.status.success().then_some(text)
+}
+
+/// The desktop file of the program for folders.
 fn default_directory_app() -> String {
-    Command::new("xdg-mime")
-        .args(["query", "default", "inode/directory"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
+    output_of("xdg-mime", &["query", "default", "inode/directory"])
         .map(|value| value.trim().to_string())
         .unwrap_or_default()
 }
 
-fn show_folder_with_file_manager_service(path: &Path) -> bool {
-    let uri = format!("file://{}", path.display());
-    spawn_detached(&[
+fn uses_dolphin(manager: &FileManager) -> bool {
+    let identifier = if manager.identifier == SYSTEM_FILE_MANAGER_ID {
+        default_directory_app()
+    } else {
+        manager.identifier.clone()
+    };
+    identifier.to_ascii_lowercase().contains("dolphin")
+}
+
+/// The path as an address, in which `#`, `%` and spaces need another form.
+fn file_address(path: &Path) -> String {
+    reqwest::Url::from_file_path(path)
+        .map(String::from)
+        .unwrap_or_else(|()| format!("file://{}", path.display()))
+}
+
+fn show_with_file_manager_service(path: &Path) -> bool {
+    start(&[
         "dbus-send".into(),
         "--session".into(),
         "--type=method_call".into(),
         "--dest=org.freedesktop.FileManager1".into(),
         "/org/freedesktop/FileManager1".into(),
         "org.freedesktop.FileManager1.ShowFolders".into(),
-        format!("array:string:{uri}"),
+        // A comma would start the next folder of the list.
+        format!("array:string:{}", file_address(path).replace(',', "%2C")),
         "string:".into(),
     ])
 }
 
-fn open_dolphin_tab(path: &Path, current_desktop: bool, _focus: bool) -> bool {
-    let uri = format!("file://{}", path.display());
-    let output = Command::new("qdbus")
-        .args(["org.kde.dolphin*"])
-        .output()
-        .ok();
-    let Some(text) = output
-        .filter(|value| value.status.success())
-        .and_then(|value| String::from_utf8(value.stdout).ok())
-    else {
+/// Opens the folder as a tab in a Dolphin window that is already open.
+fn open_dolphin_tab(path: &Path, current_desktop: bool) -> bool {
+    let Some(services) = output_of("qdbus", &["org.kde.dolphin*"]) else {
         return false;
     };
-    for service in text.lines().filter(|line| line.contains("org.kde.dolphin")) {
-        let windows = Command::new("qdbus")
-            .args([
-                service.trim(),
-                "/dolphin",
-                "org.freedesktop.DBus.Introspectable.Introspect",
+    services
+        .lines()
+        .map(str::trim)
+        .filter(|service| service.contains("org.kde.dolphin"))
+        .filter(|service| {
+            let introspect = "org.freedesktop.DBus.Introspectable.Introspect";
+            !current_desktop
+                || output_of("qdbus", &[service, "/dolphin", introspect])
+                    .is_some_and(|text| text.contains("dolphinwindow"))
+        })
+        .any(|service| {
+            start(&[
+                "qdbus".into(),
+                service.into(),
+                "/dolphin/Dolphin_1".into(),
+                "org.kde.dolphin.MainWindow.openDirectories".into(),
+                file_address(path),
+                "false".into(),
             ])
-            .output()
-            .ok()
-            .and_then(|value| String::from_utf8(value.stdout).ok())
-            .unwrap_or_default();
-        if !windows.contains("dolphinwindow") && current_desktop {
-            continue;
-        }
-        let method = "org.kde.dolphin.MainWindow.openDirectories";
-        if spawn_detached(&[
-            "qdbus".into(),
-            service.trim().into(),
-            "/dolphin/Dolphin_1".into(),
-            method.into(),
-            uri.clone(),
-            "false".into(),
-        ]) {
-            return true;
-        }
-    }
-    false
-}
-
-fn spawn_detached(command: &[String]) -> bool {
-    if command.is_empty() {
-        return false;
-    }
-    Command::new(&command[0])
-        .args(&command[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+        })
 }
 
 #[cfg(target_os = "windows")]
-fn windows_file_managers() -> Vec<FileManager> {
-    let mut managers = vec![FileManager {
-        identifier: "explorer".into(),
-        label: "File Explorer".into(),
-        command: vec!["explorer.exe".into()],
-        is_system_default: true,
-        supports_new_window: true,
-    }];
-    for (identifier, label, executable) in [
+pub(crate) fn discover() -> Vec<FileManager> {
+    let mut managers = vec![FileManager::known(
+        "explorer",
+        "File Explorer",
+        &["explorer.exe"],
+        true,
+    )];
+    for (identifier, label, program) in [
         ("files", "Files", "Files.exe"),
         ("directory-opus", "Directory Opus", "dopus.exe"),
         ("total-commander", "Total Commander", "TOTALCMD64.EXE"),
         ("freecommander", "FreeCommander", "FreeCommander.exe"),
     ] {
-        if which(executable).is_some() {
-            managers.push(FileManager {
-                identifier: identifier.into(),
-                label: label.into(),
-                command: vec![executable.into()],
-                is_system_default: false,
-                supports_new_window: true,
-            });
+        if find_program(program).is_some() {
+            managers.push(FileManager::known(identifier, label, &[program], false));
         }
     }
-    managers.push(FileManager {
-        identifier: SYSTEM_FILE_MANAGER_ID.into(),
-        label: "System folder handler".into(),
-        command: Vec::new(),
-        is_system_default: false,
-        supports_new_window: false,
-    });
+    managers.push(FileManager::system("System folder handler".into(), false));
     managers
 }
 
 #[cfg(target_os = "macos")]
-fn macos_file_managers() -> Vec<FileManager> {
-    let mut managers = vec![FileManager {
-        identifier: "finder".into(),
-        label: "Finder".into(),
-        command: vec!["/usr/bin/open".into()],
-        is_system_default: true,
-        supports_new_window: true,
-    }];
-    let roots = [
-        PathBuf::from("/Applications"),
-        dirs_home().join("Applications"),
+pub(crate) fn discover() -> Vec<FileManager> {
+    let open = "/usr/bin/open";
+    let mut managers = vec![FileManager::known("finder", "Finder", &[open], true)];
+    let folders = [
+        Some("/Applications".into()),
+        home_relative(&["Applications"]),
     ];
-    for (identifier, label, app_name) in [
-        ("path-finder", "Path Finder", "Path Finder"),
-        ("forklift", "ForkLift", "ForkLift"),
-        ("commander-one", "Commander One", "Commander One"),
+    for (identifier, name) in [
+        ("path-finder", "Path Finder"),
+        ("forklift", "ForkLift"),
+        ("commander-one", "Commander One"),
     ] {
-        if roots
+        let app = format!("{name}.app");
+        if folders
             .iter()
-            .any(|root| root.join(format!("{app_name}.app")).exists())
+            .flatten()
+            .any(|folder| folder.join(&app).exists())
         {
-            managers.push(FileManager {
-                identifier: identifier.into(),
-                label: label.into(),
-                command: vec!["/usr/bin/open".into(), "-a".into(), app_name.into()],
-                is_system_default: false,
-                supports_new_window: true,
-            });
+            managers.push(FileManager::known(
+                identifier,
+                name,
+                &[open, "-a", name],
+                false,
+            ));
         }
     }
-    managers.push(FileManager {
-        identifier: SYSTEM_FILE_MANAGER_ID.into(),
-        label: "System folder handler".into(),
-        command: Vec::new(),
-        is_system_default: false,
-        supports_new_window: false,
-    });
+    managers.push(FileManager::system("System folder handler".into(), false));
     managers
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn linux_file_managers() -> Vec<FileManager> {
+#[cfg(target_os = "linux")]
+pub(crate) fn discover() -> Vec<FileManager> {
     let default_id = default_directory_app();
-    let mut discovered: Vec<FileManager> = Vec::new();
-    for path in linux_desktop_files() {
-        if let Some(manager) = parse_linux_file_manager(&path, &default_id) {
-            if !discovered
-                .iter()
-                .any(|existing| existing.identifier == manager.identifier)
-            {
-                discovered.push(manager);
-            }
-        }
-    }
-    discovered.sort_by(|left, right| {
-        (
-            left.identifier != default_id,
-            left.label.to_ascii_lowercase(),
-        )
-            .cmp(&(
-                right.identifier != default_id,
-                right.label.to_ascii_lowercase(),
-            ))
-    });
-    let default_label = discovered
+    let mut managers: Vec<FileManager> = desktop_files()
         .iter()
-        .find(|manager| manager.identifier == default_id)
+        .filter_map(|path| parse_desktop_file(path, &default_id))
+        .collect();
+    managers.sort_by_key(|manager| {
+        (
+            !manager.is_system_default,
+            manager.label.to_ascii_lowercase(),
+        )
+    });
+    let default_label = managers
+        .iter()
+        .find(|manager| manager.is_system_default)
         .map(|manager| manager.label.clone())
         .unwrap_or_else(|| desktop_id_label(&default_id));
-    let mut managers = vec![FileManager {
-        identifier: SYSTEM_FILE_MANAGER_ID.into(),
-        label: if default_label.is_empty() {
-            "System default".into()
-        } else {
-            format!("System default ({default_label})")
-        },
-        command: Vec::new(),
-        is_system_default: true,
-        supports_new_window: false,
-    }];
-    managers.extend(discovered);
+    let label = if default_label.is_empty() {
+        "System default".into()
+    } else {
+        format!("System default ({default_label})")
+    };
+    managers.insert(0, FileManager::system(label, true));
     managers
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn linux_desktop_files() -> Vec<PathBuf> {
-    let home = dirs_home();
+/// A file of the user replaces one of the system with the same name.
+#[cfg(target_os = "linux")]
+fn desktop_files() -> Vec<PathBuf> {
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/share"));
+        .or_else(|| home_relative(&[".local/share"]));
     let data_dirs =
         std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
-    let mut files = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for root in std::iter::once(data_home).chain(data_dirs.split(':').map(PathBuf::from)) {
-        let applications = root.join("applications");
-        let Ok(entries) = fs::read_dir(&applications) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|value| value.to_str()) != Some("desktop") {
-                continue;
-            }
-            let identifier = path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default();
-            if seen.insert(identifier.to_string()) {
-                files.push(path);
-            }
-        }
-    }
-    files
+    data_home
+        .into_iter()
+        .chain(data_dirs.split(':').map(PathBuf::from))
+        .filter_map(|folder| std::fs::read_dir(folder.join("applications")).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|value| value == "desktop")
+        })
+        .filter(|entry| seen.insert(entry.file_name()))
+        .map(|entry| entry.path())
+        .collect()
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn parse_linux_file_manager(path: &Path, default_id: &str) -> Option<FileManager> {
-    let text = fs::read_to_string(path).ok()?;
+/// `None` for a program that is not a file manager, is hidden or is not installed.
+#[cfg(target_os = "linux")]
+fn parse_desktop_file(path: &Path, default_id: &str) -> Option<FileManager> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut values = std::collections::HashMap::new();
     let mut in_entry = false;
-    let mut name = String::new();
-    let mut exec = String::new();
-    let mut try_exec = String::new();
-    let mut mime = String::new();
-    let mut categories = String::new();
-    let mut hidden = false;
-    let mut no_display = false;
-    for raw in text.lines() {
-        let line = raw.trim();
+    for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
             in_entry = line == "[Desktop Entry]";
-            continue;
-        }
-        if !in_entry {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            match key {
-                "Name" if name.is_empty() => name = value.to_string(),
-                "Exec" => exec = value.to_string(),
-                "TryExec" => try_exec = value.to_string(),
-                "MimeType" => mime = value.to_string(),
-                "Categories" => categories = value.to_string(),
-                "Hidden" if value.eq_ignore_ascii_case("true") => hidden = true,
-                "NoDisplay" if value.eq_ignore_ascii_case("true") => no_display = true,
-                _ => {}
-            }
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| in_entry) {
+            values.insert(key.trim_end(), value.trim_start());
         }
     }
-    if hidden || no_display || !mime.split(';').any(|item| item == "inode/directory") {
-        return None;
-    }
+    let value = |key: &str| values.get(key).copied().unwrap_or("");
+    let is_true = |key: &str| value(key).eq_ignore_ascii_case("true");
+    let lists = |key: &str, wanted: &str| value(key).split(';').any(|item| item == wanted);
     let identifier = path.file_name()?.to_string_lossy().into_owned();
-    if !categories.split(';').any(|item| item == "FileManager") && identifier != default_id {
+    let is_system_default = identifier == default_id;
+    // Other programs, such as editors, can open folders too.
+    let is_file_manager = lists("Categories", "FileManager") || is_system_default;
+    if is_true("Hidden")
+        || is_true("NoDisplay")
+        || !lists("MimeType", "inode/directory")
+        || !is_file_manager
+        || (!value("TryExec").is_empty() && find_program(value("TryExec")).is_none())
+    {
         return None;
     }
-    if !try_exec.is_empty() && which(&try_exec).is_none() {
-        return None;
-    }
-    let command = split_desktop_exec(&exec);
-    if command.is_empty() || (which(&command[0]).is_none() && !Path::new(&command[0]).exists()) {
-        return None;
-    }
+    let command = split_desktop_exec(value("Exec"));
+    find_program(command.first()?)?;
     Some(FileManager {
-        identifier: identifier.clone(),
-        label: if name.is_empty() {
-            desktop_id_label(&identifier)
-        } else {
-            name
+        label: match value("Name") {
+            "" => desktop_id_label(&identifier),
+            name => name.into(),
         },
+        identifier,
         command,
-        is_system_default: identifier == default_id,
+        is_system_default,
         supports_new_window: true,
     })
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+/// Splits a command at spaces outside quotes.
+#[cfg(target_os = "linux")]
 fn split_desktop_exec(value: &str) -> Vec<String> {
     let mut command = Vec::new();
     let mut word = String::new();
@@ -515,7 +403,8 @@ fn split_desktop_exec(value: &str) -> Vec<String> {
     command
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+/// `org.kde.dolphin.desktop` is `dolphin`.
+#[cfg(target_os = "linux")]
 fn desktop_id_label(identifier: &str) -> String {
     identifier
         .trim_end_matches(".desktop")
@@ -525,35 +414,18 @@ fn desktop_id_label(identifier: &str) -> String {
         .replace(['-', '_'], " ")
 }
 
-#[cfg(not(target_os = "macos"))]
-fn which(name: &str) -> Option<PathBuf> {
-    if name.contains('/') || name.contains('\\') {
-        let path = PathBuf::from(name);
-        return path.exists().then_some(path);
-    }
-    let path_var = std::env::var_os("PATH")?;
-    std::env::split_paths(&path_var).find_map(|root| {
-        let candidate = root.join(name);
-        candidate.is_file().then_some(candidate)
-    })
-}
-
-#[cfg(not(target_os = "windows"))]
-fn dirs_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn expands_desktop_exec_placeholders() {
-        let command = expand_command(&["dolphin".into(), "%f".into()], Path::new("/tmp/cloud"));
-        assert_eq!(command, vec!["dolphin", "/tmp/cloud"]);
+        let expand = |parts: &[&str]| {
+            let template: Vec<String> = parts.iter().map(|part| part.to_string()).collect();
+            expand_command(&template, Path::new("/tmp/cloud"))
+        };
+        assert_eq!(expand(&["dolphin", "%u"]), ["dolphin", "/tmp/cloud"]);
+        assert_eq!(expand(&["nemo", "%i"]), ["nemo", "/tmp/cloud"]);
     }
 
     #[test]
@@ -563,5 +435,40 @@ mod tests {
             vec!["dolphin".into(), "/tmp".into()],
         );
         assert_eq!(command, vec!["dolphin", "--new-window", "/tmp"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_names_survive_as_an_address() {
+        assert_eq!(
+            file_address(Path::new("/a/100% #1")),
+            "file:///a/100%25%20%231"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_file_of_a_file_manager_is_recognized() {
+        let folder = std::env::temp_dir().join(format!("mountlet-desktop-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("test.files.desktop");
+        let entry = |more: &str| {
+            let text = format!("[Desktop Entry]\nName=Files\nExec=sh \"-c x\" %U\nMimeType=inode/directory;\n{more}\n[Desktop Action new]\nName=New\n");
+            std::fs::write(&path, text).unwrap();
+        };
+        entry("Categories=System;FileManager;");
+        let manager = parse_desktop_file(&path, "").unwrap();
+        assert_eq!(manager.identifier, "test.files.desktop");
+        assert_eq!(manager.label, "Files");
+        assert_eq!(manager.command, ["sh", "-c x", "%U"]);
+        assert!(!manager.is_system_default);
+        entry("Categories=Editor;");
+        assert!(parse_desktop_file(&path, "").is_none());
+        assert!(parse_desktop_file(&path, "test.files.desktop").is_some());
+        entry("Categories=FileManager;\nNoDisplay=true");
+        assert!(parse_desktop_file(&path, "").is_none());
+        entry("Categories=FileManager;\nTryExec=no-such-program");
+        assert!(parse_desktop_file(&path, "").is_none());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

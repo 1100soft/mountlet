@@ -8,7 +8,7 @@ use crate::icloud_accounts::{icloud_group, icloud_service, prepare_companions};
 use crate::json_file::{read_json, write_json};
 use crate::mount_settings::{mount_settings, save_remote_order_file};
 use crate::paths::{home_relative, mount_slug};
-use crate::platform;
+use crate::provider_fields;
 use crate::rclone_config::*;
 use crate::rclone_messages::Failure;
 use crate::rclone_process::{find_rclone, output_text};
@@ -67,7 +67,7 @@ fn read_state(rclone: String, config: PathBuf) -> Option<AppState> {
             index,
             Remote {
                 google_group,
-                configured: platform::remote_section_is_configured(&provider, values),
+                configured: provider_fields::remote_section_is_configured(&provider, values),
                 id: id.clone(),
                 name: id_parts(id).0.trim().into(),
                 provider_label: provider_label(id, &provider, values),
@@ -128,7 +128,7 @@ fn provider_label(id: &str, provider: &str, values: &HashMap<String, String>) ->
 /// does not show that the service accepts them. True if the file cannot be read.
 fn remote_is_configured(config: &Path, remote_id: &str, provider: &str) -> bool {
     read_rclone_section(config, remote_id).map_or(true, |values| {
-        platform::remote_section_is_configured(provider, &values)
+        provider_fields::remote_section_is_configured(provider, &values)
     })
 }
 

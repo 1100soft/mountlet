@@ -358,9 +358,7 @@ Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 13 and 17 are fixed.
 11. A remote can reuse the OAuth client of another Google remote, stored by name. After that remote is renamed or
     deleted, creating the missing service of the card fails at every start with "no matching service configuration".
 12. Deleting a remote leaves its offline files and their manifest. A new remote with the same name takes them over. No
-    document says whether this is intended. Decide in M09.
-
-
+    document says whether this is intended. Needs a decision.
 14. A refresh that started before a file change can finish after it. The folder then shows the old state until the next
     check, 30 seconds by default, because a folder has one refresh at a time (`start_refresh` in `folders.rs`).
 15. The search index has one row per path. Google Photos shows `media/all/x.jpg` in several date folders, so the folder
@@ -373,6 +371,10 @@ Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 13 and 17 are fixed.
     error and not the conflicts of other files. The background sync tries that file again every two seconds.
 20. The daemon of a drive writes its errors to a deleted log until the drive is released. The file has no size limit, and
     two had grown to 29 MB. `--log-file-max-size` might help. Not tried: older versions of rclone do not have it.
+21. The license does not tell Macs apart: `machine.rs` reads the white space after the hardware ID, not the ID. Two Macs
+    with the same home folder therefore have the same machine hint. With the real ID, every licensed Mac would count as a
+    new device at its next renewal, so this needs a plan for the server. Found by reading, not seen on a Mac.
+22. The setting **Focus file manager** is stored but nothing reads it. Decide whether to build or remove it.
 
 ## Entry format
 

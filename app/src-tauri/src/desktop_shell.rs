@@ -1,10 +1,10 @@
 //! What Mountlet asks of the desktop: opening files and web pages, the clipboard,
-//! file icons, notifications and file dialogs.
+//! notifications and file dialogs.
 
 #[cfg(target_os = "linux")]
 use crate::app_state::run_on_main_async;
 use crate::app_state::{AppState, Remote};
-use crate::child_process::Command;
+use crate::child_process::{start_detached, Command};
 use crate::google_accounts::{google_account, url_query_value};
 use crate::icloud_accounts::icloud_service;
 use crate::paths::{app_config_path, mountlet_config_dir, mountlet_state_dir};
@@ -38,10 +38,7 @@ fn open_with_desktop(target: &OsStr) -> Result<(), String> {
     let mut command = Command::new("xdg-open");
     #[cfg(not(target_os = "windows"))]
     command.arg(target);
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    start_detached(&mut command)
 }
 
 /// Opens an address from the page. Other schemes could start any program.
@@ -245,24 +242,24 @@ pub(crate) fn desktop_hints() -> platform::DesktopHints {
     platform::desktop_hints()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn list_file_managers() -> Vec<file_managers::FileManager> {
     file_managers::discover()
 }
 
 #[tauri::command]
-pub(crate) fn pick_config_bundle_path(save: bool, suggested: String) -> Option<String> {
-    platform::pick_bundle_path(save, &suggested)
+pub(crate) async fn pick_config_bundle_path(
+    save: bool,
+    suggested: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || platform::pick_bundle_path(save, &suggested))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub(crate) fn show_desktop_notification(title: String, message: String) {
     platform::show_desktop_notification(&title, &message);
-}
-
-#[tauri::command]
-pub(crate) fn file_icon_data_url(name: String, is_dir: bool) -> Option<String> {
-    platform::file_icon_data_url(&name, is_dir)
 }
 
 /// A quote inside would end the quoted part. File names cannot contain one, and an

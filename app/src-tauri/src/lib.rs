@@ -13,14 +13,17 @@ mod config_sync;
 mod desktop_shell;
 mod diagnostics;
 mod file_changes;
+mod file_icons;
 mod file_managers;
 mod folders;
 mod google_accounts;
 mod icloud_accounts;
 mod json_file;
 mod license;
+mod license_files;
 #[cfg(target_os = "linux")]
 mod linux_tray;
+mod machine;
 mod metadata_index;
 mod mount_settings;
 mod mounts;
@@ -49,6 +52,7 @@ mod startup_smoke;
 mod test_samples;
 mod toml_text;
 mod tray;
+mod trial;
 mod window_geometry;
 mod window_placement;
 mod windows;
@@ -188,7 +192,7 @@ pub fn run() {
             sign_in::open_rclone_config_terminal,
             desktop_shell::pick_config_bundle_path,
             desktop_shell::show_desktop_notification,
-            desktop_shell::file_icon_data_url,
+            file_icons::file_icon_data_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Mountlet");

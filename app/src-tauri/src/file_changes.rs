@@ -7,7 +7,6 @@
 use crate::app_state::{append_rclone_log, AppState};
 use crate::folders::EntryRequest;
 use crate::offline_manifest::{has_edits, move_copies, recorded_files, remove_copies};
-use crate::platform::gphotos_album_writable;
 use crate::rclone_messages::Failure;
 use crate::rclone_process::run_rclone;
 use crate::remote_paths::checked_remote_path;
@@ -51,6 +50,13 @@ pub(crate) struct CreateFileRequest {
     remote_id: String,
     path: String,
     contents: String,
+}
+
+/// Google Photos takes files only inside an album.
+fn gphotos_album_writable(path: &str) -> bool {
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    let first = parts.next();
+    first.is_some_and(|part| part.eq_ignore_ascii_case("album")) && parts.next().is_some()
 }
 
 #[derive(Clone, Copy)]
@@ -306,6 +312,15 @@ pub(crate) async fn upload_local_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn google_photos_albums_are_writable_only_inside_album() {
+        assert!(gphotos_album_writable("album/Vacation"));
+        assert!(gphotos_album_writable("/album/Vacation/file.jpg"));
+        assert!(!gphotos_album_writable("album"));
+        assert!(!gphotos_album_writable("media/all/file.jpg"));
+        assert!(!gphotos_album_writable(""));
+    }
 
     #[test]
     fn google_photos_allows_changes_only_in_albums() {

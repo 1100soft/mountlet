@@ -177,18 +177,7 @@ pub(crate) fn create_rclone_config(config: &Path) -> Result<(), String> {
     if config.exists() {
         return Ok(());
     }
-    if let Some(parent) = config.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    // rclone keeps the permissions of a file that it finds, and stores tokens in it.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(config)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    replace_private_file(config, b"")
 }
 
 pub(crate) fn remove_rclone_section(config: &Path, remote_id: &str) -> Result<(), String> {
@@ -234,20 +223,39 @@ pub(crate) fn append_remote_section(
     write_rclone_config_atomic(config, &text)
 }
 
-/// Replaces the file in one step. The new file has the permissions of the old one.
 pub(crate) fn write_rclone_config_atomic(config: &Path, text: &str) -> Result<(), String> {
-    let permissions = fs::metadata(config)
-        .map_err(|error| error.to_string())?
-        .permissions();
-    let temporary = config.with_extension("conf.tmp");
-    let mut file = fs::File::create(&temporary).map_err(|error| error.to_string())?;
-    // Set permissions before writing credentials, not after exposing the data.
-    file.set_permissions(permissions)
+    replace_private_file(config, text.as_bytes())
+}
+
+/// Replaces a file that holds credentials, in one step. It keeps its permissions. A new
+/// file can be read only by this user, also after a change by rclone, which keeps them too.
+pub(crate) fn replace_private_file(path: &Path, contents: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(&temporary)
         .map_err(|error| error.to_string())?;
-    file.write_all(text.as_bytes())
+    let permissions = fs::metadata(path).map(|file| file.permissions()).ok();
+    // The temporary file can be an old one with other permissions.
+    #[cfg(unix)]
+    let permissions =
+        permissions.or_else(|| Some(std::os::unix::fs::PermissionsExt::from_mode(0o600)));
+    // Set them before writing credentials, not after exposing the data.
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)
+            .map_err(|error| error.to_string())?;
+    }
+    file.write_all(contents)
         .map_err(|error| error.to_string())?;
     drop(file);
-    fs::rename(temporary, config).map_err(|error| error.to_string())
+    fs::rename(temporary, path).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -273,7 +281,7 @@ mod tests {
         assert!(values
             .get("token")
             .is_some_and(|value| value.contains("access_token")));
-        assert!(crate::platform::remote_section_is_configured(
+        assert!(crate::provider_fields::remote_section_is_configured(
             "drive", &values
         ));
         let _ = fs::remove_file(path);

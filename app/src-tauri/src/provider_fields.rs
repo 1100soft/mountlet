@@ -1,4 +1,7 @@
-//! Which options of a remote the settings form shows, and which of them are secret.
+//! The options of each provider: which ones the settings form shows, which are secret, and
+//! which must be there to connect.
+
+use std::collections::HashMap;
 
 /// The page gets this in place of a stored secret, and sends it back if the person
 /// did not change the field.
@@ -105,9 +108,48 @@ pub(crate) fn password_rclone_key(key: &str) -> bool {
     )
 }
 
+/// Whether a remote has what it needs to connect. Without it, it is shown as incomplete.
+pub(crate) fn remote_section_is_configured(
+    provider: &str,
+    values: &HashMap<String, String>,
+) -> bool {
+    let get = |key: &str| values.get(key).map_or("", |value| value.trim());
+    let has = |key: &str| !get(key).is_empty();
+    match provider.to_ascii_lowercase().as_str() {
+        "drive" | "gphotos" | "dropbox" | "box" | "pcloud" => {
+            has("token") || has("service_account_file")
+        }
+        "onedrive" => has("token") && has("drive_id") && has("drive_type"),
+        "s3" => {
+            let env_auth = matches!(
+                get("env_auth").to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes" | "on"
+            );
+            has("provider")
+                && (env_auth || (has("access_key_id") && has("secret_access_key")))
+                && (get("provider").eq_ignore_ascii_case("aws") || has("endpoint"))
+        }
+        "webdav" => get("url").starts_with("http://") || get("url").starts_with("https://"),
+        "koofr" => has("provider") && has("user") && has("password"),
+        "protondrive" => (has("username") || has("user")) && (has("password") || has("pass")),
+        "iclouddrive" => has("apple_id") && has("password"),
+        "mega" => has("user") && has("pass"),
+        other => !other.is_empty(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_without_token_is_incomplete() {
+        let mut values = HashMap::new();
+        values.insert("type".into(), "drive".into());
+        assert!(!remote_section_is_configured("drive", &values));
+        values.insert("token".into(), "{}".into());
+        assert!(remote_section_is_configured("drive", &values));
+    }
 
     #[test]
     fn sensitive_tokens_and_application_secrets_are_not_rclone_passwords() {

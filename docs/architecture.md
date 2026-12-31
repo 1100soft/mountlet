@@ -40,7 +40,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `icloud_accounts.rs` ✓ | The same for iCloud, and sharing the Apple session |
 | `sign_in.rs` ✓ | Signing in again, and rclone's setup wizard |
 | `oauth_clients.rs` ✓ | Which OAuth client a remote uses, and changing it |
-| `provider_fields.rs` ✓ | Options that the settings form shows, and which are secret |
+| `provider_fields.rs` ✓ | Options of each provider: shown in the form, secret, or needed to connect |
 | `folders.rs` ✓ | Listing a folder, and refreshing it in the background |
 | `file_changes.rs` ✓ | Creating, renaming, copying, moving, uploading and deleting files of a remote |
 | `metadata_index.rs` ✓ | The search index in SQLite: search, and what a folder held last |
@@ -55,23 +55,27 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `notices.rs` ✓ | Notices from the Mountlet server, and which were seen or deleted |
 | `diagnostics.rs` ✓ | The runtime log, crash detection and problem reports |
 | `browser_memory.rs` ✓ | The last folder of each remote and the selected rows |
-| `desktop_shell.rs` ✓ | Opening files and web pages, the clipboard, file icons and file dialogs |
+| `desktop_shell.rs` ✓ | Opening files and web pages, and the clipboard |
 | `json_file.rs` ✓ | Reading and replacing Mountlet's own JSON files |
 | `redaction.rs` ✓ | Removing secrets from logs and reports |
 | `build_info.rs` ✓ | Version, channel and commit of this build |
-| `main.rs` | Command line options before the app starts |
+| `main.rs` ✓ | Command line options before the app starts |
 | `rclone_messages.rs` ✓ | Why rclone failed (`Failure`), and what a person reads about it |
-| `child_process.rs` | Starting background programs without a console window on Windows |
-| `config_bundle.rs` | Encrypted `.mountlet` export and import |
-| `file_managers.rs` | Finding file managers and opening folders in them |
-| `license.rs` | Trial, activation, renewal and their stored files |
+| `child_process.rs` ✓ | Finding and starting other programs, on Windows without a console window |
+| `config_bundle.rs` ✓ | Encrypted `.mountlet` export and import |
+| `file_icons.rs` ✓ | Icons for file types from the icon themes |
+| `file_managers.rs` ✓ | Finding file managers and opening folders in them |
+| `license.rs` ✓ | License key and token: checking, activation, renewal, devices |
+| `license_files.rs` ✓ | Where the license is stored |
+| `machine.rs` ✓ | Which computer this is, for license and trial |
+| `trial.rs` ✓ | The clock of the free trial, and its copies |
 | `tray.rs` ✓ | What a click on the tray icon and its menu entries do |
 | `linux_tray.rs` ✓ | The icon and its menu on Linux |
 | `native_tray.rs` ✓ | The same on Windows and macOS |
 | `single_instance.rs` ✓ | A second start shows the window of the first |
 | `startup_smoke.rs` ✓ | The startup check of the packages |
-| `platform.rs` | System checks and dialogs: prerequisites, Wayland, sign-in port, notifications, file icons |
-| `work_area.rs` | Usable screen area without panels |
+| `platform.rs` ✓ | What differs between systems: prerequisites, Wayland, sign-in port, terminals, file dialogs, notifications |
+| `work_area.rs` ✓ | Usable screen area without panels |
 | `characterization_tests.rs` ✓ | Exact file formats and popup placement, as tests |
 | `test_samples.rs` ✓ | Remotes and folders for tests |
 

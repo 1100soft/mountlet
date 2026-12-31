@@ -273,12 +273,12 @@ fn parse_wizard_step(output: &str) -> Result<ConfigWizardStep, Failure> {
     Err(Failure::from_rclone(output.trim()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn oauth_port_status() -> platform::OauthPortStatus {
     platform::oauth_port_status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn terminate_oauth_rclone() -> bool {
     platform::oauth_port_status()
         .rclone_pid

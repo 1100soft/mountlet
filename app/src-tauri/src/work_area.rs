@@ -1,3 +1,5 @@
+//! The part of a screen that panels, docks and task bars leave free.
+
 #[cfg(not(target_os = "windows"))]
 use crate::child_process::Command;
 use crate::window_geometry::Area;
@@ -44,7 +46,8 @@ fn gdk_work_area(fallback: Area) -> Option<Area> {
     })
 }
 
-pub fn resolve(fallback: Area) -> Area {
+/// `fallback` is the whole screen, and the result if the system does not say more.
+pub(crate) fn resolve(fallback: Area) -> Area {
     platform_work_area(fallback).map_or(fallback, |area| fallback.intersect(area).unwrap_or(area))
 }
 
@@ -108,6 +111,7 @@ fn platform_work_area(fallback: Area) -> Option<Area> {
     if monitor == 0 || unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
         return None;
     }
+    // Windows counts physical pixels here, and the app those of its zoom factor.
     let native_width = (info.monitor.right - info.monitor.left).max(1) as f64;
     let scale = native_width / fallback.width.max(1.0);
     Some(Area {

@@ -542,7 +542,6 @@ pub(crate) fn open_mounted_folder(request: EntryRequest) -> Result<(), String> {
         &folder,
         &settings.file_manager,
         &settings.open_folder_behavior,
-        settings.focus_file_manager,
     )
 }
 
