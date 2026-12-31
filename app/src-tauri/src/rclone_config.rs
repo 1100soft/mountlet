@@ -6,7 +6,7 @@
 //! It holds credentials. Never log its text or send it to the page.
 
 use crate::child_process::Command;
-use crate::paths::home_relative;
+use crate::paths::{behind_link, home_relative};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
@@ -230,6 +230,7 @@ pub(crate) fn write_rclone_config_atomic(config: &Path, text: &str) -> Result<()
 /// Replaces a file that holds credentials, in one step. It keeps its permissions. A new
 /// file can be read only by this user, also after a change by rclone, which keeps them too.
 pub(crate) fn replace_private_file(path: &Path, contents: &[u8]) -> Result<(), String> {
+    let path = &behind_link(path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }

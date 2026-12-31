@@ -209,10 +209,9 @@ fn sync_file(
 ) -> Result<Option<OfflineConflict>, Failure> {
     let Some(baseline) = baseline.filter(|hash| !hash.is_empty()) else {
         // Nothing to compare with yet. From now on, edits are found.
-        update_baseline(remote_id, path, local)?;
+        update_baseline(remote_id, path, &LocalFile::read(local)?)?;
         return Ok(None);
     };
-    let local_hash = file_sha256(local)?;
     let source = checked_remote_path(remote_id, path)?;
     let cloud = cloud_snapshot(remote_id, path)?;
     if let Some(parent) = cloud.parent() {
@@ -225,9 +224,12 @@ fn sync_file(
         &[source.as_ref(), cloud.as_os_str()],
     )?;
     let cloud_hash = file_sha256(&cloud)?;
-    match (local_hash != baseline, cloud_hash != baseline) {
+    // Only now, because the person can edit the file while the other version arrives.
+    let mut state = LocalFile::read(local)?;
+    match (state.sha256 != baseline, cloud_hash != baseline) {
         (false, true) => {
             fs::copy(&cloud, local).map_err(|error| error.to_string())?;
+            state = LocalFile::read(local)?;
         }
         (true, false) => {
             run_rclone(
@@ -237,7 +239,7 @@ fn sync_file(
                 &[local.as_os_str(), source.as_ref()],
             )?;
         }
-        (true, true) if local_hash != cloud_hash => {
+        (true, true) if state.sha256 != cloud_hash => {
             // The snapshot stays for `resolve_offline_conflict`.
             return Ok(Some(OfflineConflict {
                 remote_id: remote_id.into(),
@@ -250,7 +252,7 @@ fn sync_file(
             let _ = fs::remove_file(&cloud);
         }
     }
-    update_baseline(remote_id, path, local)?;
+    update_baseline(remote_id, path, &state)?;
     Ok(None)
 }
 
@@ -308,6 +310,7 @@ pub(crate) fn resolve(
     if !local.is_file() || !cloud.is_file() {
         return Err("The conflict copies are no longer available".into());
     }
+    let mut state = LocalFile::read(&local)?;
     if let Some(destination) = &upload_to {
         let destination = checked_remote_path(remote_id, destination)?;
         run_rclone(
@@ -318,9 +321,13 @@ pub(crate) fn resolve(
         )?;
     }
     if upload_to.as_ref() != Some(path) {
+        if file_sha256(&local)? != state.sha256 {
+            return Err("The file was edited meanwhile. Choose again.".into());
+        }
         fs::copy(&cloud, &local).map_err(|error| error.to_string())?;
+        state = LocalFile::read(&local)?;
     }
-    update_baseline(remote_id, path, &local)?;
+    update_baseline(remote_id, path, &state)?;
     let _ = fs::remove_file(cloud);
     Ok(())
 }

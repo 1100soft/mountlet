@@ -128,3 +128,14 @@ pub(crate) fn user_path(value: &str) -> Result<PathBuf, String> {
         home.join(path)
     })
 }
+
+/// The file behind a symbolic link, or `path` itself. Replacing the link would leave the
+/// person with two different files.
+pub(crate) fn behind_link(path: &Path) -> PathBuf {
+    if path.is_symlink() {
+        if let Ok(file) = path.canonicalize() {
+            return file;
+        }
+    }
+    path.into()
+}

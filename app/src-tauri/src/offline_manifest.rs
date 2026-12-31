@@ -132,17 +132,19 @@ pub(crate) fn offline_copy(remote_id: &str, path: &str) -> Result<PathBuf, Strin
     local_path(&offline_folder(remote_id)?, path).ok_or_else(|| "Invalid cached path".into())
 }
 
-/// What a record says about the local file.
+/// The state of a local file that a record keeps.
 #[derive(Default)]
-struct LocalFile {
+pub(crate) struct LocalFile {
     size: u64,
     /// Nanoseconds since 1970.
     modified: u64,
-    sha256: String,
+    pub(crate) sha256: String,
 }
 
 impl LocalFile {
-    fn read(path: &Path) -> Result<Self, String> {
+    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+        // The time comes first. An edit while the content is read then has a newer
+        // time and is found by the next check.
         let metadata = path.metadata().map_err(|error| error.to_string())?;
         Ok(Self {
             size: metadata.len(),
@@ -295,15 +297,21 @@ pub(crate) fn record_download(
     })
 }
 
-/// Makes the present content of a file the baseline, after both sides became equal.
-pub(crate) fn update_baseline(remote_id: &str, path: &str, local: &Path) -> Result<(), String> {
-    let state = LocalFile::read(local)?;
+/// Makes `state` the baseline, after both sides had this content.
+///
+/// Read it before a transfer. The person can save the file again during one, and that
+/// edit is not in the cloud.
+pub(crate) fn update_baseline(
+    remote_id: &str,
+    path: &str,
+    state: &LocalFile,
+) -> Result<(), String> {
     edit_manifest(|remotes| {
         let record = remotes
             .get_mut(remote_id)
             .and_then(|records| records.get_mut(path)?.as_object_mut())
             .ok_or("Offline record is missing")?;
-        record.insert("local_sha256".into(), state.sha256.into());
+        record.insert("local_sha256".into(), state.sha256.clone().into());
         record.insert("local_size".into(), state.size.into());
         record.insert("size".into(), state.size.into());
         record.insert("local_mtime_ns".into(), state.modified.into());

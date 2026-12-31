@@ -1,6 +1,7 @@
 //! The small part of TOML that `config.toml` and `mounts.toml` use: one
 //! `key = value` per line, and strings in double quotes.
 
+use crate::paths::behind_link;
 use std::fs;
 use std::path::Path;
 
@@ -33,6 +34,7 @@ pub(crate) fn parse_toml_string(value: &str) -> String {
 
 /// Replaces a settings file in one step, so that a crash never leaves half of it.
 pub(crate) fn replace_settings_file(path: &Path, text: &str) -> Result<(), String> {
+    let path = &behind_link(path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }

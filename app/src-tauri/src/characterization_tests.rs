@@ -455,16 +455,37 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
 
             // A new baseline changes the content fields only.
             fs::write(folder.join("sub/a.txt"), "hello again").unwrap();
-            update_baseline("drive", "docs/sub/a.txt", &folder.join("sub/a.txt")).unwrap();
+            let state = LocalFile::read(&folder.join("sub/a.txt")).unwrap();
+            update_baseline("drive", "docs/sub/a.txt", &state).unwrap();
             let record = &read()["remotes"]["drive"]["docs/sub/a.txt"];
             assert_eq!(record["size"], 11);
             assert_eq!(record["local_size"], 11);
             assert_eq!(record["protected"], true);
             assert_eq!(read()["remotes"]["other"], other);
-            assert!(update_baseline("drive", "unknown", &folder).is_err());
+            assert!(update_baseline("drive", "unknown", &state).is_err());
             assert!(no_temporary_files(manifest.parent().unwrap()));
         },
     );
+}
+
+// Many people keep such files in another folder and link to them.
+#[cfg(unix)]
+#[test]
+fn linked_configuration_files_stay_links() {
+    in_private_home("linked_configuration_files_stay_links", |home| {
+        for name in ["rclone.conf", "config.toml"] {
+            let (link, file) = (home.join(name), home.join("dotfiles").join(name));
+            write(&file, "old");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+        }
+        let (rclone, app) = (home.join("rclone.conf"), home.join("config.toml"));
+        rclone_config::replace_private_file(&rclone, b"new").unwrap();
+        toml_text::replace_settings_file(&app, "new").unwrap();
+        for link in [rclone, app] {
+            assert!(link.is_symlink());
+            assert_eq!(fs::read_to_string(link).unwrap(), "new");
+        }
+    });
 }
 
 fn listed(path: &str, is_dir: bool, size: u64) -> FileEntry {
@@ -602,6 +623,9 @@ case $operation in
     moveto) mkdir -p "$(dirname "$target")"; mv "$source" "$target";;
     purge | deletefile) rm -r "$source";;
 esac
+# What a test lets happen while rclone works.
+[ -f "$HOME/meanwhile" ] && mv "$HOME/meanwhile" "$HOME/ran" && . "$HOME/ran"
+exit 0
 "#,
     );
     fs::set_permissions(&rclone, fs::Permissions::from_mode(0o700)).unwrap();
@@ -666,6 +690,71 @@ fn edits_survive_dragging_and_saving_offline() {
         write(&home.join("cloud/docs/b.txt"), "newer in the cloud");
         save_offline(&rclone, &config, "drive", "docs", true).unwrap();
         assert_eq!(read("b.txt"), "newer in the cloud");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn edits_during_a_sync_are_not_lost() {
+    in_private_home("edits_during_a_sync_are_not_lost", |home| {
+        let rclone = folder_rclone(home);
+        let config = home.join("rclone.conf");
+        let cloud = home.join("cloud/a.txt");
+        let local = home.join("Mountlet/offline/drive/a.txt");
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+        let edit_meanwhile = |text: &str| {
+            write(
+                &home.join("meanwhile"),
+                &format!("printf '{text}' >> '{}'", local.display()),
+            )
+        };
+        let sync = || offline_sync::sync_remote(&rclone, &config, "drive").unwrap();
+        for file in [&cloud, &local] {
+            write(file, "text");
+        }
+        record_download("drive", "a.txt", &local, true, &HashSet::new()).unwrap();
+
+        // During the comparison with an unchanged cloud.
+        edit_meanwhile(" 1");
+        sync();
+        assert_eq!(
+            (read(&cloud), read(&local)),
+            ("text 1".into(), "text 1".into())
+        );
+
+        // During the upload, which is the second start of rclone.
+        append(&local, " 2");
+        write(
+            &home.join("meanwhile"),
+            &format!(
+                "echo \"printf ' 3' >> '{}'\" > \"$HOME/meanwhile\"",
+                local.display()
+            ),
+        );
+        sync();
+        assert_eq!(read(&cloud), "text 1 2");
+        assert_eq!(offline_sync::edited_remotes().unwrap(), ["drive"]);
+        sync();
+        assert_eq!(
+            (read(&cloud), read(&local)),
+            ("text 1 2 3".into(), "text 1 2 3".into())
+        );
+
+        // While a newer version arrives from the cloud.
+        append(&cloud, " cloud");
+        edit_meanwhile(" 4");
+        assert_eq!(sync().conflicts.len(), 1);
+        assert_eq!(read(&local), "text 1 2 3 4");
+
+        // While a conflict is resolved in favor of both versions.
+        let conflict = sync().conflicts.remove(0);
+        edit_meanwhile(" 5");
+        let resolve = |choice| offline_sync::resolve(&rclone, &config, &conflict, choice);
+        assert!(resolve("keep_both").is_err());
+        assert_eq!(read(&local), "text 1 2 3 4 5");
+        resolve("keep_both").unwrap();
+        assert_eq!(read(&local), "text 1 2 3 cloud");
+        assert!(sync().conflicts.is_empty());
     });
 }
 
