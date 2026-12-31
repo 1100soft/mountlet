@@ -10,7 +10,7 @@ import { bounded, element } from "./dom.ts";
 import type { Preferences } from "./model.ts";
 import { render } from "./page.ts";
 import { defaultOAuthClient } from "./remote_auth.ts";
-import { checkRemoteSettingsForm } from "./remote_dialog_smoke.ts";
+import { checkRemoteSettingsForm, formShown } from "./remote_dialog_smoke.ts";
 import { armRemoteHover } from "./remote_hover.ts";
 import { switchService } from "./remote_mount.ts";
 import { remoteState } from "./remote_state.ts";
@@ -61,14 +61,9 @@ async function runChecks(checks: string[]): Promise<void> {
 
 async function checkAddRemoteForm(): Promise<void> {
   const addRemoteResult = openAddRemoteDialog();
-  let addRemoteDialog: HTMLElement | null = null;
-  for (let attempt = 0; attempt < 400 && !addRemoteDialog; attempt += 1) {
-    await new Promise(resolve => window.setTimeout(resolve, 25));
-    addRemoteDialog = document.querySelector<HTMLElement>(".remote-config-dialog");
-  }
-  if (!addRemoteDialog) throw new Error("Add Remote did not open");
+  const addRemoteDialog = await formShown(".remote-config-dialog");
   const row = (label: string): HTMLLabelElement => {
-    const match = Array.from(addRemoteDialog!.querySelectorAll<HTMLLabelElement>("label.settings-row"))
+    const match = Array.from(addRemoteDialog.querySelectorAll<HTMLLabelElement>("label.settings-row"))
       .find(candidate => candidate.querySelector(".settings-label")?.textContent === label);
     if (!match) throw new Error(`Add Remote is missing ${label}`);
     return match;

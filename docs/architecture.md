@@ -96,8 +96,12 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `settings_state.ts` ✓ | The settings that apply now, and which window this page is |
 | `license_state.ts` ✓ | The license, and whether the app is locked |
 | `model.ts` | Shared types and small formatters |
-| `add_remote_dialog.ts` | The form for creating and editing a remote |
-| `google_account_dialog.ts` | The shared settings form for a Google account |
+| `add_remote_dialog.ts` ✓ | The form for adding and changing a remote: choosing the provider, saving |
+| `provider_fields.ts` ✓ | What the form asks for each provider. A new provider or field goes here |
+| `oauth_fields.ts` ✓ | The same for providers with a sign-in in the browser |
+| `form_fields.ts` ✓ | Controls and rows for the forms of remotes |
+| `add_remote_tutorial.ts` ✓ | The tutorial inside the form |
+| `google_account_dialog.ts` ✓ | The settings of a Google account with Drive and Photos |
 | `google_remotes.ts` | Which remotes share one card (Google and iCloud) |
 | `remote_auth.ts` | OAuth client choices, and what to show for an error |
 | `remote_list.ts` ✓ | The cards of the remotes, their order, and moving through them |
@@ -131,7 +135,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `icons.ts` | Provider, action and file icons |
 | `license_startup.ts`, `license_key_paste.ts` | Renewal at launch; pasting a key |
 | `startup_smoke.ts` ✓ | The page's part of the startup smoke |
-| `remote_dialog_smoke.ts` | Dialog checks used by the startup smoke |
+| `remote_dialog_smoke.ts` ✓ | Checks of the forms, used by the startup smoke |
 
 ## Checks
 

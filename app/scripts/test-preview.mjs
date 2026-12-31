@@ -668,6 +668,79 @@ test("the sort menu sorts, and closes on a click beside it", {}, async page => {
   assert.equal(await order(), "gamma,beta,alpha");
 });
 
+// The replies that the forms for remotes need. `saves` holds what was saved or created.
+const forms = () => {
+  const saves = window.saves = [];
+  const fields = { client_id: "", client_secret: "", scope: "drive", team_drive: "", mountlet_google_account: "", config_is_local: "true" };
+  Object.assign(window.fake.replies, {
+    drive_oauth_sources: () => [], oauth_client_availability: () => ({}), ensure_google_pair: ({ remoteId }) => [remoteId],
+    oauth_port_status: () => ({ available: true, owner: "", rclonePid: null }),
+    load_remote_config: () => ({ id: "alpha", alias: "Alpha", provider: "drive", providerLabel: "Drive", mountPath: "", remotePath: "", mountFlags: "", autoMount: null, fields, secretFields: ["client_secret"], oauthClient: "reuse:deleted", googleSharedClient: null }),
+    save_remote_config: ({ request }) => { saves.push(request); return "alpha"; },
+    create_remote: ({ request }) => { saves.push(request); return "beta"; },
+  });
+};
+const fill = (page, label, value) => page.run((name, text) => {
+  const row = [...document.querySelectorAll(".remote-config-dialog .settings-row")].find(item => !item.hidden && item.querySelector(".settings-label")?.textContent === name);
+  const field = row.querySelector("input, select");
+  field.value = text;
+  for (const type of ["input", "change"]) field.dispatchEvent(new Event(type, { bubbles: true }));
+}, label, value);
+const submitForm = page => page.run(() => document.querySelector(".remote-config-dialog .dialog-actions .primary").click());
+
+test("a remote can be renamed after the source of its OAuth client was deleted", { before: forms }, async page => {
+  await page.run(() => window.fake.deliver("tray-command", "remote-action:config:alpha"));
+  await page.shown(".remote-config-dialog", "Alpha settings");
+  await fill(page, "Remote name", "Work");
+  await submitForm(page);
+  await page.called("save_remote_config");
+  const [request] = await page.run(() => window.saves);
+  assert.equal(request.alias, "Work");
+  assert.equal(request.oauthClient, "reuse:deleted");
+  assert.equal(request.fields.scope, "drive");
+});
+
+test("a new Amazon remote does not get the hidden address of another service", { before: forms }, async page => {
+  await page.menu("Mount", "Add remote");
+  await page.shown(".remote-config-dialog", "Add remote");
+  await fill(page, "Provider", "s3");
+  await fill(page, "S3 provider", "Minio");
+  await fill(page, "Endpoint", "http://nas.local:9000");
+  await fill(page, "S3 provider", "AWS");
+  await fill(page, "Remote name", "Archive");
+  await submitForm(page);
+  await page.called("create_remote");
+  const [request] = await page.run(() => window.saves);
+  assert.deepEqual([request.provider, request.fields.provider, request.fields.endpoint], ["s3", "AWS", ""]);
+});
+
+test("a remote that was created while its form closed is shown", { before: forms }, async page => {
+  await page.menu("Mount", "Add remote");
+  await page.shown(".remote-config-dialog", "Add remote");
+  await fill(page, "Provider", "koofr");
+  await fill(page, "Remote name", "New");
+  await page.hold("create_remote:");
+  await submitForm(page);
+  await page.waiting("create_remote:");
+  await page.key("Escape");
+  await page.settle();
+  await page.release("create_remote:");
+  await page.until({ active: "beta" });
+});
+
+test("the form for adding a remote opens once and ends its checks of the port", { before: forms }, async page => {
+  await page.run(() => { for (let count = 0; count < 2; count += 1) document.querySelector("#main-footer .icon-button").click(); });
+  await page.shown(".remote-config-dialog", "Add remote");
+  await page.settle();
+  assert.equal(await page.run(() => document.querySelectorAll(".remote-config-dialog").length), 1);
+  await page.run(() => window.fake.deliver("tray-command", "about"));
+  await page.shown(".modal-dialog h2", "Mountlet");
+  await page.settle();
+  const before = await page.count("oauth_port_status");
+  await pause(1700);
+  assert.equal(await page.count("oauth_port_status"), before);
+});
+
 test("browser window: a delayed remote list does not bring back an older selection", detached, async page => {
   await page.hold("list_remotes:");
   await page.run(() => window.fake.deliver("browser-state", { remoteId: "gamma", path: "" }));

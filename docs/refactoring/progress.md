@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M19.
+**Next step:** M20.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -25,7 +25,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M16 | Verified | The commit that adds `remote_list.ts` |
 | M17 | Verified | The commit that adds `focus.ts` |
 | M18 | Verified | The commit that adds `startup.ts` |
-| M19–M20 | Not started | |
+| M19 | Verified | The commit that adds `provider_fields.ts` |
+| M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -328,6 +329,20 @@ after 15 seconds could lock the app for good with "Checking license…"; the sor
 now an ordinary menu. A failed smoke check now ends the app at once with its reason (tried with a deliberate failure).
 Not yet observed: the start on each desktop with a real license.
 Next: M19.
+
+## M19, verified, 31 December 2026
+
+Changed: the form for remotes (one function of 560 lines) became groups of fields for each provider, which show, load and
+collect themselves. Simple providers are a table. The Google account form uses the same controls.
+Checks: gate passed. **Compare**: the old and the new forms got the same random remotes, choices and edits, 1,500 runs each
+for adding, changing and Google accounts, 31,467 steps. What they show and what they send was equal, after three of the
+fixes below were also made in the old form. 14 inserted faults were all found. Not in the repository.
+Bugs fixed, with scenarios that failed before: a remote could not be saved, or even renamed, after the remote whose OAuth
+client it uses was deleted; a new Amazon remote kept the hidden address of the service chosen before; a remote that was
+created while its form closed did not appear; two quick clicks opened two forms; a replaced form went on checking the OAuth
+port. Without a scenario: the highlight of the tutorial came back after skipping it.
+Not yet observed: adding a real remote.
+Next: M20.
 
 ## Open bugs
 

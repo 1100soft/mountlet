@@ -1,137 +1,211 @@
+// The settings of a Google account that has both Drive and Photos: what the two share, and
+// under "Advanced options" what each has for itself.
+
 import { driveOauthSources, oauthClientAvailability, type RemoteConfigData, type SaveRemoteConfigRequest } from "./backend.ts";
+import { closeOpenDialog, createDialog, showError } from "./dialogs.ts";
+import { element } from "./dom.ts";
+import { changeCheck, checkbox, isOn, selectInput, selectSaved, settingsRow, textButton, textInput, type Choices } from "./form_fields.ts";
 import { actionIcon, providerIcon } from "./icons.ts";
-import { bindScaledSelect, showError, trapModalFocus } from "./dialogs.ts";
-import { googleAccountValue } from "./remote_auth.ts";
+import type { Fields } from "./provider_fields.ts";
+import { googleAccountValue, OAUTH_CLIENT_OPTIONS } from "./remote_auth.ts";
 
-const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text = ""): HTMLElementTagNameMap[K] => {
-  const element = document.createElement(tag); element.textContent = text; return element;
-};
-const input = (value: string, secret = false) => { const field = node("input"); field.className = "settings-input"; field.value = value; field.type = secret ? "password" : "text"; return field; };
-const select = (choices: readonly (readonly [string, string])[], value: string) => {
-  const field = bindScaledSelect(node("select")); field.className = "settings-input"; for (const [key, label] of choices) field.add(new Option(label, key)); field.value = value; return field;
-};
-const row = (label: string, field: HTMLElement) => { const element = node("label"); element.className = "settings-row"; const title = node("span", label); title.className = "settings-label"; element.append(title, field); return element; };
+const SWITCHES = ["read_only", "read_size", "include_archived", "shared_with_me"];
+/** These have a control of their own. */
+const OWN_CONTROLS = ["client_id", "client_secret", "mountlet_google_account", "config_is_local"];
 
-/** One account form. Service-specific credentials and paths stay independent. */
+const serviceName = ({ provider }: RemoteConfigData): string => provider === "drive" ? "Drive" : "Photos";
+const usesCustomClient = ({ oauthClient }: RemoteConfigData): boolean => oauthClient === "custom" || Boolean(oauthClient?.startsWith("reuse:"));
+
+function savedInput(value: string, secret = false): HTMLInputElement {
+  const field = textInput("", secret ? "password" : "text");
+  field.value = value;
+  return field;
+}
+
+function serviceGroup(config: RemoteConfigData): HTMLFieldSetElement {
+  const legend = element("legend");
+  legend.title = serviceName(config);
+  legend.setAttribute("aria-label", legend.title);
+  legend.append(providerIcon(config.provider === "drive" ? "drive" : "gphotos"));
+  const group = element("fieldset");
+  group.append(legend);
+  return group;
+}
+
+/**
+ * The controls of one service. `commonClient` is the client that both use, if they use the
+ * same. `sharedClient` resolves the shared choice for this service.
+ */
+function serviceControls(config: RemoteConfigData, commonClient: string | null, available: boolean, sharedClient: () => string) {
+  const client = selectInput([["", "Shared choice"], ...OAUTH_CLIENT_OPTIONS]);
+  client.dataset.googleServiceClient = config.provider;
+  selectSaved(client, config.oauthClient ?? "rclone", "Saved client");
+  if (config.oauthClient === commonClient) client.value = "";
+  [...client.options].find(option => option.value === "mountlet")!.disabled = !available;
+  const custom = usesCustomClient(config);
+  const id = savedInput(custom ? config.fields.client_id ?? "" : "");
+  const secret = savedInput(custom ? config.fields.client_secret ?? "" : "", true);
+  const customRows = [settingsRow("Client ID", id), settingsRow("Client secret", secret)];
+  const credentials = serviceGroup(config);
+  credentials.append(settingsRow("OAuth client", client), ...customRows);
+
+  const mountPath = savedInput(config.mountPath);
+  const remotePath = savedInput(config.remotePath);
+  const mountFlags = savedInput(config.mountFlags);
+  const options = serviceGroup(config);
+  options.append(settingsRow("Local folder", mountPath), settingsRow("Remote path", remotePath), settingsRow("Mount flags", mountFlags));
+  const others = Object.entries(config.fields).filter(([key]) => !OWN_CONTROLS.includes(key)).map(([key, value]) => {
+    const isSwitch = SWITCHES.includes(key);
+    const field = isSwitch ? checkbox(isOn(value)) : savedInput(value, config.secretFields.includes(key));
+    field.className = "settings-input";
+    options.append(settingsRow(key.replaceAll("_", " "), field));
+    const read = () => isSwitch ? String(field.checked) : field.value;
+    return { key, read, before: read() };
+  });
+
+  const chosenClient = () => client.value || sharedClient();
+  const showClient = () => customRows.forEach(row => { row.hidden = chosenClient() !== "custom"; });
+  client.addEventListener("change", showClient);
+  showClient();
+  return {
+    config, options, credentials, chosenClient,
+    /** The shared choice has changed, and counts for both services. */
+    useShared() { client.value = ""; showClient(); },
+    needsClientId: () => chosenClient() === "custom" && !id.value.trim(),
+    collect() {
+      const fields: Fields = { ...config.fields };
+      for (const { key, read, before } of others) if (read() !== before) fields[key] = read();
+      if (chosenClient() === "custom") {
+        fields.client_id = id.value.trim();
+        fields.client_secret = secret.value;
+        if (!fields.client_id) throw Error(`Enter the ${serviceName(config)} client ID in Advanced options.`);
+      }
+      return { mountPath: mountPath.value, remotePath: remotePath.value, mountFlags: mountFlags.value, fields };
+    },
+  };
+}
+
+/** Resolves to the ID to show afterwards, or to null if nothing was saved. */
 export async function openGoogleAccountDialog(configs: readonly RemoteConfigData[], handlers: {
   save: (requests: SaveRemoteConfigRequest[]) => Promise<string | null>;
   remove: () => Promise<boolean>;
 }): Promise<string | null> {
-  document.querySelector(".modal-layer")?.remove();
   const [availability, sources] = await Promise.all([oauthClientAvailability(), driveOauthSources()]);
+  closeOpenDialog();
   const primary = configs.find(config => config.provider === "drive") ?? configs[0];
-  const choices: Array<readonly [string, string]> = [["mountlet", "Mountlet"], ["rclone", "rclone"], ["custom", "Custom"]];
-  const initial = primary.googleSharedClient ?? (configs.every(config => config.oauthClient === primary.oauthClient) ? primary.oauthClient ?? "rclone" : "saved");
+  const { dialog, actions, show, close } = createDialog("remote-config-dialog google-account-dialog", `${primary.alias} settings`);
+
+  // Null if the services differ and no shared choice was saved.
+  const savedClient = primary.googleSharedClient
+    ?? (configs.every(config => config.oauthClient === primary.oauthClient) ? primary.oauthClient ?? "rclone" : null);
+  const savedReuse = savedClient?.startsWith("reuse:") ? savedClient : null;
   const customSources = sources.filter(source => !configs.some(config => config.id === source.remoteId) && (source.driveCustom || source.photosCustom));
-  const layer = node("div"); layer.className = "modal-layer";
-  const dialog = node("section"); dialog.className = "modal-dialog remote-config-dialog google-account-dialog";
-  dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
-  dialog.append(node("h2", `${primary.alias} settings`));
-  const form = node("form"); form.className = "add-remote-form";
-  const alias = input(primary.alias);
-  const account = input(primary.fields.mountlet_google_account ?? "");
-  const source = select(choices, initial === "saved" || initial.startsWith("reuse:") ? "custom" : initial); source.dataset.googleSharedClient = "true";
-  const reuse = select([["custom", "This account"], ...customSources.map(item => [`reuse:${item.remoteId}`, item.label] as const)], initial.startsWith("reuse:") ? initial : "custom");
+
+  const alias = savedInput(primary.alias);
+  const savedAccount = primary.fields.mountlet_google_account ?? "";
+  const account = savedInput(savedAccount);
+  const client = selectInput(OAUTH_CLIENT_OPTIONS, savedClient === null || savedReuse ? "custom" : savedClient);
+  client.dataset.googleSharedClient = "true";
+  const mountletOption = [...client.options].find(option => option.value === "mountlet")!;
+  mountletOption.disabled = !configs.every(config => availability[config.provider]);
+  if (mountletOption.disabled) mountletOption.text = "Mountlet (unavailable)";
+  const reuse = selectInput([["custom", "This account"], ...customSources.map(source => [`reuse:${source.remoteId}`, source.label] as const)]);
   reuse.dataset.googleCustomSource = "true";
-  if (initial.startsWith("reuse:") && ![...reuse.options].some(option => option.value === initial)) { reuse.add(new Option("Saved custom clients", initial)); reuse.value = initial; }
-  const reuseRow = row("Custom clients", reuse);
-  const sharedChoice = () => source.value === "custom" ? reuse.value : source.value;
-  let clientChanged = false;
-  const mountlet = [...source.options].find(option => option.value === "mountlet")!;
-  mountlet.disabled = !configs.every(config => availability[config.provider]);
-  if (mountlet.disabled) mountlet.text = "Mountlet (unavailable)";
-  const authInitial = configs.every(config => (config.fields.config_is_local ?? "true") === (primary.fields.config_is_local ?? "true")) ? primary.fields.config_is_local ?? "true" : "saved";
-  const auth = select([["saved", "Saved settings"], ["true", "Browser"], ["false", "Paste token"]], authInitial);
-  const auto = select([["", "App default"], ["true", "Enabled"], ["false", "Disabled"]], primary.autoMount === null ? "" : String(primary.autoMount));
-  auto.dataset.googleAutoMount = "true";
-  form.append(row("Remote name", alias), row("Google account", account), row("OAuth client", source), reuseRow, row("Sign in", auth), row("Auto-mount", auto));
-  const notice = node("p", "Google Photos can download only media uploaded through the app's rclone client. Album writes stay inside the album folder."); notice.className = "add-remote-help"; form.append(notice);
-  const advanced = node("details"); advanced.className = "remote-advanced"; advanced.append(node("summary", "Advanced options"));
-  const guidance = node("button"); guidance.type = "button"; guidance.className = "add-remote-help";
-  guidance.addEventListener("click", () => { advanced.open = true; advanced.scrollIntoView({ block: "nearest" }); });
-  form.append(guidance);
-  const controls = configs.map(config => {
-    const serviceGroup = () => {
-      const group = node("fieldset"), legend = node("legend");
-      const label = config.provider === "drive" ? "Drive" : "Photos";
-      legend.setAttribute("aria-label", label); legend.title = label;
-      legend.append(providerIcon(config.provider === "drive" ? "drive" : "gphotos")); group.append(legend); return group;
-    };
-    const section = serviceGroup(), credentials = serviceGroup();
-    const client = select([["", "Shared choice"], ...choices.filter(([value]) => value !== "saved")], "");
-    if (config.oauthClient && ![...client.options].some(option => option.value === config.oauthClient)) client.add(new Option("Saved client", config.oauthClient));
-    if (initial === "saved" || config.oauthClient !== initial) client.value = config.oauthClient ?? "rclone";
-    client.dataset.googleServiceClient = config.provider;
-    const embedded = [...client.options].find(option => option.value === "mountlet")!; embedded.disabled = !availability[config.provider];
-    const hasCustom = config.oauthClient === "custom" || config.oauthClient?.startsWith("reuse:");
-    const id = input(hasCustom ? config.fields.client_id ?? "" : ""); const secret = input(hasCustom ? config.fields.client_secret ?? "" : "", true);
-    const idRow = row("Client ID", id); const secretRow = row("Client secret", secret);
-    const path = input(config.mountPath), remotePath = input(config.remotePath), flags = input(config.mountFlags);
-    credentials.append(row("OAuth client", client), idRow, secretRow);
-    section.append(row("Local folder", path), row("Remote path", remotePath), row("Mount flags", flags));
-    const fields = new Map<string, HTMLInputElement>();
-    for (const [key, value] of Object.entries(config.fields)) {
-      if (["client_id", "client_secret", "mountlet_google_account", "config_is_local"].includes(key)) continue;
-      const field = input(value, config.secretFields.includes(key));
-      if (["read_only", "read_size", "include_archived", "shared_with_me"].includes(key)) { field.type = "checkbox"; field.checked = ["true", "yes", "1", "on"].includes(value.toLowerCase()); }
-      fields.set(key, field); section.append(row(key.replaceAll("_", " "), field));
-    }
-    const initialFields = new Map([...fields].map(([key, field]) => [key, field.type === "checkbox" ? String(field.checked) : field.value]));
-    const effective = () => {
-      if (client.value) return client.value;
-      const shared = sharedChoice();
-      const selected = customSources.find(item => `reuse:${item.remoteId}` === shared);
-      if (selected && !(config.provider === "drive" ? selected.driveCustom : selected.photosCustom)) return "custom";
-      return shared;
-    };
-    const update = () => { idRow.hidden = secretRow.hidden = effective() !== "custom"; };
-    client.addEventListener("change", update);
-    const changeShared = () => { clientChanged = true; client.value = ""; update(); };
-    source.addEventListener("change", changeShared); reuse.addEventListener("change", changeShared); update();
-    advanced.append(section, credentials);
-    return { config, client, id, secret, path, remotePath, flags, auto, fields, initialFields, effective };
-  });
-  const updateCustom = () => {
-    reuseRow.hidden = source.value !== "custom";
-    const missing = controls.filter(control => control.effective() === "custom" && !control.id.value.trim()).map(control => control.config.provider === "drive" ? "Drive" : "Photos");
-    guidance.hidden = source.value !== "custom" || missing.length === 0;
+  if (savedReuse) selectSaved(reuse, savedReuse, "Saved custom clients");
+  const reuseRow = settingsRow("Custom clients", reuse);
+  const signInOf = (config: RemoteConfigData) => config.fields.config_is_local ?? "true";
+  const savedSignIn = configs.every(config => signInOf(config) === signInOf(primary)) ? signInOf(primary) : "saved";
+  const signIn = selectInput([["saved", "Saved settings"], ["true", "Browser"], ["false", "Paste token"]] satisfies Choices, savedSignIn);
+  const autoMount = selectInput([["", "App default"], ["true", "Enabled"], ["false", "Disabled"]], String(primary.autoMount ?? ""));
+  autoMount.dataset.googleAutoMount = "true";
+
+  const sharedChoice = () => client.value === "custom" ? reuse.value : client.value;
+  const services = configs.map(config => serviceControls(config, savedClient, availability[config.provider], () => {
+    const shared = sharedChoice();
+    const source = customSources.find(item => `reuse:${item.remoteId}` === shared);
+    // The other account may have a custom client for only one of the services.
+    return source && !(config.provider === "drive" ? source.driveCustom : source.photosCustom) ? "custom" : shared;
+  }));
+
+  const advanced = element("details", "remote-advanced");
+  advanced.append(element("summary", "", "Advanced options"), ...services.flatMap(service => [service.options, service.credentials]));
+  const guidance = textButton("", () => { advanced.open = true; advanced.scrollIntoView({ block: "nearest" }); }, "add-remote-help");
+  const showGuidance = () => {
+    reuseRow.hidden = client.value !== "custom";
+    const missing = services.filter(service => service.needsClientId()).map(({ config }) => serviceName(config));
+    guidance.hidden = client.value !== "custom" || !missing.length;
     guidance.textContent = `Configure ${missing.join(" and ")} custom client in Advanced options`;
   };
-  source.addEventListener("change", updateCustom); reuse.addEventListener("change", updateCustom); form.addEventListener("input", updateCustom); form.addEventListener("change", updateCustom); updateCustom();
-  form.append(advanced);
-  const actions = node("div"); actions.className = "dialog-actions";
-  const remove = actionIcon("", "Delete"), cancel = actionIcon("", "Cancel"), save = actionIcon("", "Save");
-  remove.classList.add("danger"); save.classList.add("primary"); save.dataset.dialogConfirm = "true";
-  actions.append(remove, cancel, save); dialog.append(form, actions); layer.append(dialog);
-  let finish: (id: string | null) => void = () => undefined; const closed = new Promise<string | null>(resolve => { finish = resolve; });
-  let busy = false;
-  const close = (id: string | null) => { if (!busy) { layer.remove(); finish(id); } };
-  const state = () => JSON.stringify([...form.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")].map(field => field instanceof HTMLInputElement && field.type === "checkbox" ? field.checked : field.value));
-  const baseline = state(); save.disabled = true;
-  const dirty = () => { save.disabled = busy || state() === baseline; };
-  form.addEventListener("input", dirty); form.addEventListener("change", dirty);
-  cancel.addEventListener("click", () => close(null));
-  layer.addEventListener("mousedown", event => { if (event.target === layer) close(null); });
-  layer.addEventListener("keydown", event => { if (event.key === "Escape") close(null); });
-  const submit = async () => {
-    if (busy || save.disabled) return;
-    busy = true; save.disabled = true; remove.disabled = true;
-    try {
-      const requests = controls.map(control => {
-        const { config } = control; const fields = { ...config.fields };
-        for (const [key, field] of control.fields) { const value = field.type === "checkbox" ? String(field.checked) : field.value; if (value !== control.initialFields.get(key)) fields[key] = value; }
-        if (account.value !== (primary.fields.mountlet_google_account ?? "")) fields.mountlet_google_account = googleAccountValue(account.value);
-        if (auth.value !== "saved" && auth.value !== authInitial) fields.config_is_local = auth.value;
-        const oauthClient = control.effective();
-        if (oauthClient === "custom") { fields.client_id = control.id.value.trim(); fields.client_secret = control.secret.value; if (!fields.client_id) throw Error(`Enter the ${config.provider === "drive" ? "Drive" : "Photos"} client ID in Advanced options.`); }
-        return { remoteId: config.id, alias: alias.value === primary.alias ? config.alias : alias.value.trim(), mountPath: control.path.value, remotePath: control.remotePath.value, mountFlags: control.flags.value, autoMount: control.auto.value === "" ? null : control.auto.value === "true", oauthClient, googleSharedClient: !clientChanged && initial === "saved" ? undefined : sharedChoice(), fields } satisfies SaveRemoteConfigRequest;
-      });
-      const id = await handlers.save(requests); busy = false; if (id) close(id);
-    } catch (error) { advanced.open = true; await showError("Google settings", error); }
-    finally { busy = false; remove.disabled = false; dirty(); }
+  let sharedChanged = false;
+  const changeShared = () => {
+    sharedChanged = true;
+    for (const service of services) service.useShared();
   };
-  save.addEventListener("click", () => void submit()); form.addEventListener("submit", event => { event.preventDefault(); void submit(); });
-  remove.addEventListener("click", async () => { if (busy) return; busy = true; try { const removed = await handlers.remove(); busy = false; if (removed) close(null); } catch (error) { await showError("Delete remote", error); } finally { busy = false; dirty(); } });
-  document.body.append(layer); trapModalFocus(layer, dialog, cancel);
-  return closed;
+  client.addEventListener("change", changeShared);
+  reuse.addEventListener("change", changeShared);
+
+  const form = element("form", "add-remote-form");
+  form.append(
+    settingsRow("Remote name", alias), settingsRow("Google account", account), settingsRow("OAuth client", client), reuseRow,
+    settingsRow("Sign in", signIn), settingsRow("Auto-mount", autoMount),
+    element("p", "add-remote-help", "Google Photos can download only media uploaded through the app's rclone client. Album writes stay inside the album folder."),
+    guidance, advanced,
+  );
+
+  const collect = (): SaveRemoteConfigRequest[] => services.map(service => {
+    const { config } = service;
+    const request = service.collect();
+    if (account.value !== savedAccount) request.fields.mountlet_google_account = googleAccountValue(account.value);
+    if (signIn.value !== "saved" && signIn.value !== savedSignIn) request.fields.config_is_local = signIn.value;
+    return {
+      ...request, remoteId: config.id,
+      alias: alias.value === primary.alias ? config.alias : alias.value.trim(),
+      autoMount: autoMount.value === "" ? null : autoMount.value === "true",
+      oauthClient: service.chosenClient(),
+      googleSharedClient: !sharedChanged && savedClient === null ? undefined : sharedChoice(),
+    };
+  });
+
+  const remove = actionIcon("", "Delete");
+  const cancel = actionIcon("", "Cancel");
+  const save = actionIcon("", "Save");
+  remove.classList.add("danger");
+  save.classList.add("primary");
+  save.dataset.dialogConfirm = "true";
+  cancel.dataset.dialogCancel = "true";
+  actions.append(remove, cancel, save);
+  dialog.append(form, actions);
+  const changed = changeCheck(form);
+  let work: Promise<void> | null = null;
+  const update = () => { showGuidance(); save.disabled = Boolean(work) || !changed(); };
+  form.addEventListener("input", update);
+  form.addEventListener("change", update);
+  update();
+
+  let result: string | null = null;
+  /** Runs one thing at a time. The form cannot be closed by its button meanwhile. */
+  const run = (title: string, action: () => Promise<void>) => {
+    if (work) return;
+    save.disabled = remove.disabled = true;
+    work = action().catch(error => showError(title, error)).finally(() => {
+      work = null;
+      remove.disabled = false;
+      update();
+    });
+  };
+  const submit = () => {
+    if (save.disabled) return;
+    run("Google settings", async () => {
+      try { result = await handlers.save(collect()); }
+      catch (error) { advanced.open = true; throw error; }
+      if (result) close();
+    });
+  };
+  save.addEventListener("click", submit);
+  form.addEventListener("submit", event => { event.preventDefault(); submit(); });
+  remove.addEventListener("click", () => run("Delete remote", async () => { if (await handlers.remove()) close(); }));
+  cancel.addEventListener("click", () => { if (!work) close(); });
+  await show(cancel);
+  await work;
+  return result;
 }
