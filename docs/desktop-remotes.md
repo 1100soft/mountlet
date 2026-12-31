@@ -112,8 +112,13 @@ browser status line.
 - Mountlet's own messages are never classified.
 - Shared Google client retirement notices alone produce no toast or status
   error.
-- Port `53682` already-in-use maps to “Sign-in is already open in the browser…”
-  and blocks starting a second concurrent browser auth flow from the UI.
+- rclone waits for the browser without an end, and does not notice an error page
+  or a closed one. The notice therefore has **Cancel sign-in**, quitting ends the
+  wait, and a new sign-in ends one that still waits, also from an earlier run of
+  Mountlet (not on Windows, where the owner of the port is unknown). A canceled
+  sign-in shows no error.
+- Port `53682` in use by another program is reported as such. Mountlet does not
+  end processes that it did not start.
 - Sign-in actions are offered for OAuth providers and `iclouddrive` only.
 - Treat invalid global session and missing `X-APPLE-WEBAUTH-TOKEN` as sign-in
   required. Incorrect verification codes stay non-sign-in actionable messages.

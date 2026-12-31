@@ -190,6 +190,7 @@ pub fn run() {
             desktop_shell::desktop_hints,
             sign_in::oauth_port_status,
             sign_in::terminate_oauth_rclone,
+            sign_in::cancel_browser_sign_in,
             oauth_clients::drive_oauth_sources,
             desktop_shell::list_file_managers,
             sign_in::open_rclone_config_terminal,

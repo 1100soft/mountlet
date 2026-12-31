@@ -32,7 +32,7 @@ pub(crate) struct DesktopHints {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OauthPortStatus {
-    available: bool,
+    pub(crate) available: bool,
     /// The program that uses the port, as the system describes it.
     owner: String,
     pub(crate) rclone_pid: Option<u32>,
@@ -202,6 +202,20 @@ pub(crate) fn terminate_process_id(pid: u32) -> bool {
         Command::new("kill").args(["-TERM", &pid]).status()
     };
     status.is_ok_and(|status| status.success())
+}
+
+/// Whether Mountlet started this rclone. A person who runs `rclone config` in a terminal does
+/// not use these options.
+pub(crate) fn is_mountlet_sign_in(pid: u32) -> bool {
+    output_of(Command::new("ps").args(["-o", "args=", "-p", &pid.to_string()]))
+        .is_some_and(|arguments| is_sign_in_command(&arguments))
+}
+
+fn is_sign_in_command(arguments: &str) -> bool {
+    arguments.contains(" config ")
+        && [" --auto-confirm", " --non-interactive"]
+            .iter()
+            .any(|option| arguments.contains(option))
 }
 
 /// The line of `ss` or `lsof` about the port. Empty if unknown, as on Windows, which has
@@ -463,5 +477,13 @@ mod tests {
         );
         assert_eq!(rclone_pid(r#"users:(("other",pid=4242,fd=8))"#), None);
         assert_eq!(rclone_pid(""), None);
+        let config = "rclone --config /home/a/rclone.conf config";
+        assert!(is_sign_in_command(&format!(
+            "{config} reconnect a: --auto-confirm"
+        )));
+        assert!(is_sign_in_command(&format!(
+            "{config} update a --non-interactive"
+        )));
+        assert!(!is_sign_in_command(&format!("{config} reconnect a:")));
     }
 }

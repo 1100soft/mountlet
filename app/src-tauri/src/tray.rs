@@ -12,6 +12,7 @@ use crate::linux_tray as platform_tray;
 use crate::native_tray as platform_tray;
 use crate::remote_paths::{path_is_mounted, remote_mount_path};
 use crate::remotes::configured_remotes;
+use crate::sign_in::cancel_waiting_sign_in;
 use crate::window_placement::cache_tray_anchor;
 use crate::windows::{show_window_stack, toggle_window_stack};
 use std::time::{Duration, Instant};
@@ -38,6 +39,7 @@ pub(crate) fn quit_app(app: tauri::AppHandle) {
 
 pub(crate) fn quit(app: &tauri::AppHandle) {
     mark_clean_shutdown();
+    cancel_waiting_sign_in(&app.state::<AppState>());
     app.exit(0);
 }
 

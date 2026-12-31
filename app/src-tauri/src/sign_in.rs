@@ -6,6 +6,10 @@
 //!
 //! Both can wait for the person for minutes, and both report a [`Failure`].
 //! rclone's output can hold tokens, so redact what goes to the log.
+//!
+//! rclone waits for the browser without an end, and does not notice when the person closes
+//! the page or the service shows an error there. So the person can cancel, and a new sign-in
+//! ends the one that still waits.
 
 use crate::app_state::{append_rclone_log, AppState};
 use crate::child_process::Command;
@@ -22,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Output;
+use std::time::Duration;
+use tauri::Manager;
 
 /// Signs in to an OAuth service again, with the client that the remote uses.
 #[tauri::command]
@@ -43,6 +49,7 @@ pub(crate) async fn reauthenticate_remote(
             );
         }
         require_mountlet_client(&raw)?;
+        end_waiting_sign_in(&app.state::<AppState>());
         let mut command = Command::new(&rclone);
         command.args(["--config"]).arg(&config).args([
             "config",
@@ -171,6 +178,9 @@ fn config_wizard_output(
     });
     if is_oauth_provider(provider) {
         require_mountlet_client(&raw)?;
+        if let Some(app) = app.as_ref().filter(|_| local) {
+            end_waiting_sign_in(&app.state::<AppState>());
+        }
     }
     // rclone asks one question per call. The limit only stops an endless loop.
     for _ in 0..16 {
@@ -273,6 +283,43 @@ fn parse_wizard_step(output: &str) -> Result<ConfigWizardStep, Failure> {
     Err(Failure::from_rclone(output.trim()))
 }
 
+/// Ends the sign-in that waits for the browser. Its command then fails with
+/// [`FailureKind::SignInCanceled`](crate::rclone_messages::FailureKind).
+#[tauri::command(async)]
+pub(crate) fn cancel_browser_sign_in(state: tauri::State<'_, AppState>) {
+    cancel_waiting_sign_in(&state);
+}
+
+/// False if none was waiting.
+pub(crate) fn cancel_waiting_sign_in(state: &AppState) -> bool {
+    let waiting = state
+        .browser_sign_in
+        .lock()
+        .ok()
+        .and_then(|mut waiting| waiting.take());
+    waiting.is_some_and(platform::terminate_process_id)
+}
+
+/// Frees the port for a new sign-in, also from one that an earlier run of Mountlet left
+/// behind. Leaves other programs alone; rclone then reports the port.
+fn end_waiting_sign_in(state: &AppState) {
+    let canceled = cancel_waiting_sign_in(state);
+    let ended = platform::oauth_port_status()
+        .rclone_pid
+        .filter(|process| platform::is_mountlet_sign_in(*process))
+        .is_some_and(platform::terminate_process_id);
+    if !canceled && !ended {
+        return;
+    }
+    // The port is free a moment after the process has got the signal.
+    for _ in 0..20 {
+        if platform::oauth_port_status().available {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[tauri::command(async)]
 pub(crate) fn oauth_port_status() -> platform::OauthPortStatus {
     platform::oauth_port_status()
@@ -303,6 +350,41 @@ mod tests {
     use crate::rclone_process::find_rclone;
     use std::env;
     use std::fs;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a local rclone executable and the free port 53682"]
+    fn new_sign_in_ends_only_what_mountlet_left_behind() {
+        let path = env::temp_dir().join(format!("mountlet-waiting-{}.conf", std::process::id()));
+        fs::write(&path, "[photos]\ntype = gphotos\n").unwrap();
+        let start = |options: &[&str]| {
+            let child = Command::new("rclone")
+                .args(["--config", path.to_str().unwrap(), "config", "reconnect"])
+                .arg("photos:")
+                .args(options)
+                // In place of a person who answers its questions.
+                .env("RCLONE_AUTO_CONFIRM", "true")
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            while platform::oauth_port_status().rclone_pid != Some(child.id()) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            child
+        };
+        let mut left_behind = start(&["--auto-confirm"]);
+        end_waiting_sign_in(&AppState::default());
+        assert!(platform::oauth_port_status().available);
+        assert!(!left_behind.wait().unwrap().success());
+
+        let mut from_a_terminal = start(&[]);
+        end_waiting_sign_in(&AppState::default());
+        assert!(from_a_terminal.try_wait().unwrap().is_none());
+        from_a_terminal.kill().unwrap();
+        from_a_terminal.wait().unwrap();
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     #[ignore = "requires a local rclone executable; uses isolated paste-mode fixtures only"]

@@ -3,9 +3,9 @@
 //! Always start rclone off the UI thread. A command can take minutes when the
 //! network is slow, and a sign-in lasts until the person finishes it.
 
-use crate::app_state::{CacheState, FileEntry};
+use crate::app_state::{AppState, CacheState, FileEntry};
 use crate::child_process::Command;
-use crate::rclone_messages::{browser_auth_line, Failure};
+use crate::rclone_messages::{browser_auth_line, Failure, FailureKind};
 use serde::Deserialize;
 use std::env;
 use std::ffi::OsStr;
@@ -13,7 +13,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 /// The rclone program: chosen by a variable, bundled with Mountlet, or the one on
 /// the `PATH`, in this order.
@@ -97,28 +97,72 @@ fn prepare_bundled_rclone(source: &Path) -> PathBuf {
 
 /// Runs a command and collects its output.
 ///
-/// Tells the page with `browser-auth-started` as soon as rclone waits for the
-/// browser, so that it can explain what to do. Pass no app to skip that.
+/// As soon as rclone waits for the browser, tells the page with `browser-auth-started` and
+/// stores the process, so that the person can cancel. Pass no app to skip that.
 pub(crate) fn capture_rclone(
-    mut command: std::process::Command,
+    command: std::process::Command,
     app: Option<tauri::AppHandle>,
-) -> Result<Output, String> {
+) -> Result<Output, Failure> {
+    let Some(app) = app else {
+        return Ok(capture(command, |_| ())?.0);
+    };
+    let page = app.clone();
+    let (output, waited) = capture(command, move |process| {
+        store_browser_sign_in(&page.state::<AppState>(), process);
+        let _ = page.emit("browser-auth-started", ());
+    })?;
+    match waited {
+        Some(process) => browser_sign_in_ended(&app.state::<AppState>(), process, output),
+        None => Ok(output),
+    }
+}
+
+fn store_browser_sign_in(state: &AppState, process: u32) {
+    if let Ok(mut waiting) = state.browser_sign_in.lock() {
+        *waiting = Some(process);
+    }
+}
+
+/// Canceling takes the process out of the state before it ends it.
+fn browser_sign_in_ended(
+    state: &AppState,
+    process: u32,
+    output: Output,
+) -> Result<Output, Failure> {
+    let mut waiting = state
+        .browser_sign_in
+        .lock()
+        .map_err(|_| "Sign-in state is unavailable")?;
+    if *waiting == Some(process) {
+        *waiting = None;
+    } else if !output.status.success() {
+        return Err(Failure::Rclone {
+            kind: FailureKind::SignInCanceled,
+            output: output_text(&output),
+        });
+    }
+    Ok(output)
+}
+
+/// Also returns the process, if it has waited for the browser. `on_waiting` gets it as soon as
+/// that begins.
+fn capture(
+    mut command: std::process::Command,
+    on_waiting: impl FnOnce(u32) + Send + 'static,
+) -> Result<(Output, Option<u32>), String> {
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| error.to_string())?;
-    let mut stdout = child.stdout.take().ok_or("Could not read rclone output")?;
+    let process = child.id();
+    let stdout_reader = read_in_background(child.stdout.take());
     let stderr = child.stderr.take().ok_or("Could not read rclone errors")?;
-    let stdout_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-    });
     let stderr_reader = std::thread::spawn(move || {
         let mut reader = BufReader::new(stderr);
         let mut line = String::new();
         let mut bytes = Vec::new();
-        let mut announced = false;
+        let mut on_waiting = Some(on_waiting);
         loop {
             line.clear();
             let count = reader
@@ -127,29 +171,30 @@ pub(crate) fn capture_rclone(
             if count == 0 {
                 break;
             }
-            if !announced && browser_auth_line(&line) {
-                announced = true;
-                if let Some(app) = &app {
-                    let _ = app.emit("browser-auth-started", ());
+            if browser_auth_line(&line) {
+                if let Some(on_waiting) = on_waiting.take() {
+                    on_waiting(process);
                 }
             }
             bytes.extend_from_slice(line.as_bytes());
         }
-        Ok::<Vec<u8>, String>(bytes)
+        let waited = on_waiting.is_none().then_some(process);
+        Ok::<_, String>((bytes, waited))
     });
     let status = child.wait().map_err(|error| error.to_string())?;
     let stdout = stdout_reader
         .join()
         .map_err(|_| "Could not join rclone output reader")?
         .map_err(|error| error.to_string())?;
-    let stderr = stderr_reader
+    let (stderr, waited) = stderr_reader
         .join()
         .map_err(|_| "Could not join rclone error reader")??;
-    Ok(Output {
+    let output = Output {
         status,
         stdout,
         stderr,
-    })
+    };
+    Ok((output, waited))
 }
 
 /// Runs a command that has nothing to return, such as a copy.
@@ -303,6 +348,32 @@ pub(crate) fn obscure_secret(rclone: &str, value: &str) -> Result<String, Failur
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::sign_in::cancel_waiting_sign_in;
+    use std::sync::Arc;
+
+    #[test]
+    fn waiting_sign_in_can_be_canceled() {
+        let state = Arc::new(AppState::default());
+        let sign_in = |script: &str, cancel: bool| {
+            let mut command = Command::new("sh");
+            command.args(["-c", &format!("echo 'Waiting for code...' >&2; {script}")]);
+            let stored = state.clone();
+            let (output, waited) = capture(command, move |process| {
+                store_browser_sign_in(&stored, process);
+                if cancel {
+                    cancel_waiting_sign_in(&stored);
+                }
+            })
+            .unwrap();
+            browser_sign_in_ended(&state, waited.unwrap(), output)
+        };
+        let canceled = sign_in("exec sleep 30", true).unwrap_err();
+        assert_eq!(canceled.kind(), Some(FailureKind::SignInCanceled));
+        // A sign-in that ends by itself reports its own result.
+        assert_eq!(sign_in("exit 2", false).unwrap().status.code(), Some(2));
+        assert!(sign_in("exit 0", false).unwrap().status.success());
+        assert!(state.browser_sign_in.lock().unwrap().is_none());
+    }
 
     #[test]
     fn slow_command_is_stopped_and_large_output_is_complete() {

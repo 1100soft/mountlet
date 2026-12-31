@@ -606,6 +606,11 @@ export async function terminateOauthRclone(): Promise<boolean> {
   return inTauri ? invoke<boolean>("terminate_oauth_rclone") : false;
 }
 
+/** Its command then fails with the kind `signInCanceled`. */
+export async function cancelBrowserSignIn(): Promise<void> {
+  if (inTauri) await invoke("cancel_browser_sign_in");
+}
+
 export async function driveOauthSources(): Promise<DriveOauthSource[]> {
   return inTauri ? invoke<DriveOauthSource[]>("drive_oauth_sources") : [];
 }

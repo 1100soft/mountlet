@@ -26,7 +26,11 @@ pub(crate) enum Failure {
 pub(crate) enum FailureKind {
     SignInRequired,
     WrongVerificationCode,
-    SignInAlreadyOpen,
+    SignInPortBusy,
+    /// By the person, or by starting another sign-in. The page shows nothing.
+    SignInCanceled,
+    SignInRefused,
+    OauthClientRejected,
     BrowserSignInUnsupported,
     ConnectionInterrupted,
     TimedOut,
@@ -58,7 +62,10 @@ impl FailureKind {
         match self {
             Self::SignInRequired => "This remote needs to be signed in.",
             Self::WrongVerificationCode => "That verification code was incorrect. Try signing in again with a new code.",
-            Self::SignInAlreadyOpen => "Sign-in is already open in the browser. Finish that, then try again.",
+            Self::SignInPortBusy => "Another program is using port 53682, which is needed for signing in. Close that program, then try again.",
+            Self::SignInCanceled => "The sign-in was canceled.",
+            Self::SignInRefused => "The sign-in in the browser was canceled or refused. Try again, and allow the access that is asked for.",
+            Self::OauthClientRejected => "The cloud service doesn't accept this remote's OAuth client. Check the client in settings.",
             Self::BrowserSignInUnsupported => "This service doesn't use browser sign-in. Change it from its settings instead.",
             Self::ConnectionInterrupted => "The connection to the cloud service was interrupted. Check your network and try again.",
             Self::TimedOut => "The cloud service took too long to answer. Check your network and try again.",
@@ -109,6 +116,16 @@ const MARKERS: &[(FailureKind, &[&str])] = &[
             "actively refused it",
         ],
     ),
+    // Before the sign-in markers: a new sign-in would use the same client.
+    (
+        FailureKind::OauthClientRejected,
+        &["invalid_client", "unauthorized_client", "deleted_client"],
+    ),
+    // The page of the service sent the browser back without a permission.
+    (
+        FailureKind::SignInRefused,
+        &["no code returned by remote server"],
+    ),
     // The saved session is missing, expired or refused.
     (
         FailureKind::SignInRequired,
@@ -138,11 +155,13 @@ const MARKERS: &[(FailureKind, &[&str])] = &[
             "interaction_required",
             "authentication required",
             "authentication is required",
+            // The person left out a permission, or the service has changed them since.
+            "insufficient authentication scopes",
         ],
     ),
-    // Port 53682 belongs to the sign-in that is still waiting.
+    // Mountlet ends its own waiting sign-ins first, so this is another program.
     (
-        FailureKind::SignInAlreadyOpen,
+        FailureKind::SignInPortBusy,
         &[
             "address already in use",
             "only one usage of each socket address",
@@ -760,8 +779,38 @@ Use "rclone help backends" for a list of supported services.
     }
 
     #[test]
-    fn busy_sign_in_port_names_the_open_sign_in() {
-        assert_eq!(kind(PORT_BUSY), SignInAlreadyOpen);
+    fn busy_sign_in_port_is_named() {
+        assert_eq!(kind(PORT_BUSY), SignInPortBusy);
+    }
+
+    #[test]
+    fn refused_browser_sign_in_is_named() {
+        // Captured, with the answer that a service sends for each reason.
+        for reason in [": access_denied", ": admin_policy_enforced", ""] {
+            let output = PORT_BUSY.replace(
+                "failed to start auth webserver: listen tcp 127.0.0.1:53682: bind: address already in use",
+                &format!("Error: Auth Error\nCode: \"\"\nDescription: No code returned by remote server{reason}\nHelp: "),
+            );
+            assert_eq!(kind(&output), SignInRefused);
+        }
+    }
+
+    #[test]
+    fn rejected_oauth_client_does_not_ask_for_a_new_sign_in() {
+        // Constructed from the error format of rclone's OAuth library.
+        assert_eq!(
+            kind(r#"Error: failed to get token: oauth2: "invalid_client" "Unauthorized""#),
+            OauthClientRejected
+        );
+    }
+
+    #[test]
+    fn missing_permission_needs_a_new_sign_in() {
+        // Observed in the log of a Google Photos drive.
+        assert_eq!(
+            kind("2026/12/30 01:31:37 ERROR : IO error: couldn't list files: Request had insufficient authentication scopes. (403 PERMISSION_DENIED)"),
+            SignInRequired
+        );
     }
 
     #[test]

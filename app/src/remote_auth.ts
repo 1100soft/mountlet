@@ -40,14 +40,19 @@ export interface Failure {
 }
 
 export const SIGN_IN_REQUIRED = "signInRequired";
+const SIGN_IN_CANCELED = "signInCanceled";
 
 function isFailure(error: unknown): error is Failure {
   return typeof error === "object" && error !== null && "kind" in error && "message" in error;
 }
 
+export function isCanceledSignIn(error: unknown): boolean {
+  return isFailure(error) && error.kind === SIGN_IN_CANCELED;
+}
+
 /** What to show for an error, and whether signing in would solve it. */
 export function describeRemoteFailure(error: unknown): { silent: boolean; signIn: boolean; message: string } {
-  if (isFailure(error)) return { silent: false, signIn: error.kind === SIGN_IN_REQUIRED, message: error.message };
+  if (isFailure(error)) return { silent: isCanceledSignIn(error), signIn: error.kind === SIGN_IN_REQUIRED, message: error.message };
   // Mountlet wrote this text itself.
   const message = (error instanceof Error ? error.message : String(error ?? "")).trim();
   return { silent: !message, signIn: false, message };

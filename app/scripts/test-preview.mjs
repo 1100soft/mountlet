@@ -103,6 +103,7 @@ function fakeNative(options) {
       const reply = structuredClone(replies[command]?.(args) ?? null);
       const hold = held.get(key);
       if (hold?.calls) { hold.calls -= 1; await new Promise(release => hold.waiting.push(release)); }
+      if (failures.has(key)) throw structuredClone(failures.get(key)); // Set while the call was held.
       return reply;
     },
   };
@@ -616,6 +617,26 @@ test("a sign-in can start again after another dialog replaced its question", {},
     await page.key("Escape");
     await page.settle();
   }
+});
+
+test("a sign-in that waits for the browser can be canceled", {}, async page => {
+  const signIn = async () => {
+    await page.run(() => document.querySelector('.remote-card[data-remote-id="beta"]').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    await page.press(".context-menu", "Reauthenticate");
+  };
+  await page.hold("reauthenticate_remote:beta");
+  await signIn();
+  await page.waiting("reauthenticate_remote:beta");
+  await page.run(() => window.fake.deliver("browser-auth-started", null));
+  await page.press(".browser-auth-notice", "Cancel sign-in");
+  await page.called("cancel_browser_sign_in");
+  await page.run(() => window.fake.fail("reauthenticate_remote:beta", { kind: "signInCanceled", message: "The sign-in was canceled." }));
+  await page.release("reauthenticate_remote:beta");
+  await page.settle();
+  assert.equal(await page.run(() => document.querySelector(".browser-auth-notice, .owned-dialog, .browser-sign-in-layer")?.className ?? ""), "");
+  await signIn();
+  await page.settle();
+  assert.equal(await page.count("reauthenticate_remote"), 2);
 });
 
 test("the License dialog stops watching the clipboard when it closes", {}, async page => {

@@ -42,6 +42,9 @@ pub(crate) struct AppState {
     pub(crate) window_stack_shown: Mutex<bool>,
     /// Lines for **Show rclone output**. Write with [`append_rclone_log`].
     pub(crate) rclone_log: Mutex<VecDeque<String>>,
+    /// The rclone process that waits for a sign-in in the browser. There can be one, because
+    /// all use the same port.
+    pub(crate) browser_sign_in: Mutex<Option<u32>>,
     /// rclone processes by remote ID. Windows only: elsewhere rclone runs as a
     /// daemon and is stopped through its mount.
     pub(crate) mount_pids: Mutex<HashMap<String, u32>>,

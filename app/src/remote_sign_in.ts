@@ -2,14 +2,15 @@
 //
 // Both windows show the same remotes, so a result is also sent to the other window.
 
-import { configWizardStep, emitRemoteAttention, emitRemoteAuthenticated, ensureGooglePair, loadRemoteConfig, reauthenticateRemote, type RemoteAttention } from "./backend.ts";
+import { cancelBrowserSignIn, configWizardStep, emitRemoteAttention, emitRemoteAuthenticated, ensureGooglePair, loadRemoteConfig, reauthenticateRemote, type RemoteAttention } from "./backend.ts";
 import { refreshFolder } from "./browser_navigation.ts";
 import { applyBrowserFolderView } from "./browser_pane.ts";
 import { browserState } from "./browser_state.ts";
 import { promptWizardOption, showError } from "./dialogs.ts";
 import { element } from "./dom.ts";
+import { textButton } from "./form_fields.ts";
 import { fileListHasFocus } from "./focus.ts";
-import { describeRemoteFailure, SIGN_IN_REQUIRED } from "./remote_auth.ts";
+import { describeRemoteFailure, isCanceledSignIn, SIGN_IN_REQUIRED } from "./remote_auth.ts";
 import { renderRemoteList } from "./remote_list.ts";
 import { cardServices, clearRemoteProblems, reloadRemotes, remoteById, remoteState } from "./remote_state.ts";
 import { isBrowserWindow, preferences } from "./settings_state.ts";
@@ -23,8 +24,14 @@ let browserSignIns = 0;
 /** Says that the sign-in goes on in the web browser, if this window has started it. */
 export function browserSignInStarted(): void {
   if (!browserSignIns || document.querySelector(".browser-auth-notice")) return;
-  const notice = element("div", "browser-auth-notice", "A browser window was opened to sign in. Finish there, then return here.");
+  const notice = element("div", "browser-auth-notice");
   notice.setAttribute("role", "status");
+  const cancel = textButton("Cancel sign-in", () => {
+    cancel.disabled = true;
+    void cancelBrowserSignIn().catch(error => showError("Cancel sign-in", error));
+  });
+  // rclone does not notice when the page shows an error or is closed.
+  notice.append(element("p", "", "A browser window was opened to sign in. Finish there, then return here. If the page shows an error or was closed, cancel here."), cancel);
   document.body.append(notice);
 }
 
@@ -52,7 +59,12 @@ export async function runRemoteConfigWizard(remoteId: string, localAuth?: boolea
   let state = "";
   let result = "";
   for (let count = 0; count < 64; count += 1) {
-    const step = await mayOpenBrowser(() => configWizardStep(remoteId, state, result, localAuth));
+    let step;
+    try { step = await mayOpenBrowser(() => configWizardStep(remoteId, state, result, localAuth)); }
+    catch (error) {
+      if (isCanceledSignIn(error)) return false;
+      throw error;
+    }
     if (step.error) throw step.error;
     if (!step.state) return true;
     state = step.state;
