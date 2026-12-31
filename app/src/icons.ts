@@ -1,4 +1,10 @@
+// The icons of providers, buttons and files.
+//
+// Icons of the app are drawn in one neutral color, which is replaced by the text color of the
+// theme. An image cannot take over the color of the page, so the SVG text is changed.
+
 import { fileIconDataUrl } from "./backend.ts";
+import { element } from "./dom.ts";
 import type { FileEntry, Provider } from "./model.ts";
 
 const providerAssets: Partial<Record<Provider, string>> = {
@@ -8,180 +14,138 @@ const providerAssets: Partial<Record<Provider, string>> = {
   s3: "amazon-s3.svg",
 };
 
+/** By the name of the button. */
 const actionAssets: Record<string, string> = {
-  "App configuration": "ui-config.svg", "Push configuration": "ui-config-push.svg",
-  "Pull configuration": "ui-config-pull.svg", Refresh: "ui-refresh.svg",
-  "Refresh folder": "ui-refresh.svg", "Make all available offline": "ui-save-offline.svg",
-  "Make available offline": "ui-save-offline.svg",
-  "Remove offline copy": "ui-remove-offline.svg", "Remove all offline copies": "ui-remove-offline.svg",
-  "Remove offline files for this remote": "ui-remove-offline.svg", "Clear resolved cache for this remote": "ui-clear-cache.svg",
-  "Remove offline copies": "ui-remove-offline.svg", "Clear resolved cache": "ui-clear-cache.svg",
-  "Clear all cached files": "ui-clear-cache.svg", "Sync all cached files": "ui-sync.svg", "Sort remotes": "ui-reorder.svg",
-  "Sync cached files for this remote": "ui-sync.svg", "Show rclone output": "ui-rclone-output.svg",
-  "Close file browser": "ui-window-close.svg",
-  Notifications: "ui-bell.svg", "Keep window visible": "ui-pin.svg", "Add remote": "ui-add.svg",
-  "Use multiple windows": "ui-layout-multiple.svg", "Use single window": "ui-layout-single.svg",
+  "App configuration": "ui-config.svg", "Push configuration": "ui-config-push.svg", "Pull configuration": "ui-config-pull.svg",
+  "Sync all cached files": "ui-sync.svg", "Sync cached files for this remote": "ui-sync.svg", Sync: "ui-sync.svg",
+  "Save offline": "ui-save-offline.svg",
+  "Remove all offline copies": "ui-remove-offline.svg", "Remove offline files for this remote": "ui-remove-offline.svg",
+  "Remove offline copies": "ui-remove-offline.svg",
+  "Clear all cached files": "ui-clear-cache.svg", "Clear resolved cache for this remote": "ui-clear-cache.svg",
+  "Clear resolved cache": "ui-clear-cache.svg",
+  "Sort remotes": "ui-reorder.svg", Notifications: "ui-bell.svg", "Keep window visible": "ui-pin.svg",
+  "Add remote": "ui-add.svg", "Show rclone output": "ui-rclone-output.svg", "Close file browser": "ui-window-close.svg",
   "Parent folder": "ui-parent.svg", "Remote root": "ui-home.svg", "Open mounted folder": "ui-folder-open.svg",
+  "Refresh folder": "ui-refresh.svg",
   Copy: "ui-copy.svg", Cut: "ui-cut.svg", Paste: "ui-paste.svg", Delete: "ui-delete.svg",
   Save: "ui-save.svg", Cancel: "ui-window-close.svg",
-  Download: "ui-entry-download.svg", "Save offline": "ui-save-offline.svg", Sync: "ui-sync.svg",
 };
 
-export function providerIcon(provider: Provider, providerLabel = ""): HTMLElement {
-  const normalized = providerLabel.toLocaleLowerCase();
-  const variant = provider === "iclouddrive"
-    ? normalized === "icloud photos" ? "icloud-photos.svg"
-      : normalized === "icloud drive" ? "icloud-drive.svg"
-        : undefined
-    : provider === "s3"
-    ? normalized.includes("cloudflare") ? "cloudflare-r2.svg"
-      : normalized.includes("minio") ? "minio.svg"
-      : normalized.includes("wasabi") ? "wasabi.svg"
-      : "amazon-s3.svg"
-    : provider === "webdav"
-      ? normalized.includes("nextcloud") ? "nextcloud.svg"
-        : normalized.includes("owncloud") ? "owncloud.png"
-        : undefined
-      : undefined;
-  const asset = variant ?? providerAssets[provider];
-  if (asset) {
-    const image = document.createElement("img");
-    image.className = "provider-icon";
-    image.src = `/assets/providers/${asset}`;
-    image.alt = providerLabel || provider;
-    image.draggable = false;
-    return image;
+const FILE_ASSETS: ReadonlyArray<readonly [asset: string, extensions: readonly string[]]> = [
+  ["file-image.svg", ["jpg", "jpeg", "png", "gif", "webp", "svg", "heic"]],
+  ["file-audio.svg", ["mp3", "ogg", "wav", "flac", "m4a", "wma"]],
+  ["file-archive.svg", ["zip", "7z", "rar", "tar", "gz", "bz2", "xz"]],
+  ["file-pdf.svg", ["pdf"]],
+];
+
+function image(className: string, alt = ""): HTMLImageElement {
+  const node = element("img", className);
+  node.alt = alt;
+  node.draggable = false;
+  return node;
+}
+
+/** Two iCloud remotes, and services that share a protocol, are told apart by their label. */
+function providerAsset(provider: Provider, providerLabel: string): string | undefined {
+  const label = providerLabel.toLocaleLowerCase();
+  if (provider === "iclouddrive") {
+    if (label === "icloud photos") return "icloud-photos.svg";
+    if (label === "icloud drive") return "icloud-drive.svg";
+  } else if (provider === "s3") {
+    if (label.includes("cloudflare")) return "cloudflare-r2.svg";
+    if (label.includes("minio")) return "minio.svg";
+    if (label.includes("wasabi")) return "wasabi.svg";
+  } else if (provider === "webdav") {
+    if (label.includes("nextcloud")) return "nextcloud.svg";
+    if (label.includes("owncloud")) return "owncloud.png";
   }
-  const icon = document.createElement("span");
-  icon.className = `provider-icon provider-${provider}`;
-  icon.textContent = provider.slice(0, 1).toUpperCase();
+  return providerAssets[provider];
+}
+
+export function providerIcon(provider: Provider, providerLabel = ""): HTMLElement {
+  const asset = providerAsset(provider, providerLabel);
+  if (asset) {
+    const icon = image("provider-icon", providerLabel || provider);
+    icon.src = `/assets/providers/${asset}`;
+    return icon;
+  }
+  const icon = element("span", `provider-icon provider-${provider}`, provider.slice(0, 1).toUpperCase());
   icon.setAttribute("aria-label", provider);
   return icon;
 }
 
+/** An icon button. The label chooses the icon. Without one for it, the symbol is shown. */
 export function actionIcon(symbol: string, label: string): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.className = "icon-button";
+  const button = element("button", "icon-button");
   button.type = "button";
   const asset = actionAssets[label];
-  if (asset) {
-    const icon = document.createElement("img");
-    icon.className = "action-icon";
-    icon.alt = "";
-    icon.draggable = false;
-    paintNeutralIcon(icon, asset);
-    button.append(icon);
-  } else {
-    button.textContent = symbol;
-  }
+  if (asset) button.append(chromeIcon(asset, "action-icon"));
+  else button.textContent = symbol;
   button.title = label;
   button.setAttribute("aria-label", label);
   return button;
 }
 
 export function chromeIcon(asset: string, className: string): HTMLElement {
-  const icon = document.createElement("img");
-  icon.className = className;
-  icon.alt = "";
-  icon.draggable = false;
+  const icon = image(className);
   icon.setAttribute("aria-hidden", "true");
-  paintNeutralIcon(icon, asset);
+  paint(icon, asset);
   return icon;
 }
 
-const NEUTRAL_ICON = /#334155\b/gi;
 const svgCache = new Map<string, string>();
 
-function themeIconColor(): string {
-  return getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#232629";
-}
-
-function tintedSvgUrl(svg: string, color: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.replace(NEUTRAL_ICON, color))}`;
-}
-
-function paintNeutralIcon(image: HTMLImageElement, asset: string): void {
-  image.dataset.neutralAsset = asset;
-  const color = themeIconColor();
+/** Colors the icon for the theme, or completely in `color`. */
+function paint(icon: HTMLImageElement, asset: string, color = ""): void {
+  icon.dataset.tintedAsset = asset;
+  icon.dataset.tint = color;
   const svg = svgCache.get(asset);
   if (svg) {
-    image.src = tintedSvgUrl(svg, color);
+    const tint = color || getComputedStyle(document.documentElement).getPropertyValue("--text").trim() || "#232629";
+    const tinted = svg.replace(color ? /#(?:334155|00ff00)\b/gi : /#334155\b/gi, tint);
+    icon.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(tinted)}`;
     return;
   }
-  image.src = `/assets/${asset}`;
-  void fetch(`/assets/${asset}`).then(response => response.text()).then(text => {
+  icon.src = `/assets/${asset}`;
+  void fetch(icon.src).then(response => response.text()).then(text => {
     svgCache.set(asset, text);
-    if (image.isConnected) image.src = tintedSvgUrl(text, color);
+    paint(icon, asset, color);
   }).catch(() => undefined);
 }
 
-function paintCacheIndicator(image: HTMLImageElement, asset: string, color: string): void {
-  image.dataset.cacheAsset = asset;
-  image.dataset.cacheColor = color;
-  const apply = (svg: string) => {
-    image.src = tintedSvgUrl(svg.replace(/#00ff00\b/gi, color), color);
-  };
-  const svg = svgCache.get(asset);
-  if (svg) { apply(svg); return; }
-  image.src = `/assets/${asset}`;
-  void fetch(`/assets/${asset}`).then(response => response.text()).then(text => {
-    svgCache.set(asset, text);
-    if (image.isConnected) apply(text);
-  }).catch(() => undefined);
-}
-
+/** After a change of the theme. */
 export function refreshTintedIcons(): void {
-  const color = themeIconColor();
-  document.querySelectorAll<HTMLImageElement>("[data-neutral-asset]").forEach(image => {
-    const asset = image.dataset.neutralAsset;
-    const svg = asset ? svgCache.get(asset) : undefined;
-    if (asset && svg) image.src = tintedSvgUrl(svg, color);
-    else if (asset) paintNeutralIcon(image, asset);
-  });
-  document.querySelectorAll<HTMLImageElement>("[data-cache-asset]").forEach(image => {
-    const asset = image.dataset.cacheAsset;
-    const color = image.dataset.cacheColor;
-    if (asset && color) paintCacheIndicator(image, asset, color);
-  });
+  for (const icon of document.querySelectorAll<HTMLImageElement>("[data-tinted-asset]")) paint(icon, icon.dataset.tintedAsset!, icon.dataset.tint);
 }
 
-const nativeIconCache = new Map<string, string | null>();
+/** The desktop's own icon by file name, or null if there is none. */
+const nativeIcons = new Map<string, string | null>();
 
-export function fileIcon(entry: FileEntry): HTMLElement {
-  const extension = entry.name.toLocaleLowerCase().split(".").pop() || "";
-  let asset = "file-document.svg";
-  if (entry.isDir) asset = "file-folder.svg";
-  else if (["jpg", "jpeg", "png", "gif", "webp", "svg", "heic"].includes(extension)) asset = "file-image.svg";
-  else if (["mp3", "ogg", "wav", "flac", "m4a", "wma"].includes(extension)) asset = "file-audio.svg";
-  else if (["zip", "7z", "rar", "tar", "gz", "bz2", "xz"].includes(extension)) asset = "file-archive.svg";
-  else if (extension === "pdf") asset = "file-pdf.svg";
-  const wrapper = document.createElement("span");
-  wrapper.className = `file-icon ${entry.isDir ? "folder" : "document"}`;
-  const image = document.createElement("img");
-  image.className = "file-type-icon";
-  image.src = `/assets/${asset}`;
-  image.alt = "";
-  image.draggable = false;
-  wrapper.append(image);
-  const cacheKey = `${entry.isDir ? "dir" : "file"}:${entry.name}`;
-  const cached = nativeIconCache.get(cacheKey);
-  if (cached) image.src = cached;
-  else if (cached !== null) {
-    void fileIconDataUrl(entry.name, entry.isDir).then(url => {
-      nativeIconCache.set(cacheKey, url);
-      if (url && image.isConnected) image.src = url;
-    }).catch(() => { nativeIconCache.set(cacheKey, null); });
+function fileTypeIcon({ name, isDir }: FileEntry): HTMLImageElement {
+  const extension = name.toLocaleLowerCase().split(".").pop() ?? "";
+  const asset = isDir ? "file-folder.svg" : FILE_ASSETS.find(([, extensions]) => extensions.includes(extension))?.[0] ?? "file-document.svg";
+  const icon = image("file-type-icon");
+  const key = `${isDir ? "dir" : "file"}:${name}`;
+  const native = nativeIcons.get(key);
+  icon.src = native || `/assets/${asset}`;
+  if (native === undefined) {
+    void fileIconDataUrl(name, isDir).catch(() => null).then(url => {
+      nativeIcons.set(key, url);
+      if (url) icon.src = url;
+    });
   }
-  if (entry.cache.offline || entry.cache.cached) {
-    const badge = document.createElement("img");
-    badge.className = `cache-badge ${entry.cache.offline ? "offline" : "cached"}`;
-    badge.alt = entry.cache.offline ? "Available offline" : "Cached local copy";
+  return icon;
+}
+
+/** With a badge for an offline copy (green) or a temporary one (red). */
+export function fileIcon(entry: FileEntry): HTMLElement {
+  const { offline, cached } = entry.cache;
+  const wrapper = element("span", `file-icon ${entry.isDir ? "folder" : "document"}`);
+  wrapper.append(fileTypeIcon(entry));
+  if (offline || cached) {
+    const badge = image(`cache-badge ${offline ? "offline" : "cached"}`, offline ? "Available offline" : "Cached local copy");
     badge.title = badge.alt;
-    paintCacheIndicator(
-      badge,
-      entry.cache.offline ? "ui-save-offline.svg" : "ui-entry-download.svg",
-      entry.cache.offline ? "#00ff00" : "#ff0000",
-    );
+    paint(badge, offline ? "ui-save-offline.svg" : "ui-entry-download.svg", offline ? "#00ff00" : "#ff0000");
     wrapper.append(badge);
   }
   return wrapper;

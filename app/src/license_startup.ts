@@ -1,3 +1,5 @@
+// Apart from `license_gate.ts`, so that a check can run it alone.
+
 import type { LicenseStatus } from "./backend.ts";
 
 /** Expiry of a daily token is not evidence that the saved key is invalid. */

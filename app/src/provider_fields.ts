@@ -126,7 +126,7 @@ const S3_OPTIONS = [
   { label: "Other S3-compatible", provider: "Other", suffix: "S3", endpoint: "https://s3.example.com", region: "us-east-1", extra: {} },
 ] as const;
 
-export interface S3Group extends FieldGroup { bucket(): string; suffix(): string }
+interface S3Group extends FieldGroup { bucket(): string; suffix(): string }
 
 export function s3Group(): S3Group {
   const service = selectInput(S3_OPTIONS.map(option => [option.provider, option.label]));
@@ -209,7 +209,7 @@ function nextcloudUrl(server: string, username: string): string {
   return `${address}/remote.php/dav/files/${encodeURIComponent(username.trim())}/`;
 }
 
-export interface WebdavGroup extends FieldGroup { suffix(): string }
+interface WebdavGroup extends FieldGroup { suffix(): string }
 
 export function webdavGroup(): WebdavGroup {
   const vendor = selectInput(WEBDAV_VENDORS.map(option => [option.vendor, option.label]));

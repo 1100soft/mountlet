@@ -89,21 +89,22 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `window_size.ts` ✓ | Measures the page for the native side, which sets the size of the windows |
 | `appearance.ts` ✓ | Changing, applying and saving theme and zoom |
 | `app_settings.ts` ✓ | Opens settings and shortcuts, and applies what was saved |
-| `backend.ts` | Every command and event. Returns sample data in a plain browser |
+| `backend.ts` ✓ | Every command and event |
+| `sample_data.ts` ✓ | What `backend.ts` returns in a plain browser |
 | `remote_state.ts` ✓ | The list of remotes, which one is chosen, and what is wrong with each |
 | `browser_state.ts` ✓ | What the file browser shows, and the last listing of each folder |
 | `search_state.ts` ✓ | Text and results of the two searches |
 | `settings_state.ts` ✓ | The settings that apply now, and which window this page is |
 | `license_state.ts` ✓ | The license, and whether the app is locked |
-| `model.ts` | Shared types and small formatters |
+| `model.ts` ✓ | Shared types and small formatters |
 | `add_remote_dialog.ts` ✓ | The form for adding and changing a remote: choosing the provider, saving |
 | `provider_fields.ts` ✓ | What the form asks for each provider. A new provider or field goes here |
 | `oauth_fields.ts` ✓ | The same for providers with a sign-in in the browser |
-| `form_fields.ts` ✓ | Controls and rows for the forms of remotes |
+| `form_fields.ts` ✓ | Controls and rows for the forms of remotes and the app settings |
 | `add_remote_tutorial.ts` ✓ | The tutorial inside the form |
 | `google_account_dialog.ts` ✓ | The settings of a Google account with Drive and Photos |
-| `google_remotes.ts` | Which remotes share one card (Google and iCloud) |
-| `remote_auth.ts` | OAuth client choices, and what to show for an error |
+| `google_remotes.ts` ✓ | Which remotes share one card (Google and iCloud) |
+| `remote_auth.ts` ✓ | OAuth client choices, and what to show for an error |
 | `remote_list.ts` ✓ | The cards of the remotes, their order, and moving through them |
 | `remote_mount.ts` ✓ | Mounting and releasing, and the service that a card shows |
 | `remote_sign_in.ts` ✓ | Signing in, rclone's questions, and showing that a remote needs a sign-in |
@@ -121,8 +122,9 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `offline_files.ts` ✓ | Sync of files kept on this device, and conflicts |
 | `sign_in_panel.ts` ✓ | The panel over the files until the user has signed in |
 | `dom.ts` ✓ | Making elements, a time limit for a reply, the short message at the bottom |
-| `dialogs.ts` | Dialog frame, focus trap, confirm and prompt, scaled menus |
-| `settings_dialog.ts`, `shortcuts_dialog.ts` | Their dialogs |
+| `dialogs.ts` ✓ | Dialog frame, focus trap, confirm and prompt |
+| `scaled_select.ts` ✓ | The drop-down list of a select field |
+| `settings_dialog.ts`, `shortcuts_dialog.ts` ✓ | Their dialogs |
 | `license_dialog.ts` ✓ | The key, activation and the devices of a license |
 | `notices.ts` ✓ | Notices from the server: list, single notice, mark on the button, regular check |
 | `config_bundle.ts` ✓ | Export, import and sync of the configuration |
@@ -130,10 +132,10 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `tutorial.ts` ✓ | The hint to add the first remote |
 | `context_menu.ts` ✓ | The menu at the pointer, and its keys |
 | `remote_hover.ts` ✓ | Whether the pointer may choose a remote by being over it |
-| `shortcuts.ts` | The one list of keyboard shortcuts, and matching |
-| `geometry.ts` | Sizes at each zoom step |
-| `icons.ts` | Provider, action and file icons |
-| `license_startup.ts`, `license_key_paste.ts` | Renewal at launch; pasting a key |
+| `shortcuts.ts` ✓ | The one list of keyboard shortcuts, and matching |
+| `geometry.ts` ✓ | Sizes at each zoom step |
+| `icons.ts` ✓ | Provider, action and file icons |
+| `license_startup.ts`, `license_key_paste.ts` ✓ | Renewal at launch; pasting a key |
 | `startup_smoke.ts` ✓ | The page's part of the startup smoke |
 | `remote_dialog_smoke.ts` ✓ | Checks of the forms, used by the startup smoke |
 

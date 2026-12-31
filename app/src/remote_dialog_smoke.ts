@@ -2,7 +2,7 @@
 
 import { openAddRemoteDialog } from "./add_remote_dialog.ts";
 import type { RemoteConfigData, SaveRemoteConfigRequest } from "./backend.ts";
-import { bindScaledSelect } from "./dialogs.ts";
+import { bindScaledSelect } from "./scaled_select.ts";
 import { openGoogleAccountDialog } from "./google_account_dialog.ts";
 
 /** A form first asks the native side for the OAuth clients. */

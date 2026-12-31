@@ -24,7 +24,7 @@ let restoringFocus = false;
 
 const orderIsManual = () => remoteState.sortMode === "manual" && !remoteState.sortReverse;
 
-export function remoteCardElement(remoteId: string): HTMLElement | null {
+function remoteCardElement(remoteId: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`.remote-card[data-remote-id="${CSS.escape(remoteId)}"]`);
 }
 
@@ -212,7 +212,7 @@ export const SORT_ORDERS = [
   ["registration", "Registration time"], ["name", "Name"], ["provider", "Provider"],
   ["size", "Total size, largest first"], ["used", "Used space, largest first"], ["remaining", "Remaining space, lowest first"],
 ] as const;
-export type SortOrder = typeof SORT_ORDERS[number][0];
+type SortOrder = typeof SORT_ORDERS[number][0];
 
 /** Resolves to false if the sizes that this order needs are not known yet. */
 export function sortRemotes(order: SortOrder): boolean {

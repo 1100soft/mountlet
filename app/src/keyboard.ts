@@ -15,7 +15,7 @@ import { isBrowserWindow, isShortcut } from "./settings_state.ts";
 import { browserSide } from "./window_size.ts";
 
 /** The arrow keys point to a pane on the screen, and the browser can be on either side. */
-export const pointsToBrowser = (key: string): boolean => key === (browserSide() === "left" ? "ArrowLeft" : "ArrowRight");
+const pointsToBrowser = (key: string): boolean => key === (browserSide() === "left" ? "ArrowLeft" : "ArrowRight");
 export const pointsToRemotes = (key: string): boolean => key === (browserSide() === "left" ? "ArrowRight" : "ArrowLeft");
 
 /** Opens the menu of the selected file or remote as if by a click on it. */

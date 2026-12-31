@@ -7,7 +7,7 @@ import { checkbox, checkRow, radioPair, selectInput, selectSaved, settingsRow, t
 import { setVisible, type FieldGroup } from "./provider_fields.ts";
 import { defaultOAuthClient, googleAccountValue, OAUTH_CLIENT_OPTIONS, OAUTH_REMOTE_TYPES, updateOAuthClientOptions } from "./remote_auth.ts";
 
-export interface OauthGroup extends FieldGroup {
+interface OauthGroup extends FieldGroup {
   /** The chosen client: `mountlet`, `rclone`, `custom`, or `reuse:<remote ID>`. */
   client: HTMLSelectElement;
   signInHere(): boolean;

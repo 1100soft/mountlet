@@ -8,7 +8,7 @@ import { bindLicenseKeyPaste } from "./license_key_paste.ts";
 import { licenseState } from "./license_state.ts";
 
 /** What a changed license means for the rest of the page. */
-export interface LicenseEffects {
+interface LicenseEffects {
   apply(status: LicenseStatus): void;
   activated(): Promise<void>;
   deactivated(status: LicenseStatus): Promise<void>;
@@ -50,12 +50,15 @@ function copyKeyButton(key: HTMLInputElement): HTMLButtonElement {
   copy.addEventListener("click", async () => { await navigator.clipboard.writeText(key.value.trim()); await update(); });
   copy.addEventListener("focus", () => void update());
   key.addEventListener("input", () => { copy.disabled = !key.value; void update(); });
-  const watch = new AbortController();
-  window.addEventListener("focus", () => void update(), { signal: watch.signal });
-  document.addEventListener("copy", () => window.setTimeout(() => void update(), 50), { signal: watch.signal });
+  const onFocus = () => void update();
+  const onCopy = () => window.setTimeout(onFocus, 50);
+  window.addEventListener("focus", onFocus);
+  document.addEventListener("copy", onCopy);
   const timer = window.setInterval(() => {
-    if (!copy.isConnected) { window.clearInterval(timer); watch.abort(); return; }
-    if (document.hasFocus()) void update();
+    if (copy.isConnected) { if (document.hasFocus()) void update(); return; }
+    window.clearInterval(timer);
+    window.removeEventListener("focus", onFocus);
+    document.removeEventListener("copy", onCopy);
   }, 400);
   void update();
   return copy;
@@ -69,11 +72,10 @@ function field(label: string, control: HTMLElement): HTMLElement {
 
 export async function showLicense(effects: LicenseEffects): Promise<void> {
   closeOpenDialog();
-  const { layer, dialog, actions, show, close } = createDialog("license-dialog", "License");
+  const { layer, dialog, actions, show, closeButton } = createDialog("license-dialog", "License");
   const content = element("div", "license-content");
   content.append(element("p", "dialog-status", "Checking license…"));
-  const done = element("button", "primary", "Close");
-  done.addEventListener("click", close);
+  const done = closeButton();
   actions.append(done);
   dialog.append(content, actions);
   void show(done);

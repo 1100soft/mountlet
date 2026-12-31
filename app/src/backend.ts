@@ -1,52 +1,28 @@
+// Every command of the native side, and every event between it and the two windows.
+//
+// `test-ipc-contract.mjs` compares the names and arguments here with the Rust side. Without
+// the native side (`npm run dev` in a browser), commands do nothing or give sample data.
+
 import type { AppSettings, FileEntry, FolderSnapshot, Notice, Preferences, Remote } from "./model.ts";
 import type { Failure } from "./remote_auth.ts";
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { sampleEntries, sampleRemotes, sampleSettings } from "./sample_data.ts";
+import { invoke } from "@tauri-apps/api/core";
+import * as events from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 const inTauri = "__TAURI_INTERNALS__" in window;
 
-const providers: Array<[Remote["provider"], string, string]> = [
-  ["drive", "EHol", "Drive"], ["gphotos", "EHol", "Google Photos"],
-  ["drive", "EHil", "Drive"], ["dropbox", "EHol", "Dropbox"],
-  ["onedrive", "EHil", "OneDrive"], ["mega", "MEGA Personal", "MEGA"],
-  ["protondrive", "EH Proton", "Proton Drive"], ["pcloud", "Mountlet", "pCloud"],
-  ["iclouddrive", "Personal", "iCloud"], ["iclouddrive", "Photos", "iCloud"],
-];
-
-const browserSelections = new Map<string, number>();
-
-function mockRemotes(): Remote[] {
-  return providers.map(([provider, name, providerLabel], index) => ({
-    id: `${provider}-${index}`,
-    name,
-    provider,
-    providerLabel,
-    mounted: index % 3 !== 1,
-    usedBytes: provider === "gphotos" || provider === "iclouddrive" ? null : (index + 1) * 370_000_000,
-    totalBytes: provider === "gphotos" || provider === "iclouddrive" ? null : 15_000_000_000,
-  }));
+async function listen<T>(event: string, handler: (payload: T) => void): Promise<void> {
+  if (inTauri) await events.listen<T>(event, ({ payload }) => handler(payload));
 }
 
-function mockEntries(remoteId: string, path: string): FileEntry[] {
-  const count = path === "Projects" ? 2500 : 14;
-  return Array.from({ length: count }, (_, index) => {
-    const isDir = path === "" && index < 5;
-    const name = isDir ? ["Archive", "Books", "Medical records", "Projects", "Records"][index] : `Document ${String(index + 1).padStart(4, "0")}.${index % 4 === 0 ? "pdf" : "docx"}`;
-    const entryPath = [path, name].filter(Boolean).join("/");
-    return {
-      id: `${remoteId}:${entryPath}`,
-      remoteId,
-      path: entryPath,
-      name,
-      isDir,
-      size: isDir ? 0 : 4096 + index * 1731,
-      modified: `2026-08-${String(16 - (index % 8)).padStart(2, "0")} ${String(8 + index % 12).padStart(2, "0")}:30`,
-      cache: { cached: index === 6, offline: index === 8, partial: false },
-    };
-  });
+/** To both windows. */
+async function emit(event: string, payload: unknown): Promise<void> {
+  if (inTauri) await events.emit(event, payload);
 }
 
-async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  return tauriInvoke<T>(command, args);
+async function emitTo(window: "main" | "browser", event: string, payload: unknown): Promise<void> {
+  if (inTauri) await events.emitTo(window, event, payload);
 }
 
 export async function startupSmokeEnabled(): Promise<boolean> {
@@ -59,7 +35,7 @@ export async function completeStartupSmoke(checks: readonly string[], failure: s
 }
 
 export async function listRemotes(): Promise<Remote[]> {
-  return inTauri ? invoke<Remote[]>("list_remotes") : mockRemotes();
+  return inTauri ? invoke<Remote[]>("list_remotes") : sampleRemotes();
 }
 
 export async function ensureGooglePair(remoteId: string, companionId?: string): Promise<string[]> {
@@ -153,15 +129,7 @@ export async function loadPreferences(): Promise<Preferences | null> {
 }
 
 export async function loadAppSettings(): Promise<AppSettings> {
-  if (inTauri) return invoke<AppSettings>("load_app_settings");
-  return {
-    mountBase: "", autoMount: false, autoMountDelay: 2, startAtLogin: false,
-    integratedFileEdits: false, fileManager: "", openFolderBehavior: "current_desktop",
-    focusFileManager: true, windowMode: "multiple", theme: "system", zoomSteps: 0,
-    fileListMaxItems: 0, remoteCheckInterval: 30, noticeInfoDisplay: "tray",
-    noticeImportantDisplay: "dialog", noticeCheckInterval: 14400,
-    configSyncRemote: "", configSyncPath: "Mountlet/config.mountlet", shortcuts: {},
-  };
+  return inTauri ? invoke<AppSettings>("load_app_settings") : sampleSettings();
 }
 
 export async function saveAppSettings(settings: AppSettings): Promise<AppSettings> {
@@ -195,7 +163,8 @@ export async function pushConfigSync(password: string): Promise<void> {
 export async function pullConfigSync(password: string): Promise<string> {
   return invoke<string>("pull_config_sync", { password });
 }
-export interface ConfigSyncStatus { localChanged: boolean; remoteChanged: boolean; }
+
+interface ConfigSyncStatus { localChanged: boolean; remoteChanged: boolean; }
 export async function configSyncStatus(): Promise<ConfigSyncStatus> {
   return inTauri ? invoke<ConfigSyncStatus>("config_sync_status") : { localChanged: false, remoteChanged: false };
 }
@@ -241,9 +210,7 @@ export async function searchIndex(query: string, remoteId: string | null, limit:
 
 export async function listFolder(remoteId: string, path: string, cachedOnly = false): Promise<FolderSnapshot> {
   if (inTauri) return invoke<FolderSnapshot>("list_folder", { request: { remoteId, path }, cachedOnly });
-  await Promise.resolve();
-  const key = `${remoteId}:${path}`;
-  return { remoteId, path, revision: 1, selectedIndex: browserSelections.get(key) ?? 0, entries: mockEntries(remoteId, path) };
+  return { remoteId, path, revision: 1, selectedIndex: 0, entries: sampleEntries(remoteId, path) };
 }
 
 export async function invalidateFolder(remoteId: string, path: string): Promise<void> {
@@ -280,10 +247,9 @@ export interface NativeFileDrop {
   clientY: number;
 }
 
-export async function listenNativeFileDrop(handler: (drop: NativeFileDrop) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-  return getCurrentWebviewWindow().onDragDropEvent(event => {
+export async function listenNativeFileDrop(handler: (drop: NativeFileDrop) => void): Promise<void> {
+  if (!inTauri) return;
+  await getCurrentWebviewWindow().onDragDropEvent(event => {
     if (event.payload.type !== "drop") return;
     const scale = window.devicePixelRatio || 1;
     handler({
@@ -326,7 +292,7 @@ export async function reauthenticateRemote(remoteId: string): Promise<void> {
   if (inTauri) await invoke("reauthenticate_remote", { remoteId });
 }
 
-export interface ConfigWizardStep {
+interface ConfigWizardStep {
   state: string;
   option: Record<string, unknown>;
   error: Failure | null;
@@ -430,13 +396,12 @@ export async function dragPreviewIcon(): Promise<string> {
   return inTauri ? invoke<string>("drag_preview_icon") : "";
 }
 
-
 export async function toggleRemoteMount(remoteId: string): Promise<boolean> {
   if (!inTauri) return true;
   return invoke<boolean>("toggle_mount", { remoteId });
 }
 
-export interface WindowLayoutRequest {
+interface WindowLayoutRequest {
   mode: Preferences["mode"];
   selectedIndex: number;
   remoteCount: number;
@@ -465,8 +430,6 @@ export async function applyWindowLayout(request: WindowLayoutRequest): Promise<v
 }
 
 export function rememberSelection(remoteId: string, path: string, index: number, itemPath = ""): void {
-  const key = `${remoteId}:${path}`;
-  browserSelections.set(key, index);
   if (inTauri) void invoke("remember_selection", { request: { remoteId, path }, index, itemPath });
 }
 
@@ -479,7 +442,6 @@ export async function emitBrowserState(remoteId: string, path: string, focus = f
   if (!inTauri) return;
   await invoke("set_browser_window", { enabled: true });
   await invoke("set_browser_state", { remoteId, path });
-  const { emitTo } = await import("@tauri-apps/api/event");
   await emitTo("browser", "browser-state", { remoteId, path, focus });
 }
 
@@ -504,39 +466,24 @@ export async function setWindowPinned(pinned: boolean): Promise<void> {
   if (inTauri) await invoke("set_window_pinned", { pinned });
 }
 
-export async function browserWindowSide(): Promise<"left" | "right"> {
-  if (!inTauri) return "right";
-  return invoke<"left" | "right">("browser_window_side");
-}
-
-export async function listenBrowserState(handler: (value: SharedBrowserState) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<SharedBrowserState>("browser-state", event => handler(event.payload));
+export async function listenBrowserState(handler: (value: SharedBrowserState) => void): Promise<void> {
+  await listen<SharedBrowserState>("browser-state", handler);
 }
 
 export async function requestGoogleService(remoteId: string): Promise<void> {
-  if (!inTauri) return;
-  const { emitTo } = await import("@tauri-apps/api/event");
   await emitTo("main", "google-service", remoteId);
 }
 
-export async function listenBrowserAuthStarted(handler: () => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen("browser-auth-started", () => handler());
+export async function listenBrowserAuthStarted(handler: () => void): Promise<void> {
+  await listen("browser-auth-started", handler);
 }
 
 export async function emitRemoteAuthenticated(remoteIds: string[]): Promise<void> {
-  if (!inTauri) return;
-  const { emit } = await import("@tauri-apps/api/event");
   await emit("remote-authenticated", remoteIds);
 }
 
-export async function listenRemoteAuthenticated(handler: (remoteIds: string[]) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<string[]>("remote-authenticated", event => handler(event.payload));
+export async function listenRemoteAuthenticated(handler: (remoteIds: string[]) => void): Promise<void> {
+  await listen<string[]>("remote-authenticated", handler);
 }
 
 export interface RemoteAttention {
@@ -546,72 +493,50 @@ export interface RemoteAttention {
 }
 
 export async function emitRemoteAttention(attention: RemoteAttention): Promise<void> {
-  if (!inTauri) return;
-  const { emit } = await import("@tauri-apps/api/event");
   await emit("remote-attention", attention);
 }
 
-export async function listenRemoteAttention(handler: (value: RemoteAttention) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<RemoteAttention>("remote-attention", event => handler(event.payload));
+export async function listenRemoteAttention(handler: (value: RemoteAttention) => void): Promise<void> {
+  await listen<RemoteAttention>("remote-attention", handler);
 }
 
-export async function listenGoogleService(handler: (remoteId: string) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<string>("google-service", event => handler(event.payload));
+export async function listenGoogleService(handler: (remoteId: string) => void): Promise<void> {
+  await listen<string>("google-service", handler);
 }
 
 export async function emitUiPreferences(preferences: Preferences): Promise<void> {
-  if (!inTauri) return;
-  const { emitTo } = await import("@tauri-apps/api/event");
   await emitTo("browser", "ui-preferences", preferences);
 }
 
-export async function listenUiPreferences(handler: (value: Preferences) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<Preferences>("ui-preferences", event => handler(event.payload));
+export async function listenUiPreferences(handler: (value: Preferences) => void): Promise<void> {
+  await listen<Preferences>("ui-preferences", handler);
 }
 
-export async function listenNativeLayout(handler: (value: { browserSide: string; browserInnerHeight: number }) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<{ browserSide: string; browserInnerHeight: number }>("native-layout", event => handler(event.payload));
+export async function listenNativeLayout(handler: (value: { browserSide: string; browserInnerHeight: number }) => void): Promise<void> {
+  await listen<{ browserSide: string; browserInnerHeight: number }>("native-layout", handler);
 }
 
-export async function listenTrayAnchor(handler: () => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen("tray-anchor-changed", handler);
+export async function listenTrayAnchor(handler: () => void): Promise<void> {
+  await listen("tray-anchor-changed", handler);
 }
 
-export async function listenRestoreKeyboardFocus(handler: (firstShow: boolean) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<boolean>("restore-keyboard-focus", event => handler(event.payload));
+export async function listenRestoreKeyboardFocus(handler: (firstShow: boolean) => void): Promise<void> {
+  await listen<boolean>("restore-keyboard-focus", handler);
 }
 
-export async function listenTrayCommand(handler: (command: string) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<string>("tray-command", event => handler(event.payload));
+export async function listenTrayCommand(handler: (command: string) => void): Promise<void> {
+  await listen<string>("tray-command", handler);
 }
 
-export async function listenFolderUpdated(handler: (remoteId: string, path: string) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<{ remoteId: string; path: string }>("folder-updated", event => handler(event.payload.remoteId, event.payload.path));
+export async function listenFolderUpdated(handler: (remoteId: string, path: string) => void): Promise<void> {
+  await listen<{ remoteId: string; path: string }>("folder-updated", ({ remoteId, path }) => handler(remoteId, path));
 }
 
-export async function listenRemoteUsageDirty(handler: (remoteId: string) => void): Promise<() => void> {
-  if (!inTauri) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<string>("remote-usage-dirty", event => handler(event.payload));
+export async function listenRemoteUsageDirty(handler: (remoteId: string) => void): Promise<void> {
+  await listen<string>("remote-usage-dirty", handler);
 }
 
-export interface Prerequisite {
+interface Prerequisite {
   key: string;
   label: string;
   ready: boolean;
@@ -626,7 +551,7 @@ export interface DesktopHints {
   systemName: string;
 }
 
-export interface OauthPortStatus {
+interface OauthPortStatus {
   available: boolean;
   owner: string;
   rclonePid: number | null;
@@ -647,8 +572,7 @@ export interface FileManagerOption {
 }
 
 export async function checkPrerequisites(): Promise<Prerequisite[]> {
-  if (!inTauri) return [];
-  return invoke<Prerequisite[]>("check_prerequisites");
+  return inTauri ? invoke<Prerequisite[]>("check_prerequisites") : [{ key: "rclone", label: "rclone", ready: true, detail: "", helpUrl: "" }];
 }
 
 export async function desktopHints(): Promise<DesktopHints> {

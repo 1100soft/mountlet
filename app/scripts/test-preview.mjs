@@ -65,7 +65,7 @@ function fakeNative(options) {
     startup_smoke_enabled: () => false,
     list_remotes: () => remotes,
     load_preferences: () => ({ mode, theme: "light", zoomStep: 0, integratedFileEdits: edits, fileListMaxItems: 0 }),
-    load_app_settings: () => settings,
+    load_app_settings: () => settings, list_file_managers: () => [],
     load_shortcuts: () => ({}),
     load_browser_memory: () => memory,
     persist_browser_memory: ({ memory: next }) => { memory = next; },
@@ -77,7 +77,7 @@ function fakeNative(options) {
     refresh_remote_usage: ({ remoteId }) => ({ ...remotes.find(remote => remote.id === remoteId), usedBytes: 3072 }),
     config_sync_status: () => ({ localChanged: false, remoteChanged: false }),
     notification_history: () => [], poll_notifications: () => [], changed_offline_remotes: () => [],
-    detect_remote_cache_changes: () => [], unreported_crash: () => "", browser_window_side: () => "right",
+    detect_remote_cache_changes: () => [], unreported_crash: () => "",
     get_browser_state: () => browser,
     set_browser_state: ({ remoteId, path }) => { browser = [remoteId, path]; },
     list_folder: ({ request }) => ({ remoteId: request.remoteId, path: request.path, revision: 1, selectedIndex: 0, entries: folder(request.remoteId, request.path) }),
@@ -552,6 +552,26 @@ test("settings that cannot be saved stay open with a message", {}, async page =>
     await page.key("Escape");
     await page.settle();
   }
+});
+
+test("two quick clicks on Save save the settings once", {}, async page => {
+  await page.menu("Config", "Set config sync location");
+  await page.run(() => {
+    const field = document.querySelector(".app-settings-dialog input[type=text]");
+    field.value += "x";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    const save = document.querySelector(".app-settings-dialog [data-dialog-confirm]");
+    save.click();
+    save.click();
+  });
+  await page.settle();
+  assert.equal(await page.count("save_app_settings"), 1);
+});
+
+const plainBrowser = { before: () => { delete window.__TAURI_INTERNALS__; }, ready: { active: "drive-0" } };
+test("the page shows sample data in a plain browser", plainBrowser, async page => {
+  await page.shown(".remote-pane", "Proton");
+  await page.shown(".browser-pane", "Medical records");
 });
 
 test("a menu closes on a click beside it, even after a click on its separator", {}, async page => {

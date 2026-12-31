@@ -1,8 +1,11 @@
+// The data that the pages and the native side exchange, and small functions on it.
+
 export type Provider =
   | "drive" | "gphotos" | "dropbox" | "onedrive" | "mega"
   | "protondrive" | "iclouddrive" | "pcloud" | "box" | "koofr" | "s3" | "webdav";
 
 export interface Remote {
+  /** Remotes with the same group share a card. iCloud Drive and iCloud Photos have one too. */
   googleGroup?: string | null;
   configured?: boolean;
   id: string;
@@ -14,7 +17,7 @@ export interface Remote {
   totalBytes: number | null;
 }
 
-export interface CacheState {
+interface CacheState {
   cached: boolean;
   offline: boolean;
   partial: boolean;
@@ -53,8 +56,8 @@ export interface Notice {
   archived: boolean;
 }
 
-export type WindowMode = "single" | "multiple";
-export type ThemeMode = "system" | "light" | "dark";
+type WindowMode = "single" | "multiple";
+type ThemeMode = "system" | "light" | "dark";
 
 export interface Preferences {
   mode: WindowMode;
@@ -94,11 +97,9 @@ export function formatBytes(value: number): string {
   if (value < 1024) return `${value} B`;
   const units = ["KB", "MB", "GB", "TB"];
   let current = value;
-  for (const unit of units) {
-    current /= 1024;
-    if (current < 1024 || unit === "TB") return `${current.toFixed(1)} ${unit}`;
-  }
-  return `${current.toFixed(1)} TB`;
+  let unit = -1;
+  while (current >= 1024 && unit < units.length - 1) { current /= 1024; unit += 1; }
+  return `${current.toFixed(1)} ${units[unit]}`;
 }
 
 export function parentPath(path: string): string {

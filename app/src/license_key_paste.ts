@@ -1,4 +1,6 @@
-/** Clipboard access must remain available without an active license. */
+// The Paste button of the License dialog. Apart from it, so that a check can run it alone.
+
+/** `readText` must work without an active license. */
 export function bindLicenseKeyPaste(
   key: HTMLInputElement,
   paste: HTMLButtonElement,

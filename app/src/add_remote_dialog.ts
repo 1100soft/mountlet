@@ -10,14 +10,14 @@ import { actionIcon } from "./icons.ts";
 import { oauthGroup } from "./oauth_fields.ts";
 import { accountGroups, isNextcloud, NAME_PLACEHOLDERS, newS3Options, PROVIDERS, s3Group, webdavGroup, type Fields } from "./provider_fields.ts";
 
-export interface AddRemoteResult {
+interface AddRemoteResult {
   remoteId: string;
   provider: string;
   mountAfter: boolean;
   localAuth?: boolean;
 }
 
-export interface AddRemoteDialogOptions {
+interface AddRemoteDialogOptions {
   tutorial?: boolean;
   onTutorialSkip?: () => void;
   edit?: {

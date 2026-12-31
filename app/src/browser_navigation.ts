@@ -65,7 +65,7 @@ export function searchShownRemote(): void {
 }
 
 /** Tells the other window which folder is shown. */
-export async function shareShownFolder(): Promise<void> {
+async function shareShownFolder(): Promise<void> {
   if (isBrowserWindow) await rememberBrowserState(browserState.remoteId, browserState.path);
   else if (preferences.mode === "multiple") await emitBrowserState(browserState.remoteId, browserState.path);
 }

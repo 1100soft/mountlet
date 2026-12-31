@@ -46,9 +46,9 @@ const isOffline = (entry: FileEntry) => entry.cache.offline;
 /** Downloaded to open it, but not kept for offline use. */
 const isOnlyCached = (entry: FileEntry) => entry.cache.cached && !entry.cache.offline;
 
-export const saveOffline = eachSelected(() => true, entry => makeRemoteEntryOffline(entry.remoteId, entry.path, entry.isDir));
-export const removeOfflineCopy = eachSelected(isOffline, entry => removeRemoteEntryOffline(entry.remoteId, entry.path));
-export const clearCachedCopy = eachSelected(isOnlyCached, entry => clearResolvedCache(entry.remoteId, entry.path));
+const saveOffline = eachSelected(() => true, entry => makeRemoteEntryOffline(entry.remoteId, entry.path, entry.isDir));
+const removeOfflineCopy = eachSelected(isOffline, entry => removeRemoteEntryOffline(entry.remoteId, entry.path));
+const clearCachedCopy = eachSelected(isOnlyCached, entry => clearResolvedCache(entry.remoteId, entry.path));
 
 /** Wraps an action that changes files in the cloud. The user can turn those off. */
 const edit = (action: () => void) => () => {

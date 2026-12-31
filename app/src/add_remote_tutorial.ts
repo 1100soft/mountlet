@@ -3,7 +3,7 @@
 import { element } from "./dom.ts";
 import { textButton } from "./form_fields.ts";
 
-export interface TutorialParts {
+interface TutorialParts {
   dialog: HTMLElement;
   provider: HTMLSelectElement;
   name: HTMLInputElement;

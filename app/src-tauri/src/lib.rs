@@ -159,7 +159,6 @@ pub fn run() {
             windows::get_browser_state,
             windows::focus_window,
             windows::set_window_pinned,
-            windows::browser_window_side,
             window_placement::apply_window_layout,
             folders::invalidate_folder,
             file_changes::rename_entry,

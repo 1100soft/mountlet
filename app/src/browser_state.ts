@@ -8,7 +8,7 @@ import type { FolderSnapshot, Remote } from "./model.ts";
 import { remoteById, remoteState } from "./remote_state.ts";
 
 export const fileColumns = [["name", "Name"], ["size", "Size"], ["modified", "Modified"]] as const;
-export type FileSortColumn = typeof fileColumns[number][0];
+type FileSortColumn = typeof fileColumns[number][0];
 
 export const browserState = {
   /** ID of the remote that is shown. During a preview it is not the active one. */

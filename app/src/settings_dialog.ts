@@ -1,201 +1,170 @@
-import type { AppSettings, Remote } from "./model.ts";
+// The App settings dialog. It only edits: `app_settings.ts` saves and applies the result.
+
 import type { FileManagerOption } from "./backend.ts";
-import { bindScaledSelect, showError, trapModalFocus } from "./dialogs.ts";
+import { closeOpenDialog, createDialog, showError } from "./dialogs.ts";
 import { element } from "./dom.ts";
+import { checkbox, checkRow, radioPair, selectInput, selectSaved, settingsRow, textInput, type Choices } from "./form_fields.ts";
+import type { AppSettings, Remote } from "./model.ts";
 
-type SaveHandler = (settings: AppSettings) => Promise<void>;
-
-function option(value: string, label: string): HTMLOptionElement {
-  const item = element("option", "", label);
-  item.value = value;
-  return item;
+interface SettingsDialogOptions {
+  fileManagers: readonly FileManagerOption[];
+  wayland: boolean;
+  /** The page to open instead of the first. */
+  initialPage?: string;
 }
 
-function fieldRow(label: string, control: HTMLElement): HTMLElement {
-  const row = element("label", "settings-row");
-  row.append(element("span", "settings-label", label), control);
-  return row;
+const OPEN_FOLDER_CHOICES: Choices = [
+  ["current_desktop", "Current desktop"], ["existing_window", "Any existing file manager window"],
+  ["new_window", "New window"], ["file-manager-service", "File manager service"], ["default", "System default"],
+];
+
+function filled(value: string | number, type: "text" | "number" = "number"): HTMLInputElement {
+  const field = textInput("", type);
+  field.value = String(value);
+  return field;
 }
 
-function textField(value: string, type = "text"): HTMLInputElement {
-  const input = element("input", "settings-input") as HTMLInputElement;
-  input.type = type;
-  input.value = value;
-  return input;
+const numberIn = (field: HTMLInputElement): number => Math.max(0, Number(field.value) || 0);
+const warning = (text: string): HTMLElement => element("p", "settings-warning", text);
+
+function tabbedPages() {
+  const tabs = element("div", "settings-tabs");
+  const pages = element("div", "settings-pages");
+  const open = (name: string) => {
+    for (const tab of tabs.querySelectorAll("button")) tab.classList.toggle("active", tab.textContent === name);
+    for (const page of pages.querySelectorAll<HTMLElement>(".settings-page")) page.hidden = page.inert = page.dataset.page !== name;
+  };
+  const add = (name: string, ...content: HTMLElement[]) => {
+    const tab = element("button", "settings-tab", name);
+    tab.type = "button";
+    tab.addEventListener("click", () => open(name));
+    tabs.append(tab);
+    const page = element("div", "settings-page");
+    page.dataset.page = name;
+    page.append(...content);
+    pages.append(page);
+  };
+  return { tabs, pages, add, open };
 }
 
-function checkField(label: string, checked: boolean, tooltip: string): HTMLLabelElement {
-  const wrapper = element("label", "settings-check") as HTMLLabelElement;
-  const input = element("input") as HTMLInputElement;
-  input.type = "checkbox";
-  input.checked = checked;
-  wrapper.title = tooltip;
-  wrapper.append(input, element("span", "", label));
-  return wrapper;
-}
-
-function selectField(value: string, values: Array<[string, string]>): HTMLSelectElement {
-  const select = bindScaledSelect(element("select", "settings-input") as HTMLSelectElement);
-  for (const [candidate, label] of values) select.append(option(candidate, label));
-  select.value = value;
-  return select;
+function fileManagerField(managers: readonly FileManagerOption[], saved: string): HTMLSelectElement {
+  const field = selectInput(managers.length ? managers.map(manager => [manager.identifier, manager.label] as const) : [["", "System default"]]);
+  if (saved) selectSaved(field, saved);
+  else field.value = managers.find(manager => manager.isSystemDefault)?.identifier ?? "";
+  return field;
 }
 
 export function openAppSettingsDialog(
   initial: AppSettings,
   remotes: readonly Remote[],
-  onSave: SaveHandler,
-  extras: { fileManagers?: readonly FileManagerOption[]; wayland?: boolean; initialPage?: string } = {},
+  onSave: (settings: AppSettings) => Promise<void>,
+  { fileManagers, wayland, initialPage = "General" }: SettingsDialogOptions,
 ): void {
-  document.querySelector(".modal-layer")?.remove();
-  const layer = element("div", "modal-layer");
-  const dialog = element("section", "modal-dialog app-settings-dialog");
-  dialog.setAttribute("role", "dialog");
-  dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-labelledby", "app-settings-title");
-  const title = element("h2", "", "App settings");
-  title.id = "app-settings-title";
+  closeOpenDialog();
+  const { dialog, actions, show, close, closeButton } = createDialog("app-settings-dialog", "App settings");
 
-  const tabs = element("div", "settings-tabs");
-  const pages = element("div", "settings-pages");
-  const controls: Record<string, HTMLInputElement | HTMLSelectElement> = {};
-  const addPage = (name: string) => {
-    const button = element("button", "settings-tab", name);
-    button.type = "button";
-    const page = element("div", "settings-page");
-    page.dataset.page = name;
-    const activate = () => {
-      tabs.querySelectorAll("button").forEach(item => item.classList.toggle("active", item === button));
-      pages.querySelectorAll<HTMLElement>(".settings-page").forEach(item => {
-        const selected = item === page;
-        item.hidden = !selected;
-        item.inert = !selected;
-      });
-    };
-    button.addEventListener("click", activate);
-    tabs.append(button);
-    pages.append(page);
-    if (tabs.children.length === 1) activate(); else { page.hidden = true; page.inert = true; }
-    return page;
-  };
-  const bind = <T extends HTMLInputElement | HTMLSelectElement>(key: string, control: T): T => { controls[key] = control; return control; };
+  const startAtLogin = checkbox(initial.startAtLogin);
+  const mountBase = filled(initial.mountBase, "text");
+  const windowMode = radioPair("window-mode", [
+    ["Single window", "Dock files beside the remote list."],
+    ["Multiple windows", "Open Mountlet Files as a separate window."],
+  ]);
+  const [single, multiple] = windowMode.inputs;
+  multiple.disabled = wayland;
+  multiple.checked = !wayland && initial.windowMode !== "single";
+  single.checked = !multiple.checked;
+  const theme = selectInput([["system", "System"], ["light", "Light"], ["dark", "Dark"]], initial.theme);
 
-  const general = addPage("General");
-  const startAtLogin = checkField("Start Mountlet when I log in", initial.startAtLogin, "Start Mountlet automatically after signing in.");
-  bind("startAtLogin", startAtLogin.querySelector("input")!);
-  general.append(startAtLogin);
-  general.append(fieldRow("App folder", bind("mountBase", textField(initial.mountBase))));
-  const mode = element("div", "window-mode-choices");
-  for (const [value, label, description] of [
-    ["single", "Single window", "Dock files beside the remote list."],
-    ["multiple", "Multiple windows", "Open Mountlet Files as a separate window."],
-  ]) {
-    const choice = element("label", "window-mode-choice");
-    const radio = element("input") as HTMLInputElement;
-    radio.type = "radio"; radio.name = "window-mode"; radio.value = value; radio.checked = initial.windowMode === value;
-    choice.title = description;
-    choice.append(radio, element("strong", "", label), element("small", "", description));
-    mode.append(choice);
-  }
-  general.append(fieldRow("Window mode", mode));
-  if (extras.wayland) {
-    for (const radio of mode.querySelectorAll<HTMLInputElement>('input[name="window-mode"]')) {
-      if (radio.value === "multiple") {
-        radio.disabled = true;
-        radio.checked = false;
-      } else {
-        radio.checked = true;
-      }
-    }
-    general.append(element("p", "settings-warning", "Wayland requires a single window."));
-  }
-  general.append(fieldRow("Theme", bind("theme", selectField(initial.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]]))));
+  const autoMount = checkbox(initial.autoMount);
+  const autoMountDelay = filled(initial.autoMountDelay);
+  const fileManager = fileManagerField(fileManagers, initial.fileManager);
+  const openFolderBehavior = selectInput(OPEN_FOLDER_CHOICES, initial.openFolderBehavior);
+  const focusFileManager = checkbox(initial.focusFileManager);
 
-  const mounting = addPage("Mounting");
-  const autoMount = checkField("Auto-mount by default", initial.autoMount, "Mount remotes automatically unless a remote overrides it.");
-  bind("autoMount", autoMount.querySelector("input")!); mounting.append(autoMount);
-  mounting.append(fieldRow("Auto-mount delay", bind("autoMountDelay", textField(String(initial.autoMountDelay), "number"))));
-  const managers = extras.fileManagers ?? [];
-  const managerChoices: Array<[string, string]> = managers.length
-    ? managers.map(manager => [manager.identifier, manager.label])
-    : [["", "System default"]];
-  if (initial.fileManager && !managerChoices.some(([value]) => value === initial.fileManager)) {
-    managerChoices.push([initial.fileManager, initial.fileManager]);
-  }
-  mounting.append(fieldRow("File manager", bind("fileManager", selectField(initial.fileManager || (managers.find(manager => manager.isSystemDefault)?.identifier ?? ""), managerChoices))));
-  mounting.append(fieldRow("Open folders", bind("openFolderBehavior", selectField(initial.openFolderBehavior, [
-    ["current_desktop", "Current desktop"], ["existing_window", "Any existing file manager window"],
-    ["new_window", "New window"], ["file-manager-service", "File manager service"], ["default", "System default"],
-  ]))));
-  const focusManager = checkField("Focus file manager", initial.focusFileManager, "Bring the file manager forward after opening a mount folder.");
-  bind("focusFileManager", focusManager.querySelector("input")!); mounting.append(focusManager);
+  const integratedFileEdits = checkbox(initial.integratedFileEdits);
+  const fileListMaxItems = filled(initial.fileListMaxItems > 0 ? initial.fileListMaxItems : "");
+  fileListMaxItems.placeholder = "No limit";
+  fileListMaxItems.title = "Maximum file items visible at once. Leave blank or use 0 to fill the available height.";
+  const remoteCheckInterval = filled(initial.remoteCheckInterval);
+  remoteCheckInterval.title = "Seconds between background checks for cloud-side changes in cached and offline files. Use 0 for manual sync only.";
 
-  const files = addPage("Files");
-  const edits = checkField("Allow edits in Mountlet Files", initial.integratedFileEdits, "Allow direct copy, move, delete, drag-and-drop, and folder creation in Mountlet Files.");
-  bind("integratedFileEdits", edits.querySelector("input")!); files.append(edits);
-  const maximum = bind("fileListMaxItems", textField(initial.fileListMaxItems > 0 ? String(initial.fileListMaxItems) : "", "number"));
-  maximum.placeholder = "No limit";
-  maximum.title = "Maximum file items visible at once. Leave blank or use 0 to fill the available height.";
-  files.append(fieldRow("Maximum visible items", maximum));
-  const checkInterval = bind("remoteCheckInterval", textField(String(initial.remoteCheckInterval), "number"));
-  checkInterval.title = "Seconds between background checks for cloud-side changes in cached and offline files. Use 0 for manual sync only.";
-  files.append(fieldRow("Cloud check interval", checkInterval), element("p", "settings-warning", "Mountlet file edits are direct, permanent, and not undoable."));
-
-  const sync = addPage("Config Sync");
-  const syncRemote = bind("configSyncRemote", selectField(initial.configSyncRemote, [["", "Not set"], ...remotes.map(remote => [remote.id, `${remote.name} (${remote.providerLabel})`] as [string, string]) ]));
-  sync.append(fieldRow("Remote", syncRemote), fieldRow("Path", bind("configSyncPath", textField(initial.configSyncPath))));
-
-  const notices = addPage("Notifications");
-  const displays: Array<[string, string]> = [["dialog", "Dialog"], ["tray", "Tray notification"], ["off", "Off"]];
-  notices.append(
-    fieldRow("Info", bind("noticeInfoDisplay", selectField(initial.noticeInfoDisplay, [["tray", "Tray notification"], ["dialog", "Dialog"], ["off", "Off"]]))),
-    fieldRow("Important", bind("noticeImportantDisplay", selectField(initial.noticeImportantDisplay, displays))),
-    fieldRow("Check interval", bind("noticeCheckInterval", textField(String(initial.noticeCheckInterval), "number"))),
-    element("p", "settings-warning", "Critical notices are always shown."),
+  const configSyncRemote = selectInput(
+    [["", "Not set"], ...remotes.map(remote => [remote.id, `${remote.name} (${remote.providerLabel})`] as const)],
+    initial.configSyncRemote,
   );
+  const configSyncPath = filled(initial.configSyncPath, "text");
 
-  const actions = element("div", "dialog-actions");
-  const cancel = element("button", "", "Cancel"); cancel.type = "button";
-  const save = element("button", "primary", "Save"); save.type = "button"; save.disabled = true;
-  actions.append(cancel, save);
-  cancel.dataset.dialogCancel = "true";
-  save.dataset.dialogConfirm = "true";
-  dialog.append(title, tabs, pages, actions); layer.append(dialog); document.body.append(layer);
+  const noticeInfoDisplay = selectInput([["tray", "Tray notification"], ["dialog", "Dialog"], ["off", "Off"]], initial.noticeInfoDisplay);
+  const noticeImportantDisplay = selectInput([["dialog", "Dialog"], ["tray", "Tray notification"], ["off", "Off"]], initial.noticeImportantDisplay);
+  const noticeCheckInterval = filled(initial.noticeCheckInterval);
+
+  const { tabs, pages, add, open } = tabbedPages();
+  add("General",
+    checkRow(startAtLogin, "Start Mountlet when I log in", "Start Mountlet automatically after signing in."),
+    settingsRow("App folder", mountBase),
+    settingsRow("Window mode", windowMode.control),
+    ...(wayland ? [warning("Wayland requires a single window.")] : []),
+    settingsRow("Theme", theme));
+  add("Mounting",
+    checkRow(autoMount, "Auto-mount by default", "Mount remotes automatically unless a remote overrides it."),
+    settingsRow("Auto-mount delay", autoMountDelay),
+    settingsRow("File manager", fileManager),
+    settingsRow("Open folders", openFolderBehavior),
+    checkRow(focusFileManager, "Focus file manager", "Bring the file manager forward after opening a mount folder."));
+  add("Files",
+    checkRow(integratedFileEdits, "Allow edits in Mountlet Files", "Allow direct copy, move, delete, drag-and-drop, and folder creation in Mountlet Files."),
+    settingsRow("Maximum visible items", fileListMaxItems),
+    settingsRow("Cloud check interval", remoteCheckInterval),
+    warning("Mountlet file edits are direct, permanent, and not undoable."));
+  add("Config Sync",
+    settingsRow("Remote", configSyncRemote),
+    settingsRow("Path", configSyncPath));
+  add("Notifications",
+    settingsRow("Info", noticeInfoDisplay),
+    settingsRow("Important", noticeImportantDisplay),
+    settingsRow("Check interval", noticeCheckInterval),
+    warning("Critical notices are always shown."));
+  open(initialPage);
 
   const read = (): AppSettings => ({
     ...initial,
-    mountBase: controls.mountBase.value.trim(), autoMount: (controls.autoMount as HTMLInputElement).checked,
-    autoMountDelay: Math.max(0, Number(controls.autoMountDelay.value) || 0),
-    startAtLogin: (controls.startAtLogin as HTMLInputElement).checked,
-    integratedFileEdits: (controls.integratedFileEdits as HTMLInputElement).checked,
-    fileManager: controls.fileManager.value.trim(), openFolderBehavior: controls.openFolderBehavior.value,
-    focusFileManager: (controls.focusFileManager as HTMLInputElement).checked,
-    windowMode: (dialog.querySelector<HTMLInputElement>('input[name="window-mode"]:checked')?.value || "multiple") as AppSettings["windowMode"],
-    theme: controls.theme.value as AppSettings["theme"], zoomSteps: initial.zoomSteps,
-    fileListMaxItems: Math.max(0, Number.parseInt(controls.fileListMaxItems.value || "0", 10) || 0),
-    remoteCheckInterval: Math.max(0, Number(controls.remoteCheckInterval.value) || 0),
-    noticeInfoDisplay: controls.noticeInfoDisplay.value as AppSettings["noticeInfoDisplay"],
-    noticeImportantDisplay: controls.noticeImportantDisplay.value as AppSettings["noticeImportantDisplay"],
-    noticeCheckInterval: Math.max(0, Number(controls.noticeCheckInterval.value) || 0),
-    configSyncRemote: controls.configSyncRemote.value, configSyncPath: controls.configSyncPath.value.trim() || "Mountlet/config.mountlet",
+    startAtLogin: startAtLogin.checked,
+    mountBase: mountBase.value.trim(),
+    windowMode: single.checked ? "single" : "multiple",
+    theme: theme.value as AppSettings["theme"],
+    autoMount: autoMount.checked,
+    autoMountDelay: numberIn(autoMountDelay),
+    fileManager: fileManager.value,
+    openFolderBehavior: openFolderBehavior.value,
+    focusFileManager: focusFileManager.checked,
+    integratedFileEdits: integratedFileEdits.checked,
+    fileListMaxItems: Math.trunc(numberIn(fileListMaxItems)),
+    remoteCheckInterval: numberIn(remoteCheckInterval),
+    configSyncRemote: configSyncRemote.value,
+    configSyncPath: configSyncPath.value.trim() || "Mountlet/config.mountlet",
+    noticeInfoDisplay: noticeInfoDisplay.value as AppSettings["noticeInfoDisplay"],
+    noticeImportantDisplay: noticeImportantDisplay.value as AppSettings["noticeImportantDisplay"],
+    noticeCheckInterval: numberIn(noticeCheckInterval),
   });
-  const baseline = JSON.stringify(read());
-  const updateDirty = () => { save.disabled = JSON.stringify(read()) === baseline; };
-  dialog.addEventListener("input", updateDirty); dialog.addEventListener("change", updateDirty);
-  dialog.addEventListener("click", updateDirty);
-  const close = () => layer.remove();
-  cancel.addEventListener("click", close);
-  layer.addEventListener("mousedown", event => { if (event.target === layer) close(); });
-  layer.addEventListener("keydown", event => { if (event.key === "Escape") close(); });
+  const before = JSON.stringify(read());
+
+  const cancel = closeButton("Cancel", "");
+  const save = element("button", "primary", "Save");
+  save.type = "button";
+  save.dataset.dialogConfirm = "true";
+  let saving = false;
+  const update = () => { save.disabled = saving || JSON.stringify(read()) === before; };
+  dialog.addEventListener("input", update);
+  dialog.addEventListener("change", update);
   save.addEventListener("click", async () => {
-    if (save.disabled) return;
-    save.disabled = true;
+    saving = true;
+    update();
     try { await onSave(read()); close(); }
-    catch (error) { save.disabled = false; await showError("App settings", error); }
+    catch (error) { await showError("App settings", error); }
+    finally { saving = false; update(); }
   });
-  void trapModalFocus(layer, dialog, cancel);
-  if (extras.initialPage) {
-    [...tabs.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === extras.initialPage)?.click();
-  }
-  updateDirty();
+  update();
+  actions.append(cancel, save);
+  dialog.append(tabs, pages, actions);
+  void show(cancel);
 }

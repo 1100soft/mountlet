@@ -1,11 +1,18 @@
-export type ShortcutScope = "common" | "remote" | "browser";
+// Every keyboard shortcut, and comparing a pressed key with them. `keyboard.ts` and the lists
+// say what the actions do.
 
-export interface ShortcutDefinition {
+type ShortcutScope = "common" | "remote" | "browser";
+
+interface ShortcutDefinition {
+  /** The name of the action in the settings. */
   key: string;
   label: string;
+  /** The heading in the dialog. */
   group: string;
   scope: ShortcutScope;
+  /** Keys that always work. */
   fixed?: string[];
+  /** Keys that work until the user chooses others. */
   defaults?: string[];
   customizable?: boolean;
 }
@@ -55,18 +62,26 @@ export function resolveShortcutSettings(values: Record<string, string[]>): Recor
   return Object.fromEntries(Object.entries(SHORTCUT_DEFAULTS).map(([key, defaults]) => [key, [...(values[key] ?? defaults)]]));
 }
 
+const KEY_NAMES: Record<string, string> = {
+  " ": "Space", Enter: "Return", Escape: "Esc", ContextMenu: "Menu",
+  ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+};
+
+/** The pressed key as the settings store it, such as "Ctrl+Shift+F". Empty for Ctrl, Alt, Shift or Meta alone. */
 export function portableShortcut(event: KeyboardEvent): string {
+  if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return "";
   const modifiers: string[] = [];
   if (event.ctrlKey) modifiers.push("Ctrl");
   if (event.altKey) modifiers.push("Alt");
   if (event.shiftKey) modifiers.push("Shift");
   if (event.metaKey) modifiers.push("Meta");
-  if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return "";
-  const key = (event.ctrlKey && event.key === "=" ? "+" : ({ " ": "Space", Enter: "Return", Escape: "Esc", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right", ContextMenu: "Menu" } as Record<string, string>)[event.key])
-    ?? (event.key.length === 1 ? event.key.toLocaleUpperCase() : event.key);
+  // On many keyboards, + is Shift and =. Ctrl and that key alone should zoom in too.
+  if (event.ctrlKey && event.key === "=") return [...modifiers, "+"].join("+");
+  const key = KEY_NAMES[event.key] ?? (event.key.length === 1 ? event.key.toLocaleUpperCase() : event.key);
   return [...modifiers, key].join("+");
 }
 
+/** For comparing. The settings file may write a key in another way. */
 export function normalizeShortcut(value: string): string {
   return value.replaceAll(" ", "").replaceAll("Enter", "Return").replaceAll("Arrow", "").toLocaleLowerCase();
 }
@@ -75,5 +90,5 @@ export function matchesShortcut(event: KeyboardEvent, action: string, configured
   const definition = SHORTCUTS.find(item => item.key === action);
   const expected = [...(definition?.fixed ?? []), ...(configured[action] ?? definition?.defaults ?? [])];
   const actual = normalizeShortcut(portableShortcut(event));
-  return Boolean(actual) && expected.some(value => !value.includes(" / ") && normalizeShortcut(value) === actual);
+  return Boolean(actual) && expected.some(value => normalizeShortcut(value) === actual);
 }

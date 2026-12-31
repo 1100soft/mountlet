@@ -313,20 +313,6 @@ pub(crate) async fn set_window_pinned(pinned: bool, app: tauri::AppHandle) -> Re
     .await?
 }
 
-#[tauri::command]
-pub(crate) fn browser_window_side(app: tauri::AppHandle) -> String {
-    let Some(main) = app.get_webview_window("main") else {
-        return "right".into();
-    };
-    let Some(browser) = app.get_webview_window("browser") else {
-        return "right".into();
-    };
-    match (main.outer_position(), browser.outer_position()) {
-        (Ok(main), Ok(browser)) if browser.x < main.x => "left".into(),
-        _ => "right".into(),
-    }
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

@@ -1,3 +1,6 @@
+// The size of every part of the page at each zoom step, in whole pixels. The styles get them
+// as variables, and the native side computes the windows from the same numbers.
+
 import { MAX_ZOOM_STEP, MIN_ZOOM_STEP, zoomFactor } from "./model.ts";
 
 /** Python/Qt uses round-to-even. Keep every discrete pixel metric identical. */
@@ -11,65 +14,50 @@ function roundToEven(value: number): number {
 
 export function scaledMetric(reference: number, step: number): number {
   if (reference <= 0) return reference;
-  return Math.max(1, roundToEven(reference * zoomFactor(Math.min(MAX_ZOOM_STEP, Math.max(MIN_ZOOM_STEP, step)))));
+  return Math.max(1, roundToEven(reference * zoomFactor(step)));
 }
 
-export interface UiMetrics {
-  remoteRow: number;
-  searchRow: number;
-  searchHeader: number;
-  fileRow: number;
-  fileHeader: number;
-  fileIcon: number;
-  fileSizeColumn: number;
-  fileModifiedColumn: number;
-  chromeRow: number;
-  menuRow: number;
-  toolbarRow: number;
-  layoutMargin: number;
-  layoutSpacing: number;
-  remoteChrome: number;
-  remoteCardTop: number;
-  browserChrome: number;
-  remotePaneWidth: number;
-  singleWindowWidth: number;
-  browserWidth: number;
-  browserMinHeight: number;
-  purchaseRow: number;
-}
-
-const METRICS_CACHE = new Map<number, UiMetrics>();
-
-export function metricsAt(step: number): UiMetrics {
-  const normalized = Math.min(MAX_ZOOM_STEP, Math.max(MIN_ZOOM_STEP, step));
-  const cached = METRICS_CACHE.get(normalized);
-  if (cached) return cached;
-  const metrics = {
-    remoteRow: scaledMetric(40, normalized),
-    searchRow: scaledMetric(22, normalized),
-    searchHeader: scaledMetric(28, normalized),
-    fileRow: scaledMetric(36, normalized),
-    fileHeader: scaledMetric(28, normalized),
-    fileIcon: scaledMetric(30, normalized),
-    fileSizeColumn: scaledMetric(76, normalized),
-    fileModifiedColumn: scaledMetric(124, normalized),
-    chromeRow: scaledMetric(28, normalized),
-    menuRow: scaledMetric(18, normalized),
-    toolbarRow: scaledMetric(30, normalized),
-    layoutMargin: scaledMetric(8, normalized),
-    layoutSpacing: scaledMetric(5, normalized),
-    remoteChrome: 0, remoteCardTop: 0, browserChrome: 0,
-    remotePaneWidth: scaledMetric(540, normalized), singleWindowWidth: scaledMetric(1080, normalized),
-    browserWidth: scaledMetric(540, normalized), browserMinHeight: scaledMetric(240, normalized),
-    purchaseRow: scaledMetric(36, normalized),
+function measure(step: number) {
+  const px = (reference: number) => scaledMetric(reference, step);
+  const sizes = {
+    remoteRow: px(40),
+    searchRow: px(22),
+    searchHeader: px(28),
+    fileRow: px(36),
+    fileHeader: px(28),
+    fileIcon: px(30),
+    fileSizeColumn: px(76),
+    fileModifiedColumn: px(124),
+    chromeRow: px(28),
+    menuRow: px(18),
+    toolbarRow: px(30),
+    layoutMargin: px(8),
+    layoutSpacing: px(5),
+    remotePaneWidth: px(540),
+    singleWindowWidth: px(1080),
+    browserWidth: px(540),
+    browserMinHeight: px(240),
+    purchaseRow: px(36),
   };
-  const remoteGap = scaledMetric(4, normalized);
-  const remoteListBorder = scaledMetric(2, normalized);
-  metrics.remoteCardTop = metrics.layoutMargin + metrics.menuRow + remoteGap + metrics.toolbarRow + remoteGap + scaledMetric(28, normalized) + remoteGap + remoteListBorder;
-  metrics.remoteChrome = metrics.remoteCardTop + remoteListBorder + remoteGap + metrics.toolbarRow + metrics.layoutMargin;
-  metrics.browserChrome = 2 * metrics.layoutMargin + 2 * metrics.toolbarRow + scaledMetric(28, normalized) + metrics.toolbarRow
-    + metrics.fileHeader + scaledMetric(26, normalized) + 6 * metrics.layoutSpacing;
-  METRICS_CACHE.set(normalized, metrics);
+  const gap = px(4), listBorder = px(2), searchField = px(28), statusRow = px(26);
+  // From the top of the window: menu bar, toolbar, search field, list.
+  const remoteCardTop = sizes.layoutMargin + sizes.menuRow + gap + sizes.toolbarRow + gap + searchField + gap + listBorder;
+  return {
+    ...sizes,
+    remoteCardTop,
+    /** Everything in the remote pane except the cards. */
+    remoteChrome: remoteCardTop + listBorder + gap + sizes.toolbarRow + sizes.layoutMargin,
+    /** Everything in the file browser except the rows. */
+    browserChrome: 2 * sizes.layoutMargin + 3 * sizes.toolbarRow + searchField + sizes.fileHeader + statusRow + 6 * sizes.layoutSpacing,
+  };
+}
+
+const measured = new Map<number, ReturnType<typeof measure>>();
+
+export function metricsAt(step: number): ReturnType<typeof measure> {
+  const allowed = Math.min(MAX_ZOOM_STEP, Math.max(MIN_ZOOM_STEP, step));
+  let metrics = measured.get(allowed);
+  if (!metrics) measured.set(allowed, metrics = measure(allowed));
   return metrics;
 }
 

@@ -254,7 +254,7 @@ export function renderBrowserPane(): HTMLElement {
 }
 
 /** Sorts the files and puts them in the list. */
-export function updateVisibleEntries(reveal = false, preserveSelection = false): void {
+function updateVisibleEntries(reveal = false, preserveSelection = false): void {
   const { snapshot, sortColumn } = browserState;
   if (!fileList || !snapshot) { fileList?.setEntries([]); return; }
   const remembered = rememberedFolderSelection(snapshot.remoteId, snapshot.path);

@@ -24,17 +24,14 @@ const levelClass = (notice: Notice) => `level-${notice.level}${notice.critical ?
 
 /** Marks the notice as seen when it closes, and resolves then. */
 async function showNotice(notice: Notice): Promise<void> {
-  const { dialog, actions, show, close } = createDialog(`notice-detail ${levelClass(notice)}`, notice.title);
+  const { dialog, actions, show, closeButton } = createDialog(`notice-detail ${levelClass(notice)}`, notice.title);
   if (notice.url) {
     const open = element("button", "", "Open link");
     open.type = "button";
     open.addEventListener("click", () => void openExternal(notice.url));
     actions.append(open);
   }
-  const done = element("button", "primary", "OK");
-  done.type = "button";
-  done.dataset.dialogCancel = "true";
-  done.addEventListener("click", close);
+  const done = closeButton("OK");
   actions.append(done);
   dialog.append(element("p", "notification-date", sentAt(notice)), element("p", "notification-detail-message", notice.message), actions);
   await show(done);
@@ -70,7 +67,7 @@ function noticeCard(notice: Notice, deleted: () => Promise<void>): HTMLElement {
 
 export async function showNotices(): Promise<void> {
   try { await pollNotifications(); } catch { /* Keep locally stored history available offline. */ }
-  const { dialog, actions, show, close } = createDialog("notification-dialog", "Notifications");
+  const { dialog, actions, show, closeButton } = createDialog("notification-dialog", "Notifications");
   const list = element("div", "notification-list");
   const renderNotices = async () => {
     const notices = await notificationHistory();
@@ -85,9 +82,7 @@ export async function showNotices(): Promise<void> {
   const viewAll = element("button", "", "View all");
   viewAll.type = "button";
   viewAll.addEventListener("click", () => void openExternal("https://mountlet.app/#notifications"));
-  const done = element("button", "primary", "Close");
-  done.type = "button";
-  done.addEventListener("click", close);
+  const done = closeButton();
   actions.append(viewAll, done);
   dialog.append(list, actions);
   void show(done);

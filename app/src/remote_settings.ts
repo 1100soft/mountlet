@@ -26,7 +26,7 @@ const AUTH_FIELDS: Record<string, readonly string[]> = {
 };
 const OAUTH_FIELDS = ["client_id", "client_secret", "config_is_local", "team_drive"];
 
-export function authenticationChanged(previous: RemoteConfigData, request: SaveRemoteConfigRequest, moreFields: readonly string[] = []): boolean {
+function authenticationChanged(previous: RemoteConfigData, request: SaveRemoteConfigRequest, moreFields: readonly string[] = []): boolean {
   const hasOAuth = OAUTH_REMOTE_TYPES.has(previous.provider);
   if (hasOAuth && request.oauthClient !== previous.oauthClient) return true;
   const fields = new Set([...(AUTH_FIELDS[previous.provider] ?? []), ...(hasOAuth ? OAUTH_FIELDS : []), ...moreFields]);

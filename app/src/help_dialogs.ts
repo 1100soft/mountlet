@@ -7,15 +7,14 @@ import { licenseLocked } from "./license_state.ts";
 
 export async function showRcloneOutput(): Promise<void> {
   closeOpenDialog();
-  const { dialog, actions, show, close } = createDialog("output-dialog", "rclone output");
+  const { dialog, actions, show, closeButton } = createDialog("output-dialog", "rclone output");
   const output = element("pre", "rclone-output", await rcloneOutput());
   output.tabIndex = 0;
   const copy = element("button", "", "Copy");
   copy.addEventListener("click", () => void navigator.clipboard.writeText(output.textContent ?? ""));
   const refresh = element("button", "", "Refresh");
   refresh.addEventListener("click", async () => { output.textContent = await rcloneOutput(); output.scrollTop = output.scrollHeight; });
-  const done = element("button", "primary", "Close");
-  done.addEventListener("click", close);
+  const done = closeButton();
   actions.append(copy, refresh, done);
   dialog.append(output, actions);
   void show(done);
@@ -23,12 +22,11 @@ export async function showRcloneOutput(): Promise<void> {
 
 export async function showAbout(): Promise<void> {
   closeOpenDialog();
-  const { dialog, actions, show, close } = createDialog("about-dialog", "About Mountlet");
+  const { dialog, actions, show, closeButton } = createDialog("about-dialog", "About Mountlet");
   const version = element("p", "about-version", "Version …");
   const website = element("button", "", "Website");
   website.addEventListener("click", () => void openExternal("https://mountlet.app"));
-  const done = element("button", "primary", "Close");
-  done.addEventListener("click", close);
+  const done = closeButton();
   actions.append(website, done);
   dialog.append(element("p", "about-product", "Mountlet"), version, element("p", "", "Cloud storage access from your desktop."), actions);
   void show(done);
@@ -46,7 +44,7 @@ function field(label: string, control: HTMLElement, className = "dialog-field"):
 export function reportBug(crash = ""): void {
   closeOpenDialog();
   const kind = crash ? "crash" : "bug";
-  const { dialog, actions, show, close } = createDialog("report-dialog", crash ? "Crash report" : "Report bug");
+  const { dialog, actions, show, closeButton } = createDialog("report-dialog", crash ? "Crash report" : "Report bug");
 
   const contact = element("input");
   contact.type = "email";
@@ -79,8 +77,7 @@ export function reportBug(crash = ""): void {
       }
     } catch (error) { status.textContent = String(error); send.disabled = false; }
   });
-  const done = element("button", "", "Close");
-  done.addEventListener("click", close);
+  const done = closeButton("Close", "");
   actions.append(send, done);
 
   // The preview must be exactly what will be sent, so the native side makes it.

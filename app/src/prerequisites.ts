@@ -26,12 +26,12 @@ export async function ensurePrerequisites(): Promise<boolean> {
   const items = await checkPrerequisites();
   if (rcloneIsReady(items)) return true;
   closeOpenDialog();
-  const { dialog, actions, show, close } = createDialog("", "Prepare Mountlet");
+  const { dialog, actions, show, close, closeButton } = createDialog("", "Prepare Mountlet");
   const rows = element("div", "prerequisite-rows");
   const showItems = (current: Prerequisites) => rows.replaceChildren(...current.map(prerequisiteRow));
   const recheck = element("button", "", "Check again");
-  const closeButton = element("button", "primary", "Close");
-  actions.append(recheck, closeButton);
+  const done = closeButton();
+  actions.append(recheck, done);
   dialog.append(
     element("p", "add-remote-help", "Mountlet needs rclone to access cloud storage. Filesystem mount support is optional and only needed for native folders."),
     rows, actions,
@@ -43,10 +43,9 @@ export async function ensurePrerequisites(): Promise<boolean> {
     if (rcloneIsReady(current)) { ready = true; close(); }
   };
   recheck.addEventListener("click", () => void refresh());
-  closeButton.addEventListener("click", close);
   showItems(items);
   const timer = window.setInterval(() => void refresh(), 1000);
-  await show(closeButton);
+  await show(done);
   window.clearInterval(timer);
   return ready;
 }

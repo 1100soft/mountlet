@@ -1,7 +1,7 @@
-// Controls and rows for the forms of remotes.
+// Controls and rows for the forms of remotes and the app settings.
 
-import { bindScaledSelect } from "./dialogs.ts";
 import { element } from "./dom.ts";
+import { bindScaledSelect } from "./scaled_select.ts";
 
 export type Choices = ReadonlyArray<readonly [value: string, label: string]>;
 export type FormField = HTMLInputElement | HTMLSelectElement;
@@ -12,7 +12,7 @@ export function settingsRow(label: string, control: HTMLElement): HTMLLabelEleme
   return row;
 }
 
-export function textInput(placeholder = "", type: "text" | "password" = "text"): HTMLInputElement {
+export function textInput(placeholder = "", type: "text" | "password" | "number" = "text"): HTMLInputElement {
   const field = element("input", "settings-input");
   field.type = type;
   field.placeholder = placeholder;
