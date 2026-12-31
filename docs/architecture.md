@@ -122,6 +122,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `browser_memory.ts` ✓ | Folder and file that were chosen last in each remote |
 | `file_list.ts` ✓ | The list of files, with only the visible rows on the page |
 | `file_actions.ts` ✓ | Copy, delete, rename, new files, offline copies; their buttons and menu |
+| `same_names.ts` ✓ | The question when names are taken in a folder where files arrive |
 | `file_drag.ts` ✓ | Dragging files out to another program, and in from one |
 | `offline_files.ts` ✓ | Sync of files kept on this device, and conflicts |
 | `sign_in_panel.ts` ✓ | The panel over the files until the user has signed in |

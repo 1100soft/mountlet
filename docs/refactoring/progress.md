@@ -365,11 +365,23 @@ Next: platform gate 4.
 
 Run 52889767236 (`de4dc05`): all eight packages passed at the first attempt.
 
+## Decisions on bugs 12, 16 and 18, 31 December 2026
+
+Changed: deleting a remote also deletes its offline files, unless the person clears the checkbox. Pasting, dropping and
+uploading ask about names that are taken: **Overwrite**, **Keep both** or **Cancel**, once for all items. The question is
+in the new `same_names.ts`; Rust looks at the destination and chooses the names. Before copies are removed, also with a
+remote, edits that are not in the cloud lead to a question: **Sync now**, **Discard changes** or **Cancel**.
+Checks: gate passed, with three new Rust tests and four new scenarios. A real rclone confirmed that overwriting a folder
+merges it.
+Bugs fixed on the way: two uploads with the same name from different folders replaced each other; a folder could be pasted
+into itself; one remote that could not be synced kept the background sync from reaching the next ones.
+Not yet observed: the questions with a real remote.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
 
-Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 13 and 17 are fixed.
+Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 16, 17 and 18 are fixed.
 
 4. `save_app_settings_file` drops unknown sections and comments from `config.toml`. `write_mount_settings` does the same
    to `mounts.toml`.
@@ -378,16 +390,10 @@ Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 13 and 17 are fixed.
 
 11. A remote can reuse the OAuth client of another Google remote, stored by name. After that remote is renamed or
     deleted, creating the missing service of the card fails at every start with "no matching service configuration".
-12. Deleting a remote leaves its offline files and their manifest. A new remote with the same name takes them over. No
-    document says whether this is intended. Needs a decision.
 14. A refresh that started before a file change can finish after it. The folder then shows the old state until the next
     check, 30 seconds by default, because a folder has one refresh at a time (`start_refresh` in `folders.rs`).
 15. The search index has one row per path. Google Photos shows `media/all/x.jpg` in several date folders, so the folder
     listed last takes the row from the others. Those then open incomplete until rclone answers.
-16. Pasting, dropping or uploading replaces a file of the same name at the destination without a question. Needs a
-    decision on what to ask, also for folders and several files.
-18. **Remove offline copies** also deletes a copy with edits that are not in the cloud yet, as the Python version did. The
-    edits are normally uploaded within seconds, but not without a connection. Decide whether to keep or ask.
 19. If one file cannot be synced, for example because it was deleted in the cloud by another device, the sync reports an
     error and not the conflicts of other files. The background sync tries that file again every two seconds.
 20. The daemon of a drive writes its errors to a deleted log until the drive is released. The file has no size limit, and

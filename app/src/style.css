@@ -138,7 +138,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: calc(
 .settings-page { display: grid; align-content: start; gap: calc(8px * var(--zoom)); }
 .settings-page[hidden] { display: none !important; }
 .settings-row { display: grid; grid-template-columns: calc(145px * var(--zoom)) minmax(0, 1fr); align-items: center; gap: calc(10px * var(--zoom)); min-height: var(--chrome-row); }
-.settings-row .settings-check { margin-left: 0; }
+.settings-row .settings-check, .owned-dialog .settings-check { margin-left: 0; }
 .settings-label { text-align: right; }
 .settings-input { min-width: 0; height: var(--chrome-row); color: var(--text); background: var(--base); border: 1px solid var(--border); padding: 0 calc(6px * var(--zoom)); }
 .settings-check { display: flex; align-items: center; gap: calc(6px * var(--zoom)); min-height: var(--chrome-row); margin-left: calc(155px * var(--zoom)); }

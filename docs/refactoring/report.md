@@ -41,5 +41,5 @@ The packages for all platforms are built and started by GitHub. Nobody has yet u
 and drives, or on Windows and macOS beyond the start. [Section 7 of the plan](README.md#7-what-you-check-yourself)
 lists what to try. The final review was made by the same assistant that wrote the change, not by a second reader.
 
-The open bugs are in the [ledger](progress.md#open-bugs). Numbers 12, 16, 18 and 22 need a decision, and 21 a plan for
+The open bugs are in the [ledger](progress.md#open-bugs). Number 22 needs a decision, and 21 a plan for
 the license server.

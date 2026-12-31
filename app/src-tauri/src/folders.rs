@@ -36,7 +36,7 @@ pub(crate) struct FolderRequest {
 }
 
 /// The same for a file or a folder.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EntryRequest {
     pub(crate) remote_id: String,

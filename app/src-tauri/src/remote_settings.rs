@@ -11,6 +11,7 @@ use crate::json_file::write_json;
 use crate::metadata_index;
 use crate::mount_settings::*;
 use crate::oauth_clients::*;
+use crate::offline_files;
 use crate::offline_manifest;
 use crate::paths::*;
 use crate::provider_fields::*;
@@ -394,15 +395,24 @@ fn new_remote_options(
 }
 
 /// Removes the remote from this computer. Files in the cloud stay.
-#[tauri::command]
+///
+/// `delete_copies` also removes its files on this computer. The page asks before that
+/// if they have edits. Without it they stay, and a new remote with the same ID takes
+/// them over.
+#[tauri::command(async)]
 pub(crate) fn delete_remote(
     remote_id: String,
+    delete_copies: bool,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     if remote_mount_path(&remote_id).is_ok_and(|path| path_is_mounted(&path)) {
         return Err("Unmount this remote before deleting it.".into());
     }
     let config = state.config_file()?;
+    if delete_copies {
+        // First, so that the remote is still there to try again if this fails.
+        offline_files::remove_all_copies(&remote_id)?;
+    }
     remove_rclone_section(config, &remote_id)?;
     remove_mount_section(&remote_id)?;
     remove_persistent_remote(&remote_id)?;
@@ -441,8 +451,8 @@ fn rename_persistent_remote(old: &str, new: &str, display: &str) -> Result<(), S
     metadata_index::rename_remote(old, new, display)
 }
 
-/// Forgets the search index and the browser position. Offline files and storage use
-/// stay, and a new remote with the same ID takes them over.
+/// Forgets the search index and the browser position. The storage use stays until a
+/// remote with the same ID replaces it.
 fn remove_persistent_remote(remote_id: &str) -> Result<(), String> {
     metadata_index::forget_remote(remote_id)?;
     browser_memory::forget_remote(remote_id)

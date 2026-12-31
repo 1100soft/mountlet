@@ -1,17 +1,20 @@
 // Files that are kept on this device: their sync, and what happens when a file changed
 // here and in the cloud.
 
-import { changedOfflineRemotes, clearResolvedCache, removeOfflineCopies, resolveOfflineConflict, syncOffline, type OfflineConflict } from "./backend.ts";
+import { changedOfflineRemotes, clearResolvedCache, removeOfflineCopies, resolveOfflineConflict, syncOffline, unsyncedCopies, type OfflineConflict } from "./backend.ts";
 import { refreshFolder } from "./browser_navigation.ts";
 import { browserState } from "./browser_state.ts";
-import { confirmOwned, promptWizardOption, showError } from "./dialogs.ts";
+import { chooseOwned, confirmOwned, promptWizardOption, showError } from "./dialogs.ts";
 import { remoteById, remoteState } from "./remote_state.ts";
+import { nameList } from "./same_names.ts";
 import { isBrowserWindow } from "./settings_state.ts";
+
+const syncAndAsk = async (remoteId: string): Promise<void> => resolveOfflineConflicts(remoteId, await syncOffline(remoteId));
 
 export async function synchronizeOffline(remoteId = browserState.remoteId): Promise<void> {
   if (!remoteId) return;
   try {
-    await resolveOfflineConflicts(remoteId, await syncOffline(remoteId));
+    await syncAndAsk(remoteId);
     await refreshFolder();
   } catch (error) { await showError("Sync cached files", error); }
 }
@@ -37,14 +40,38 @@ export async function synchronizeAllOffline(): Promise<void> {
   for (const remote of remoteState.all) await synchronizeOffline(remote.id);
 }
 
+/**
+ * Call this before copies are removed. Asks if some have edits that are not in the cloud yet,
+ * until those are uploaded or given up. Resolves to false if the user canceled. The
+ * parameters are those of `unsyncedCopies`.
+ */
+export async function settleOfflineEdits(remoteId: string | null, paths: readonly string[] | null = null, withCache = false): Promise<boolean> {
+  let edits = await unsyncedCopies(remoteId, paths, withCache);
+  while (edits.length) {
+    const choice = await chooseOwned("Changes not in the cloud",
+      `Changes in ${nameList(edits.map(edit => edit.path))} are only on this computer.`,
+      ["discard", "Discard changes"], ["sync", "Sync now"]);
+    if (choice !== "sync") return choice === "discard";
+    let failure: unknown;
+    for (const id of new Set(edits.map(edit => edit.remoteId))) await syncAndAsk(id).catch(error => { failure = error; });
+    edits = await unsyncedCopies(remoteId, paths, withCache);
+    // A failure with another file does not matter here.
+    if (edits.length && failure) throw failure;
+  }
+  return true;
+}
+
 /** Without a remote, for all remotes. */
 export async function removeOfflineFiles(remoteId?: string): Promise<void> {
   const message = remoteId
     ? `Remove files saved for offline use from ${remoteById(remoteId)?.name ?? remoteId}?`
     : "Remove all files explicitly saved for offline use?";
   if (!await confirmOwned("Remove offline files?", message, "Remove")) return;
-  await removeOfflineCopies(remoteId);
-  if (!remoteId || remoteId === browserState.remoteId) await refreshFolder();
+  try {
+    if (!await settleOfflineEdits(remoteId ?? null)) return;
+    await removeOfflineCopies(remoteId);
+    if (!remoteId || remoteId === browserState.remoteId) await refreshFolder();
+  } catch (error) { await showError("Remove offline files", error); }
 }
 
 /** Without a remote, for all remotes. */
@@ -71,10 +98,13 @@ async function scanOfflineChanges(): Promise<void> {
   scanning = true;
   try {
     for (const remoteId of await changedOfflineRemotes()) {
+      // The files of a deleted remote can have stayed.
+      if (!remoteById(remoteId)) continue;
       const generation = browserState.selectionGeneration;
-      await resolveOfflineConflicts(remoteId, await syncOffline(remoteId));
+      // One remote must not keep the others from being synced. It is tried again with the next scan.
+      try { await syncAndAsk(remoteId); } catch { continue; }
       if (generation === browserState.selectionGeneration && remoteId === browserState.remoteId && !browserState.loading) await refreshFolder();
     }
-  } catch { /* Background reconciliation retries after the next local scan. */ }
+  } catch { /* The next scan tries again. */ }
   finally { scanning = false; scheduleOfflineScan(); }
 }

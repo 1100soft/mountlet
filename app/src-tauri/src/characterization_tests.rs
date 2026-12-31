@@ -617,9 +617,14 @@ folder() { case "$1" in drive:*) echo "$HOME/cloud/${1#*:}";; *) echo "$1";; esa
 source=$(folder "$1"); target=$(folder "$2")
 [ -e "$source" ] || { echo "ERROR : object not found" >&2; exit 3; }
 case $operation in
+    lsjson) for item in "$source"/*; do
+            [ -e "$item" ] || continue
+            [ -d "$item" ] && dir=true || dir=false
+            list="$list${list:+,}{\"Name\":\"${item##*/}\",\"Path\":\"${item##*/}\",\"IsDir\":$dir}"
+        done; echo "[$list]";;
     # With -n, cp fails on macOS if it skips a file. rclone does not.
     copy) mkdir -p "$target"; cp -rp $keep "$source/." "$target/" || [ "$keep" ];;
-    copyto) mkdir -p "$(dirname "$target")"; cp -p "$source" "$target";;
+    copyto) mkdir -p "$(dirname "$target")"; cp -rp "$source" "$target";;
     moveto) mkdir -p "$(dirname "$target")"; mv "$source" "$target";;
     purge | deletefile) rm -r "$source";;
 esac
@@ -848,5 +853,145 @@ fn local_copies_follow_changes_in_the_cloud() {
         assert!(!offline.join("new/docs/sub").exists());
         let synced = offline_sync::sync_remote(rclone, &config, "drive").unwrap();
         assert!(synced.failures.is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn arriving_files_replace_others_only_on_request() {
+    use file_changes::{transfer, upload, SameName, TransferRequest, UploadRequest};
+    use offline_files::ExportRequest;
+    in_private_home("arriving_files_replace_others_only_on_request", |home| {
+        let state = crate::app_state::AppState::new(
+            Some(folder_rclone(home)),
+            Some(home.join("rclone.conf")),
+        );
+        let cloud = home.join("cloud");
+        let read = |name: &str| fs::read_to_string(cloud.join(name)).unwrap();
+        write(&cloud.join("in/a.txt"), "new a");
+        write(&cloud.join("in/b.txt"), "new b");
+        write(&cloud.join("out/a.txt"), "old a");
+        let entry = |path: &str, is_dir| ExportRequest {
+            remote_id: "drive".into(),
+            path: path.into(),
+            is_dir,
+        };
+        let send = |folder: &str, entries: &[ExportRequest], move_entries, same_name| {
+            let request = TransferRequest {
+                remote_id: "drive".into(),
+                path: folder.into(),
+                entries: entries.to_vec(),
+                move_entries,
+                same_name,
+            };
+            tauri::async_runtime::block_on(transfer(&state, request))
+        };
+        let both = [entry("in/b.txt", false), entry("in/a.txt", false)];
+
+        // Also the file whose name is free has to wait for the answer.
+        assert_eq!(send("out", &both, true, SameName::Ask).unwrap(), ["a.txt"]);
+        assert!(!cloud.join("out/b.txt").exists() && cloud.join("in/b.txt").exists());
+        assert_eq!(read("out/a.txt"), "old a");
+
+        assert!(send("out", &both, false, SameName::KeepBoth)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            [read("out/a.txt"), read("out/a (2).txt"), read("out/b.txt")],
+            ["old a", "new a", "new b"]
+        );
+        send("out", &both, true, SameName::Overwrite).unwrap();
+        assert_eq!(read("out/a.txt"), "new a");
+        assert!(!cloud.join("in/a.txt").exists());
+
+        // Into its own folder: a copy gets another name, and a move does nothing.
+        let own = [entry("out/b.txt", false)];
+        send("out", &own, false, SameName::Ask).unwrap();
+        assert_eq!(read("out/b (2).txt"), "new b");
+        send("out", &own, true, SameName::Ask).unwrap();
+        assert_eq!(read("out/b.txt"), "new b");
+        assert!(send("out/sub", &[entry("out", true)], false, SameName::Ask).is_err());
+
+        let send = |folder: &str, same_name| {
+            let request = UploadRequest {
+                remote_id: "drive".into(),
+                path: folder.into(),
+                local_paths: ["one/a.txt", "two/a.txt"]
+                    .map(|name| home.join(name).to_str().unwrap().into())
+                    .into(),
+                same_name,
+            };
+            tauri::async_runtime::block_on(upload(&state, request))
+        };
+        write(&home.join("one/a.txt"), "one");
+        write(&home.join("two/a.txt"), "two");
+        // The folder does not exist yet, and both files have the same name.
+        assert!(send("fresh", SameName::Ask).unwrap().is_empty());
+        assert_eq!(
+            [read("fresh/a.txt"), read("fresh/a (2).txt")],
+            ["one", "two"]
+        );
+        assert_eq!(send("out", SameName::Ask).unwrap(), ["a.txt", "a.txt"]);
+        assert_eq!(read("out/a.txt"), "new a");
+    });
+}
+
+#[test]
+fn edits_are_found_before_copies_are_removed() {
+    use offline_files::{edited_copies, remove_all_copies};
+    in_private_home("edits_are_found_before_copies_are_removed", |home| {
+        let offline = home.join("Mountlet/offline");
+        for (remote, folder, protect) in [
+            ("drive", "docs", true),
+            ("drive", "cache", false),
+            ("other", "docs", true),
+        ] {
+            let copy = offline.join(remote).join(folder);
+            for name in ["same.txt", "edited.txt"] {
+                write(&copy.join(name), "cloud");
+            }
+            record_download(remote, folder, &copy, protect, &HashSet::new()).unwrap();
+            append(&copy.join("edited.txt"), " and an edit");
+        }
+        let found = |remote, paths: Option<&[&str]>, with_cache| -> Vec<String> {
+            let paths: Option<Vec<String>> =
+                paths.map(|paths| paths.iter().map(|path| path.to_string()).collect());
+            let edits = edited_copies(remote, paths.as_deref(), with_cache).unwrap();
+            edits
+                .into_iter()
+                .map(|edit| format!("{}:{}", edit.remote_id, edit.path))
+                .collect()
+        };
+        assert_eq!(
+            found(None, None, false),
+            ["drive:docs/edited.txt", "other:docs/edited.txt"]
+        );
+        assert_eq!(
+            found(Some("drive"), None, true),
+            ["drive:cache/edited.txt", "drive:docs/edited.txt"]
+        );
+        // Nothing is removed twice, and nothing outside the selection counts.
+        let selected: &[&str] = &["docs", "docs/edited.txt"];
+        assert_eq!(
+            found(Some("drive"), Some(selected), false),
+            ["drive:docs/edited.txt"]
+        );
+        assert!(found(Some("drive"), Some(&["docs/same.txt"]), false).is_empty());
+        assert!(found(Some("drive"), Some(&[]), false).is_empty());
+
+        // Deleting a remote leaves nothing for a new one with the same name, except
+        // files that Mountlet never recorded.
+        write(&offline.join(".current/drive/docs/edited.txt"), "cloud");
+        write(&offline.join("drive/cache/unknown.txt"), "new");
+        remove_all_copies("drive").unwrap();
+        assert!(offline_records("drive").is_empty());
+        assert!(!offline.join("drive/docs").exists());
+        assert!(!offline.join("drive/cache/edited.txt").exists());
+        assert!(offline.join("drive/cache/unknown.txt").exists());
+        assert!(!offline.join(".current/drive").exists());
+        remove_all_copies("other").unwrap();
+        assert!(!offline.join("other").exists());
+        // A remote without copies.
+        remove_all_copies("empty").unwrap();
     });
 }

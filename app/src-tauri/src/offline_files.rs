@@ -8,11 +8,12 @@ use crate::app_state::{append_rclone_log, AppState};
 use crate::desktop_shell::open_local_path;
 use crate::folders::EntryRequest;
 use crate::offline_manifest::*;
+use crate::offline_sync::forget_snapshots;
 use crate::rclone_messages::Failure;
 use crate::rclone_process::run_rclone;
 use crate::remote_paths::checked_remote_path;
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -21,6 +22,8 @@ use std::path::Path;
 pub(crate) struct ExportRequest {
     pub(crate) remote_id: String,
     pub(crate) path: String,
+    /// Files that an older version cut or copied have no such mark.
+    #[serde(default)]
     pub(crate) is_dir: bool,
 }
 
@@ -153,6 +156,68 @@ pub(crate) async fn open_entry(
     .await
     .map_err(|error| error.to_string())?
     .inspect_err(|failure: &Failure| append_rclone_log(&state, failure.log_text()))
+}
+
+/// Copies with edits that are not in the cloud yet, for a question before they are
+/// removed: of one remote or of all, and only at or below `paths` if there are any.
+/// `with_cache` adds those that were not saved for offline use.
+#[tauri::command]
+pub(crate) async fn unsynced_copies(
+    remote_id: Option<String>,
+    paths: Option<Vec<String>>,
+    with_cache: bool,
+) -> Result<Vec<EntryRequest>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        edited_copies(remote_id.as_deref(), paths.as_deref(), with_cache)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+pub(crate) fn edited_copies(
+    remote_id: Option<&str>,
+    paths: Option<&[String]>,
+    with_cache: bool,
+) -> Result<Vec<EntryRequest>, String> {
+    let remote_ids = match remote_id {
+        Some(id) => vec![id.to_string()],
+        None => all_records().keys().cloned().collect(),
+    };
+    let everything = [String::new()];
+    let mut edited = Vec::new();
+    for remote_id in remote_ids {
+        let mut found = BTreeSet::new();
+        for path in paths.unwrap_or(&everything) {
+            found.extend(recorded_files(&remote_id, path, |record, copy| {
+                (with_cache || is_protected(record)) && has_edits(record, copy)
+            })?);
+        }
+        edited.extend(found.into_iter().map(|path| EntryRequest {
+            remote_id: remote_id.clone(),
+            path,
+        }));
+    }
+    Ok(edited)
+}
+
+/// Removes everything that this computer keeps of a remote, also edits. Files that
+/// Mountlet does not know stay, because they may be nowhere else.
+pub(crate) fn remove_all_copies(remote_id: &str) -> Result<(), String> {
+    remove_copies(remote_id, "")?;
+    remove_empty_folders(&offline_folder(remote_id)?);
+    forget_snapshots(remote_id);
+    Ok(())
+}
+
+fn remove_empty_folders(folder: &Path) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        // False for a link, which can lead anywhere.
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_empty_folders(&entry.path());
+        }
+    }
+    // Fails if something is left in it.
+    let _ = fs::remove_dir(folder);
 }
 
 #[tauri::command]

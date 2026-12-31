@@ -4,10 +4,11 @@ import { openAddRemoteDialog } from "./add_remote_dialog.ts";
 import { deleteRemote, loadRemoteConfig, saveRemoteConfig, toggleRemoteMount, type RemoteConfigData, type SaveRemoteConfigRequest } from "./backend.ts";
 import { selectRemote } from "./browser_navigation.ts";
 import { browserState, showNoRemote } from "./browser_state.ts";
-import { confirmOwned, showError } from "./dialogs.ts";
+import { confirmOwned, confirmWithOption, showError } from "./dialogs.ts";
 import { openGoogleAccountDialog } from "./google_account_dialog.ts";
 import { isGoogle } from "./google_remotes.ts";
 import type { Remote } from "./model.ts";
+import { settleOfflineEdits } from "./offline_files.ts";
 import { render } from "./page.ts";
 import { authenticationFieldChanged, OAUTH_REMOTE_TYPES } from "./remote_auth.ts";
 import { renderRemoteList } from "./remote_list.ts";
@@ -71,11 +72,14 @@ async function saveChanges(changes: readonly SettingsChange[]): Promise<string[]
 }
 
 async function deleteRemotes(services: readonly Remote[], question: string): Promise<boolean> {
-  if (!await confirmOwned("Delete remote?", question, "Delete")) return false;
+  const answer = await confirmWithOption("Delete remote?", question, "Delete", "Also delete its offline files from this computer");
+  if (!answer) return false;
+  // While the remotes can still be synced.
+  if (answer.checked) for (const service of services) if (!await settleOfflineEdits(service.id, null, true)) return false;
   // Unmount all members before deleting any config, so a failed unmount
   // cannot leave half of the account's settings removed.
   for (const service of services) if (remoteById(service.id)?.mounted) await toggleRemoteMount(service.id);
-  for (const service of services) await deleteRemote(service.id);
+  for (const service of services) await deleteRemote(service.id, answer.checked);
   await reloadRemotes();
   showNoRemote();
   render();

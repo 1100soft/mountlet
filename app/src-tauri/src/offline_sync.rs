@@ -265,6 +265,13 @@ fn cloud_snapshot(remote_id: &str, path: &str) -> Result<PathBuf, String> {
         .join(path))
 }
 
+/// For a remote that is deleted.
+pub(crate) fn forget_snapshots(remote_id: &str) {
+    if let Ok(folder) = cloud_snapshot(remote_id, "") {
+        let _ = fs::remove_dir_all(folder);
+    }
+}
+
 fn modified_seconds(path: &Path) -> i64 {
     path.metadata()
         .ok()

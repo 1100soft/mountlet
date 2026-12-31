@@ -13,6 +13,7 @@ import { showToast } from "./dom.ts";
 import type { FileEntry } from "./model.ts";
 import { describeRemoteFailure } from "./remote_auth.ts";
 import { chosenService, remoteById } from "./remote_state.ts";
+import { askAboutSameNames } from "./same_names.ts";
 import { preferences } from "./settings_state.ts";
 
 let entries: readonly FileEntry[] = [];
@@ -60,7 +61,7 @@ export async function uploadDroppedFiles({ paths, clientX, clientY }: NativeFile
   const question = `Upload ${paths.length} local item${paths.length === 1 ? "" : "s"} to ${remote.name}${folder ? `/${folder}` : ""}?`;
   if (!await confirmOwned("Upload local items?", question, "Upload")) return;
   try {
-    await uploadLocalPaths(remote.id, folder, paths);
+    if (!await askAboutSameNames(remote.id, folder, sameName => uploadLocalPaths(remote.id, folder, paths, sameName))) return;
     if (isShown(remote.id, folder)) await refreshFolder();
     else await invalidateFolder(remote.id, folder);
   } catch (error) { await showError("Upload files", error); }

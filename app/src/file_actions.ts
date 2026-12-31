@@ -3,7 +3,7 @@
 // An action keeps to the folder in which it started: the user may open another folder
 // before it has finished.
 
-import { clearResolvedCache, createRemoteFile, createRemoteFolder, deleteRemoteEntry, invalidateFolder, makeRemoteEntryOffline, openMountedFolder, openRemoteEntry, removeRemoteEntryOffline, renameRemoteEntry, transferRemoteEntry } from "./backend.ts";
+import { clearResolvedCache, createRemoteFile, createRemoteFolder, deleteRemoteEntry, invalidateFolder, makeRemoteEntryOffline, openMountedFolder, openRemoteEntry, removeRemoteEntryOffline, renameRemoteEntry, transferRemoteEntries, type EntryToTransfer } from "./backend.ts";
 import { loadSnapshot, navigate, refreshFolder } from "./browser_navigation.ts";
 import { fileList, renderBrowserOnly, setBrowserProblem } from "./browser_pane.ts";
 import { browserState, forgetFolder, isShown, rememberFolder, shownRemote } from "./browser_state.ts";
@@ -11,7 +11,9 @@ import type { ContextAction } from "./context_menu.ts";
 import { confirmOwned, promptOwned, showError } from "./dialogs.ts";
 import { showToast } from "./dom.ts";
 import { parentPath, type FileEntry } from "./model.ts";
+import { settleOfflineEdits } from "./offline_files.ts";
 import { remoteById } from "./remote_state.ts";
+import { askAboutSameNames } from "./same_names.ts";
 import { searchIsActive, searchState } from "./search_state.ts";
 import { preferences } from "./settings_state.ts";
 
@@ -47,7 +49,14 @@ const isOffline = (entry: FileEntry) => entry.cache.offline;
 const isOnlyCached = (entry: FileEntry) => entry.cache.cached && !entry.cache.offline;
 
 const saveOffline = eachSelected(() => true, entry => makeRemoteEntryOffline(entry.remoteId, entry.path, entry.isDir));
-const removeOfflineCopy = eachSelected(isOffline, entry => removeRemoteEntryOffline(entry.remoteId, entry.path));
+const removeOfflineCopy = () => {
+  const entries = selectedEntries().filter(isOffline);
+  if (entries.length) void changeFolder(async () => {
+    // Everything that is selected is in one remote.
+    if (!await settleOfflineEdits(entries[0].remoteId, entries.map(entry => entry.path))) return;
+    for (const entry of entries) await removeRemoteEntryOffline(entry.remoteId, entry.path);
+  });
+};
 const clearCachedCopy = eachSelected(isOnlyCached, entry => clearResolvedCache(entry.remoteId, entry.path));
 
 /** Wraps an action that changes files in the cloud. The user can turn those off. */
@@ -57,7 +66,7 @@ const edit = (action: () => void) => () => {
 };
 
 const CLIPBOARD_KEY = "mountlet-file-clipboard";
-interface FileClipboard { entries: Place[]; move: boolean }
+interface FileClipboard { entries: EntryToTransfer[]; move: boolean }
 
 function fileClipboard(): FileClipboard | null {
   try { return JSON.parse(localStorage.getItem(CLIPBOARD_KEY) || "null") as FileClipboard | null; }
@@ -65,7 +74,7 @@ function fileClipboard(): FileClipboard | null {
 }
 
 function rememberFiles(move: boolean): void {
-  const entries = selectedEntries().map(({ remoteId, path }) => ({ remoteId, path }));
+  const entries = selectedEntries().map(({ remoteId, path, isDir }) => ({ remoteId, path, isDir }));
   if (!entries.length) return;
   localStorage.setItem(CLIPBOARD_KEY, JSON.stringify({ entries, move } satisfies FileClipboard));
   updateFileActionButtons();
@@ -79,11 +88,9 @@ export const pasteFiles = edit(() => {
   if (!clipboard) return;
   const place = shownPlace();
   void changeFolder(async () => {
-    for (const entry of clipboard.entries) {
-      const name = entry.path.split("/").filter(Boolean).pop();
-      if (name) await transferRemoteEntry(entry.remoteId, entry.path, place.remoteId, inFolder(place.path, name), clipboard.move);
-    }
-    if (clipboard.move) localStorage.removeItem(CLIPBOARD_KEY);
+    const pasted = await askAboutSameNames(place.remoteId, place.path, sameName =>
+      transferRemoteEntries(place.remoteId, place.path, clipboard.entries, clipboard.move, sameName));
+    if (pasted && clipboard.move) localStorage.removeItem(CLIPBOARD_KEY);
   }, place);
 });
 
@@ -167,14 +174,15 @@ export async function openEntry(entry: FileEntry): Promise<void> {
 export async function dropEntries(payload: string, destinationPath: string, move: boolean): Promise<void> {
   const { remoteId } = browserState;
   if (!preferences.integratedFileEdits || !remoteId) return;
-  let entries: Place[];
+  let entries: EntryToTransfer[];
   try { entries = JSON.parse(payload); } catch { return; }
   // A folder cannot go into itself.
   const usable = entries.filter(entry => entry.path && !(entry.remoteId === remoteId && (destinationPath === entry.path || destinationPath.startsWith(`${entry.path}/`))));
   if (!usable.length) return;
   try {
-    for (const entry of usable) await transferRemoteEntry(entry.remoteId, entry.path, remoteId, inFolder(destinationPath, entry.path.split("/").pop()!), move);
-    await refreshFolder();
+    const dropped = await askAboutSameNames(remoteId, destinationPath, sameName =>
+      transferRemoteEntries(remoteId, destinationPath, usable, move, sameName));
+    if (dropped) await refreshFolder();
   } catch (error) { await showError(move ? "Move files" : "Copy files", error); }
 }
 

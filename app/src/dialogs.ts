@@ -2,6 +2,7 @@
 // questions and messages.
 
 import { element } from "./dom.ts";
+import { checkbox, checkRow, textButton } from "./form_fields.ts";
 import { describeRemoteFailure } from "./remote_auth.ts";
 import { bindScaledSelect } from "./scaled_select.ts";
 
@@ -90,7 +91,11 @@ export function createDialog(className: string, title: string) {
 interface Question {
   title: string;
   message: string;
+  /** Below the message, such as a checkbox. */
+  content?: HTMLElement;
   confirmLabel?: string;
+  /** More answers, in front of the confirming one. */
+  otherAnswers?: ReadonlyArray<readonly [value: string, label: string]>;
   /** Null for a message that has only one button. */
   cancelLabel?: string | null;
   /** Asks for a text, or for one of `choices`. */
@@ -113,23 +118,26 @@ function answerField({ value, password, choices }: NonNullable<Question["input"]
 
 /**
  * Asks above any open dialog, which stays. Resolves with the text of the input, or true
- * without one, and with false when canceled or replaced by another question.
+ * without one, with the value of another answer, and with false when canceled or replaced
+ * by another question.
  */
-function ask({ title, message, confirmLabel = "OK", cancelLabel = "Cancel", input }: Question): Promise<string | boolean> {
+function ask({ title, message, content, confirmLabel = "OK", otherAnswers = [], cancelLabel = "Cancel", input }: Question): Promise<string | boolean> {
   document.querySelector(".owned-dialog-layer")?.remove();
   const { layer, dialog, actions, show, close, closeButton } = createDialog("owned-dialog", title);
   layer.classList.add("owned-dialog-layer");
   dialog.append(element("p", "dialog-message", message));
+  if (content) dialog.append(content);
   const field = input ? answerField(input) : null;
   if (field) dialog.append(field);
   const confirm = element("button", "primary", confirmLabel);
   confirm.dataset.dialogConfirm = "true";
   const cancel = cancelLabel === null ? null : closeButton(cancelLabel, "");
+  let answer: string | boolean = false;
   if (cancel) actions.append(cancel);
+  for (const [value, label] of otherAnswers) actions.append(textButton(label, () => { answer = value; close(); }));
   actions.append(confirm);
   dialog.append(actions);
 
-  let answer: string | boolean = false;
   confirm.addEventListener("click", () => { answer = field ? field.value : true; close(); });
   const closed = show(field ?? cancel ?? confirm);
   if (field instanceof HTMLInputElement) {
@@ -147,6 +155,20 @@ export async function showError(title: string, error: unknown): Promise<void> {
 
 export async function confirmOwned(title: string, message: string, confirmLabel = "Yes"): Promise<boolean> {
   return await ask({ title, message, confirmLabel, cancelLabel: "No" }) === true;
+}
+
+/** With a checkbox, which is on at first. Resolves to its state, or to null for "No". */
+export async function confirmWithOption(title: string, message: string, confirmLabel: string, option: string): Promise<{ checked: boolean } | null> {
+  const field = checkbox(true);
+  const confirmed = await ask({ title, message, content: checkRow(field, option, ""), confirmLabel, cancelLabel: "No" });
+  return confirmed ? { checked: field.checked } : null;
+}
+
+/** Two answers and "Cancel", which resolves to null. The second answer is the emphasized one, so it must not lose data. */
+export async function chooseOwned<T extends string>(title: string, message: string, other: readonly [value: T, label: string], main: readonly [value: T, label: string]): Promise<T | null> {
+  const answer = await ask({ title, message, otherAnswers: [other], confirmLabel: main[1] });
+  if (answer === false) return null;
+  return answer === other[0] ? other[0] : main[0];
 }
 
 export async function promptOwned(title: string, message: string, value: string, selectBaseName = false): Promise<string | null> {

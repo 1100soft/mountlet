@@ -168,7 +168,7 @@ const listActions: FileListActions = {
   dragStarted(entries, event) {
     fileDragStarted(entries);
     event.dataTransfer!.effectAllowed = "copyMove";
-    event.dataTransfer!.setData(DRAG_TYPE, JSON.stringify(entries.map(({ remoteId, path }) => ({ remoteId, path }))));
+    event.dataTransfer!.setData(DRAG_TYPE, JSON.stringify(entries.map(({ remoteId, path, isDir }) => ({ remoteId, path, isDir }))));
   },
   dragEnded: fileDragEnded,
 };

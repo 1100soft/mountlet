@@ -455,19 +455,132 @@ test("a paste stays in the folder where it began", { edits: true }, async page =
   await page.press(".file-actions", "Cut");
   await page.click(card("beta"));
   await page.until({ rows: root("beta") });
-  await page.hold("transfer_entry:");
+  await page.hold("transfer_entries:beta");
   await page.press(".file-actions", "Paste");
-  await page.waiting("transfer_entry:");
+  await page.waiting("transfer_entries:beta");
   await page.click(card("gamma"));
   await page.until({ rows: root("gamma") });
-  await page.release("transfer_entry:");
+  await page.release("transfer_entries:beta");
   await page.settle();
-  const targets = await page.run(() => window.fake.calls.filter(call => call.command === "transfer_entry").map(({ args }) => args.request.destinationRemoteId));
-  assert.deepEqual(targets, ["beta", "beta"]);
+  assert.deepEqual(await page.requests("transfer_entries"), [{
+    remoteId: "beta", path: "", moveEntries: true, sameName: "ask",
+    entries: ["alpha-a.txt", "alpha-b.txt"].map(path => ({ remoteId: "alpha", path, isDir: false })),
+  }]);
+});
+
+test("a paste asks about names that are taken", { edits: true }, async page => {
+  await page.run(() => { window.fake.replies.transfer_entries = ({ request }) => request.sameName === "ask" ? ["alpha-a.txt"] : []; });
+  await page.click('[data-entry-path="alpha-a.txt"]');
+  await page.press(".file-actions", "Cut");
+  await page.click(card("beta"));
+  await page.until({ rows: root("beta") });
+  const answers = async () => (await page.requests("transfer_entries")).map(request => request.sameName);
+  const pasteIsPossible = () => page.run(() => !document.querySelector('[data-action="Paste"]').disabled);
+  await page.press(".file-actions", "Paste");
+  await page.shown(".owned-dialog", "Beta already has alpha-a.txt.");
+  await page.press(".owned-dialog", "Cancel");
+  await page.settle();
+  assert.deepEqual(await answers(), ["ask"]);
+  assert(await pasteIsPossible(), "The cut file is gone although nothing was pasted");
+  await page.press(".file-actions", "Paste");
+  await page.shown(".owned-dialog", "Beta already has");
+  await page.press(".owned-dialog", "Overwrite");
+  await page.settle();
+  assert.deepEqual(await answers(), ["ask", "ask", "overwrite"]);
+  assert(!await pasteIsPossible());
+});
+
+const editedCopies = () => {
+  let edits = [{ remoteId: "alpha", path: "alpha-a.txt" }];
+  window.fake.replies.unsynced_copies = () => edits;
+  window.fake.replies.sync_offline = () => { edits = []; return []; };
+};
+
+test("removing offline files asks about edits that are only here", {}, async page => {
+  await page.run(editedCopies);
+  const remove = async () => {
+    await page.run(() => window.fake.deliver("tray-command", "remote-action:remove-offline:alpha"));
+    await page.shown(".owned-dialog", "Remove files saved");
+    await page.press(".owned-dialog", "Remove");
+    await page.settle();
+  };
+  await remove();
+  await page.shown(".owned-dialog", "Changes in alpha-a.txt are only on this computer.");
+  await page.press(".owned-dialog", "Cancel");
+  await page.settle();
+  assert.equal(await page.count("remove_all_offline"), 0);
+  await remove();
+  await page.press(".owned-dialog", "Discard changes");
+  await page.settle();
+  assert.deepEqual([await page.count("sync_offline"), await page.count("remove_all_offline")], [0, 1]);
+  await remove();
+  await page.press(".owned-dialog", "Sync now");
+  await page.settle();
+  assert.deepEqual([await page.count("sync_offline"), await page.count("remove_all_offline")], [1, 2]);
+  await remove();
+  assert.equal(await page.count("remove_all_offline"), 3);
+  // If the edits cannot be uploaded, the files stay.
+  await page.run(editedCopies);
+  await page.run(() => window.fake.fail("sync_offline:alpha", { kind: null, message: "Fixture: no connection" }));
+  await remove();
+  await page.press(".owned-dialog", "Sync now");
+  await page.shown(".owned-dialog", "Fixture: no connection");
+  assert.equal(await page.count("remove_all_offline"), 3);
+});
+
+test("deleting a remote asks about its offline files", {}, async page => {
+  await page.run(editedCopies);
+  await page.run(() => Object.assign(window.fake.replies, {
+    load_remote_config: ({ remoteId }) => ({
+      id: remoteId, alias: remoteId, provider: "dropbox", providerLabel: "Dropbox", mountPath: "", remotePath: "", mountFlags: "",
+      autoMount: null, fields: {}, secretFields: [], oauthClient: "rclone",
+    }),
+    drive_oauth_sources: () => [], oauth_client_availability: () => ({}), oauth_port_status: () => ({ available: true }),
+    delete_remote: ({ remoteId }) => { const all = window.fake.replies.list_remotes(); all.splice(all.findIndex(remote => remote.id === remoteId), 1); },
+  }));
+  const startDeleting = async id => {
+    await page.run(name => window.fake.deliver("tray-command", `remote-action:config:${name}`), id);
+    await page.shown(".modal-dialog form", "Remote name");
+    await page.run(() => document.querySelector(".modal-dialog .dialog-actions .danger").click());
+    await page.shown(".owned-dialog", "Also delete its offline files");
+  };
+  await startDeleting("beta");
+  assert(await page.run(() => document.querySelector(".owned-dialog input").checked), "The files must be deleted by default");
+  await page.press(".owned-dialog", "Delete");
+  await page.shown(".owned-dialog", "are only on this computer");
+  await page.press(".owned-dialog", "Cancel");
+  await page.settle();
+  assert.equal(await page.count("delete_remote"), 0);
+  await page.run(() => document.querySelector(".modal-dialog .dialog-actions .danger").click());
+  await page.shown(".owned-dialog", "Also delete its offline files");
+  await page.press(".owned-dialog", "Delete");
+  await page.shown(".owned-dialog", "are only on this computer");
+  await page.press(".owned-dialog", "Sync now");
+  await page.called("delete_remote");
+  await page.settle();
+  // Files that stay need no question about their edits.
+  await page.run(editedCopies);
+  await startDeleting("gamma");
+  await page.run(() => document.querySelector(".owned-dialog input").click());
+  await page.press(".owned-dialog", "Delete");
+  await page.settle();
+  const deleted = await page.run(() => window.fake.calls.filter(call => call.command === "delete_remote").map(call => call.args));
+  assert.deepEqual(deleted, [{ remoteId: "beta", deleteCopies: true }, { remoteId: "gamma", deleteCopies: false }]);
+});
+
+test("a remote that cannot be synced does not hold up the others", {}, async page => {
+  await page.run(() => {
+    window.fake.replies.changed_offline_remotes = () => ["deleted", "alpha", "beta"];
+    window.fake.fail("sync_offline:alpha", { kind: null, message: "Fixture: signed out" });
+  });
+  await page.called("sync_offline");
+  await page.settle();
+  const synced = await page.run(() => window.fake.calls.filter(call => call.command === "sync_offline").map(call => call.args.remoteId));
+  assert.deepEqual(synced.slice(0, 2), ["alpha", "beta"]);
 });
 
 test("a failed move keeps the cut files", { edits: true }, async page => {
-  await page.run(() => window.fake.fail("transfer_entry:", { kind: null, message: "Fixture: no space" }));
+  await page.run(() => window.fake.fail("transfer_entries:beta", { kind: null, message: "Fixture: no space" }));
   await page.click('[data-entry-path="alpha-a.txt"]');
   await page.press(".file-actions", "Cut");
   await page.click(card("beta"));
@@ -877,6 +990,7 @@ class Page {
     await this.press(".menu-bar", bar);
     await this.press(".context-menu", item);
   }
+  requests(command) { return this.run(name => window.fake.calls.filter(call => call.command === name).map(call => call.args.request), command); }
   count(command) { return this.run(name => window.fake.calls.filter(call => call.command === name).length, command); }
   async called(command) {
     for (let attempt = 0; attempt < 300; attempt += 1) { if (await this.count(command)) return; await pause(15); }

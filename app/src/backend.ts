@@ -112,8 +112,9 @@ export async function createRemote(request: {
   return invoke<string>("create_remote", { request });
 }
 
-export async function deleteRemote(remoteId: string): Promise<void> {
-  await invoke("delete_remote", { remoteId });
+/** With `deleteCopies`, also its files on this computer. */
+export async function deleteRemote(remoteId: string, deleteCopies: boolean): Promise<void> {
+  await invoke("delete_remote", { remoteId, deleteCopies });
 }
 
 export async function remoteRegistrationOrder(): Promise<string[]> {
@@ -233,12 +234,18 @@ export async function deleteRemoteEntry(remoteId: string, path: string, isDir: b
   if (inTauri) await invoke("delete_entry", { request: { remoteId, path }, isDir });
 }
 
-export async function transferRemoteEntry(sourceRemoteId: string, sourcePath: string, destinationRemoteId: string, destinationPath: string, moveEntry: boolean): Promise<void> {
-  if (inTauri) await invoke("transfer_entry", { request: { sourceRemoteId, sourcePath, destinationRemoteId, destinationPath, moveEntry } });
+export type EntryToTransfer = Pick<FileEntry, "remoteId" | "path" | "isDir">;
+/** What to do with items whose names are taken. `ask` changes nothing then. */
+export type SameName = "ask" | "overwrite" | "keep_both";
+
+/** Copies or moves into the folder `path`. Resolves to the names that are taken, for `ask`. */
+export async function transferRemoteEntries(remoteId: string, path: string, entries: readonly EntryToTransfer[], moveEntries: boolean, sameName: SameName): Promise<string[]> {
+  return inTauri ? invoke<string[]>("transfer_entries", { request: { remoteId, path, entries, moveEntries, sameName } }) : [];
 }
 
-export async function uploadLocalPaths(remoteId: string, destinationPath: string, localPaths: readonly string[]): Promise<void> {
-  if (inTauri) await invoke("upload_local_paths", { request: { remoteId, destinationPath, localPaths } });
+/** The same for files and folders of this computer. */
+export async function uploadLocalPaths(remoteId: string, path: string, localPaths: readonly string[], sameName: SameName): Promise<string[]> {
+  return inTauri ? invoke<string[]>("upload_local_paths", { request: { remoteId, path, localPaths, sameName } }) : [];
 }
 
 export interface NativeFileDrop {
@@ -262,6 +269,14 @@ export async function listenNativeFileDrop(handler: (drop: NativeFileDrop) => vo
 
 export async function makeRemoteEntryOffline(remoteId: string, path: string, isDir: boolean): Promise<void> {
   if (inTauri) await invoke("make_offline", { request: { remoteId, path }, isDir });
+}
+
+/**
+ * Copies with edits that are not in the cloud yet. Without a remote, of all remotes. Without
+ * paths, everywhere in it. `withCache` adds copies that were not saved for offline use.
+ */
+export async function unsyncedCopies(remoteId: string | null, paths: readonly string[] | null, withCache: boolean): Promise<Array<{ remoteId: string; path: string }>> {
+  return inTauri ? invoke<Array<{ remoteId: string; path: string }>>("unsynced_copies", { remoteId, paths, withCache }) : [];
 }
 
 export async function removeRemoteEntryOffline(remoteId: string, path: string): Promise<void> {
