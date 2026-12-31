@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M15.
+**Next step:** M16.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -21,7 +21,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M12 | Verified | The commit that adds `tray.rs`, and the fixes after it |
 | M13 | Verified | The commit that adds `browser_state.ts` |
 | M14 | Verified | The commit that adds `license_dialog.ts`, and the fix after it |
-| M15–M20 | Not started | |
+| M15 | Verified | The commit that adds `browser_pane.ts` |
+| M16–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -265,6 +266,20 @@ settings or shortcuts showed nothing; a menu stayed open after a click on its se
 undo a deactivation; not covered by a scenario.
 Not yet observed: a real license, bundle, report and notice.
 Next: M15.
+
+## M15, verified, 31 December 2026
+
+Changed: the file browser moved from `main.ts` to eight files. Copy, delete and the other file actions existed three times
+(button, menu, key) and now once. The list knows nothing about remotes; `browser_pane.ts` gives it its actions.
+Checks: gate passed. The old and the new page were driven with the same random actions (keys, clicks, menus, drags,
+searches, failures) in both windows: 130 sequences, 3,818 steps. Page, stored data and commands were equal, except for the
+moment of a delayed search. The comparison is not in the repository.
+Bugs fixed, with scenarios that failed before: files of a long paste went to the folder that the user opened meanwhile; a
+failed move forgot the cut files; the list lost the focus after a rename, opening or saving a file (part of 17). Also, an
+error of a file action could appear on, and lock, another remote that the user had chosen meanwhile; no scenario.
+For now these files import from `main.ts`. That ends with M18.
+Not yet observed: dragging to another program, real offline files.
+Next: M16.
 
 ## Open bugs
 

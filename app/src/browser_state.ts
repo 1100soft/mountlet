@@ -52,8 +52,8 @@ export function rememberFolder(listing: FolderSnapshot): void {
   browserState.folders.set(folderKey(listing.remoteId, listing.path), listing);
 }
 
-export function forgetShownFolder(): void {
-  browserState.folders.delete(folderKey(browserState.remoteId, browserState.path));
+export function forgetFolder(remoteId: string, path: string): void {
+  browserState.folders.delete(folderKey(remoteId, path));
 }
 
 export function isShown(remoteId: string, path: string): boolean {

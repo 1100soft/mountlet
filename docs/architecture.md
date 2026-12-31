@@ -79,7 +79,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 
 | File | Owns |
 | --- | --- |
-| `main.ts` | Everything not listed below: both panes, search, keyboard, startup. Will be divided |
+| `main.ts` | Everything not listed below: remote list, search, focus, keyboard, startup. Will be divided |
 | `backend.ts` | Every command and event. Returns sample data in a plain browser |
 | `remote_state.ts` ✓ | The list of remotes, which one is chosen, and what is wrong with each |
 | `browser_state.ts` ✓ | What the file browser shows, and the last listing of each folder |
@@ -91,6 +91,14 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `google_account_dialog.ts` | The shared settings form for a Google account |
 | `google_remotes.ts` | Which remotes share one card |
 | `remote_auth.ts` | OAuth client choices, and what to show for an error |
+| `browser_pane.ts` ✓ | Draws the file browser, and handles its keys |
+| `browser_navigation.ts` ✓ | Chooses the remote and folder that are shown, and loads them |
+| `browser_memory.ts` ✓ | Folder and file that were chosen last in each remote |
+| `file_list.ts` ✓ | The list of files, with only the visible rows on the page |
+| `file_actions.ts` ✓ | Copy, delete, rename, new files, offline copies; their buttons and menu |
+| `file_drag.ts` ✓ | Dragging files out to another program |
+| `offline_files.ts` ✓ | Sync of files kept on this device, and conflicts |
+| `sign_in_panel.ts` ✓ | The panel over the files until the user has signed in |
 | `dom.ts` ✓ | Making elements, a time limit for a reply, the short message at the bottom |
 | `dialogs.ts` | Dialog frame, focus trap, confirm and prompt, scaled menus |
 | `settings_dialog.ts`, `shortcuts_dialog.ts` | Their dialogs |

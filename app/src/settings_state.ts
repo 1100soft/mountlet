@@ -2,6 +2,7 @@
 
 import type { DesktopHints } from "./backend.ts";
 import type { AppSettings, Preferences } from "./model.ts";
+import { matchesShortcut } from "./shortcuts.ts";
 
 /** In two-window mode, the same page runs a second time as the file browser. */
 export const isBrowserWindow = new URLSearchParams(location.search).has("browser");
@@ -22,3 +23,8 @@ export const settingsState = {
   shortcuts: {} as Record<string, string[]>,
   hints: null as DesktopHints | null,
 };
+
+/** Whether the user has assigned this key to the action. */
+export function isShortcut(event: KeyboardEvent, action: string): boolean {
+  return matchesShortcut(event, action, settingsState.shortcuts);
+}

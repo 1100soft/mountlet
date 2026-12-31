@@ -397,6 +397,48 @@ test("browser window: only the newest selection is shown", detached, async page 
   await page.until({ title: "Alpha (Drive)", rows: root("alpha") });
 });
 
+test("the list keeps the focus after a rename and after opening a file", { edits: true }, async page => {
+  await page.click('[data-entry-path="alpha-a.txt"]');
+  await page.key("F2");
+  await page.type("z");
+  await page.key("Enter");
+  await page.called("rename_entry");
+  await page.settle();
+  await page.until({ focus: "files" });
+  await page.key("Enter");
+  await page.called("open_entry");
+  await page.settle();
+  await page.until({ focus: "files" });
+});
+
+test("a paste stays in the folder where it began", { edits: true }, async page => {
+  await page.click('[data-entry-path="alpha-a.txt"]');
+  await page.key("ArrowDown", "Shift");
+  await page.press(".file-actions", "Cut");
+  await page.click(card("beta"));
+  await page.until({ rows: root("beta") });
+  await page.hold("transfer_entry:");
+  await page.press(".file-actions", "Paste");
+  await page.waiting("transfer_entry:");
+  await page.click(card("gamma"));
+  await page.until({ rows: root("gamma") });
+  await page.release("transfer_entry:");
+  await page.settle();
+  const targets = await page.run(() => window.fake.calls.filter(call => call.command === "transfer_entry").map(({ args }) => args.request.destinationRemoteId));
+  assert.deepEqual(targets, ["beta", "beta"]);
+});
+
+test("a failed move keeps the cut files", { edits: true }, async page => {
+  await page.run(() => window.fake.fail("transfer_entry:", { kind: null, message: "Fixture: no space" }));
+  await page.click('[data-entry-path="alpha-a.txt"]');
+  await page.press(".file-actions", "Cut");
+  await page.click(card("beta"));
+  await page.until({ rows: root("beta") });
+  await page.press(".file-actions", "Paste");
+  await page.shown(".browser-status", "Fixture: no space");
+  assert(await page.run(() => !document.querySelector('[data-action="Paste"]').disabled));
+});
+
 test("a click beside a notice counts as closing it", {}, async page => {
   await page.run(() => {
     window.fake.replies.poll_notifications = () => [{ key: "n1", title: "Notice", message: "", level: "info", critical: true, url: "", updatedAt: "", seen: false, deletable: false }];
@@ -589,7 +631,7 @@ class Page {
   /** Presses the button with this text inside the first match of the selector. */
   press(selector, text) {
     return this.run((name, label) => {
-      const button = [...document.querySelectorAll(`${name} button`)].find(item => item.textContent === label);
+      const button = [...document.querySelectorAll(`${name} button`)].find(item => item.textContent === label || item.dataset.action === label);
       if (!button) throw new Error(`${name} has no button ${label}`);
       button.click();
     }, selector, text);
