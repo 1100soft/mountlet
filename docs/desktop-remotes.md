@@ -30,7 +30,7 @@ Data Protection.
 **Owners.** Pairing and session in `app/src-tauri/src/icloud_accounts.rs`
 (`icloud_companion`, `share_icloud_session`), sign-in in `sign_in.rs`
 (`config_wizard_step`), discovery in `remotes.rs` (`discover_state`); frontend card grouping in `app/src/google_remotes.ts` and
-service toggle in `app/src/main.ts`.
+service toggle in `app/src/remote_mount.ts` (`switchService`).
 
 **Invariants.**
 
@@ -66,9 +66,9 @@ lose which remote failed, especially when verification succeeded but listing
 did not. Keeping the error on the remote preserves recovery context and iCloud
 troubleshooting links.
 
-**Owners.** Frontend state and overlay in `app/src/main.ts`
-(`remotesNeedingSignIn`, `remoteSignInFailures`, `updateBrowserSignIn`,
-`applyRemoteAttention`); event contracts in `app/src/backend.ts`
+**Owners.** Frontend state in `app/src/remote_state.ts`
+(`needSignIn`, `errors`) and `app/src/remote_sign_in.ts`
+(`applyRemoteAttention`), overlay in `app/src/sign_in_panel.ts`; event contracts in `app/src/backend.ts`
 (`RemoteAttention`, `remote-authenticated`, `remote-attention`).
 
 **Invariants.**
@@ -98,7 +98,7 @@ browser status line.
 **Owners.** Classification and wording in
 `app/src-tauri/src/rclone_messages.rs` (`Failure`); OAuth membership in
 `app/src/remote_auth.ts`; stream capture in
-`app/src-tauri/src/rclone_process.rs` (`capture_rclone`); UI wiring in `app/src/main.ts`,
+`app/src-tauri/src/rclone_process.rs` (`capture_rclone`); UI wiring in `app/src/remote_sign_in.ts`,
 `app/src/dialogs.ts`, and `app/src/backend.ts`.
 
 **Invariants.**
@@ -143,7 +143,7 @@ native mounts coherent without a hosted push relay or remount.
 **Owners.** Rust `list_folder` and `invalidate_folder` in `folders.rs`, and
 `signal_mount` in `mounts.rs`; frontend
 `listFolder`/`invalidateFolder` in `app/src/backend.ts` and polling in
-`app/src/main.ts`. Linux/macOS daemon mount logging invariants live in
+`app/src/browser_navigation.ts`. Linux/macOS daemon mount logging invariants live in
 [app/DEVELOPMENT.md](../app/DEVELOPMENT.md).
 
 **Invariants.**

@@ -1,7 +1,7 @@
 // Drives the built frontend in Chrome against a fake native side.
 //
-// Covers the behavior of main.ts that has no unit tests: selection, late
-// replies, search, focus and keyboard, for the single window, the main window
+// Covers the behavior of the page that has no unit tests: startup, selection,
+// late replies, search, focus and keyboard, for the single window, the main window
 // with a detached browser, and that browser window. Input goes through the
 // browser's real event pipeline. The fake can hold back a reply, which is how
 // a late or reordered answer is produced on purpose.
@@ -138,6 +138,7 @@ function visibleState() {
   };
 }
 
+// `before` runs in the page before the app starts, and `ready` is then the state to wait for.
 const tests = [];
 const test = (name, options, body) => tests.push({ name, options: { mode: "single", ...options }, body });
 const root = id => ["Folder", "Large", `${id}-a.txt`, `${id}-b.txt`, `${id}-c.txt`];
@@ -607,6 +608,66 @@ test("Enter never opens a result of the previous search", {}, async page => {
   await page.until({ active: "beta", path: "Folder", focus: "files" });
 });
 
+const noRclone = () => {
+  window.found = false;
+  window.fake.replies.check_prerequisites = () => [{ key: "rclone", label: "rclone", ready: window.found, detail: "Not installed", helpUrl: "" }];
+};
+test("without rclone, the start waits and then goes on by itself", { before: noRclone, ready: { focus: "BUTTON" } }, async page => {
+  await page.shown(".modal-dialog", "Prepare Mountlet");
+  assert.equal(await page.count("list_remotes"), 0);
+  await page.run(() => { window.found = true; });
+  await page.until({ rows: root("alpha"), focus: "card:alpha" });
+  assert.equal(await page.count("quit_app"), 0);
+});
+
+test("without rclone, closing the question ends the app", { before: noRclone, ready: { focus: "BUTTON" } }, async page => {
+  await page.press(".modal-dialog", "Close");
+  await page.called("quit_app");
+  assert.equal(await page.count("list_remotes"), 0);
+});
+
+const failedStart = () => window.fake.fail("list_remotes:", { kind: null, message: "The list is damaged." });
+test("a failed start explains itself", { before: failedStart, ready: { focus: "BUTTON" } }, async page => {
+  await page.shown(".modal-dialog", "The list is damaged.");
+});
+
+const lateLicense = () => {
+  const status = { ...window.fake.replies.license_status(), state: "expired", licenseKey: "MNT-1" };
+  window.fake.replies.license_status = () => status;
+  window.fake.hold("license_status:");
+  const { setTimeout } = window; // The app waits 15 seconds for the license.
+  window.setTimeout = (run, delay, ...rest) => setTimeout(run, delay === 15000 ? 50 : delay, ...rest);
+};
+test("a license reply after its time limit does not lock the app", { before: lateLicense }, async page => {
+  await page.release("license_status:");
+  await page.settle();
+  await page.click(card("beta"));
+  await page.menu("Mount", "Mount all");
+  await page.called("toggle_mount");
+  assert.equal(await page.run(() => document.querySelectorAll(".license-lock-banner").length), 0);
+});
+
+test("commands of the tray reach the page and the right remote", {}, async page => {
+  await page.run(() => window.fake.deliver("tray-command", "remote-action:select:beta"));
+  await page.until({ active: "beta", rows: root("beta") });
+  await page.run(() => window.fake.deliver("tray-command", "remote-action:select:unknown:id"));
+  await page.run(() => window.fake.deliver("tray-command", "license"));
+  await page.shown(".license-form");
+  await page.until({ active: "beta" });
+});
+
+test("the sort menu sorts, and closes on a click beside it", {}, async page => {
+  const order = () => page.run(() => [...document.querySelectorAll(".remote-card")].map(item => item.dataset.remoteId).join());
+  await page.click('.icon-button[title="Sort remotes"]');
+  await page.press(".context-menu", "Reverse order");
+  assert.equal(await order(), "gamma,beta,alpha");
+  await page.click('.icon-button[title="Sort remotes"]');
+  await page.shown(".context-menu", "Registration time");
+  await page.click(".browser-title");
+  assert.equal(await page.run(() => document.querySelectorAll(".context-menu, .sort-popup").length), 0);
+  assert.equal(await order(), "gamma,beta,alpha");
+});
+
 test("browser window: a delayed remote list does not bring back an older selection", detached, async page => {
   await page.hold("list_remotes:");
   await page.run(() => window.fake.deliver("browser-state", { remoteId: "gamma", path: "" }));
@@ -749,11 +810,11 @@ async function runTest(connection, origin, { name, options, body }) {
     await page.send("Page.enable");
     await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const native = { mode: options.mode, label: options.label ?? "main", state: options.state ?? ["", ""], edits: options.edits ?? false };
-    await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${fakeNative})(${JSON.stringify(native)})` });
+    await page.send("Page.addScriptToEvaluateOnNewDocument", { source: `(${fakeNative})(${JSON.stringify(native)});(${options.before ?? (() => {})})()` });
     await page.send("Page.navigate", { url: `${origin}/${options.query ?? ""}` });
     // Startup ends by restoring the focus; input before that would race it.
-    const ready = options.mode === "multiple" && !options.query ? { active: "alpha", focus: "card:alpha" }
-      : options.query ? { focus: "files" } : { rows: root("alpha"), focus: "card:alpha" };
+    const ready = options.ready ?? (options.mode === "multiple" && !options.query ? { active: "alpha", focus: "card:alpha" }
+      : options.query ? { focus: "files" } : { rows: root("alpha"), focus: "card:alpha" });
     // Loading is slow while the gate compiles. A real stall reports its place.
     await page.until(ready, 15000).catch(async error => {
       const calls = await page.run(() => window.fake?.calls.map(call => call.command) ?? "no page").catch(String);

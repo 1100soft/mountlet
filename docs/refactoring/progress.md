@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M18.
+**Next step:** M19.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -24,7 +24,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M15 | Verified | The commit that adds `browser_pane.ts` |
 | M16 | Verified | The commit that adds `remote_list.ts` |
 | M17 | Verified | The commit that adds `focus.ts` |
-| M18–M20 | Not started | |
+| M18 | Verified | The commit that adds `startup.ts` |
+| M19–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -313,6 +314,20 @@ menu moved through the remotes behind it, and now move in the menu; Enter during
 search before.
 Not yet observed: real clicks after reopening from the tray, on each desktop.
 Next: M18.
+
+## M18, verified, 31 December 2026
+
+Changed: `main.ts` (911 lines) is now the entry, 24 lines. `start()` became named steps in `startup.ts`; all events are
+wired in `native_events.ts`, with the tray commands in two tables that the IPC contract check reads. No file imports
+`main.ts`.
+Checks: gate passed. 23 kinds of start (license states, slow or failing replies, Wayland, no rclone, auto-mount and more)
+in three window setups, with the order of the native calls, and then random tray commands, events, drops and buttons: 69
+sequences, 987 steps, equal except for timing and the points below. Not in the repository.
+Bugs fixed, with scenarios that failed before: a failed start left an empty window without a message; a license reply
+after 15 seconds could lock the app for good with "Checking license…"; the sort menu closed only after a choice, and is
+now an ordinary menu. A failed smoke check now ends the app at once with its reason (tried with a deliberate failure).
+Not yet observed: the start on each desktop with a real license.
+Next: M19.
 
 ## Open bugs
 

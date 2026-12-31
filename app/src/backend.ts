@@ -53,9 +53,9 @@ export async function startupSmokeEnabled(): Promise<boolean> {
   return inTauri ? invoke<boolean>("startup_smoke_enabled") : false;
 }
 
-export async function completeStartupSmoke(checks: readonly string[]): Promise<boolean> {
+export async function completeStartupSmoke(checks: readonly string[], failure: string | null): Promise<boolean> {
   if (!inTauri) return false;
-  return invoke<boolean>("complete_startup_smoke", { checks });
+  return invoke<boolean>("complete_startup_smoke", { checks, failure });
 }
 
 export async function listRemotes(): Promise<Remote[]> {
@@ -487,7 +487,10 @@ export async function rememberBrowserState(remoteId: string, path: string): Prom
   if (inTauri) await invoke("set_browser_state", { remoteId, path });
 }
 
-export async function getBrowserState(): Promise<{ remoteId: string; path: string } | null> {
+/** What the file browser shows. With `focus`, its window also gets the focus. */
+export interface SharedBrowserState { remoteId: string; path: string; focus?: boolean }
+
+export async function getBrowserState(): Promise<SharedBrowserState | null> {
   if (!inTauri) return null;
   const [remoteId, path] = await invoke<[string, string]>("get_browser_state");
   return remoteId ? { remoteId, path } : null;
@@ -506,10 +509,10 @@ export async function browserWindowSide(): Promise<"left" | "right"> {
   return invoke<"left" | "right">("browser_window_side");
 }
 
-export async function listenBrowserState(handler: (value: { remoteId: string; path: string; focus?: boolean }) => void): Promise<() => void> {
+export async function listenBrowserState(handler: (value: SharedBrowserState) => void): Promise<() => void> {
   if (!inTauri) return () => undefined;
   const { listen } = await import("@tauri-apps/api/event");
-  return listen<{ remoteId: string; path: string; focus?: boolean }>("browser-state", event => handler(event.payload));
+  return listen<SharedBrowserState>("browser-state", event => handler(event.payload));
 }
 
 export async function requestGoogleService(remoteId: string): Promise<void> {

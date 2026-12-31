@@ -16,9 +16,9 @@ import { fileListHasFocus, focusRemoteList, focusSearchField, syncFocusChrome } 
 import { showRcloneOutput } from "./help_dialogs.ts";
 import { actionIcon, providerIcon } from "./icons.ts";
 import { pointsToRemotes } from "./keyboard.ts";
-import { render } from "./main.ts";
 import { parentPath, type FileEntry } from "./model.ts";
 import { clearCache, removeOfflineFiles, synchronizeOffline } from "./offline_files.ts";
+import { render } from "./page.ts";
 import { describeRemoteFailure } from "./remote_auth.ts";
 import { changeRemoteMount, switchService } from "./remote_mount.ts";
 import { cardServices, remoteState } from "./remote_state.ts";

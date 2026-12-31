@@ -8,7 +8,6 @@ import { focusRemoteList } from "./focus.ts";
 import { sameRemoteCard } from "./google_remotes.ts";
 import { providerIcon } from "./icons.ts";
 import { licenseLocked } from "./license_state.ts";
-import { scheduleNativeLayout } from "./main.ts";
 import { formatBytes, type Remote } from "./model.ts";
 import { canSignIn } from "./remote_auth.ts";
 import { hoverSelects, suppressRemoteHover } from "./remote_hover.ts";
@@ -17,6 +16,7 @@ import { showRemoteConfig } from "./remote_settings.ts";
 import { signInFromMenu } from "./remote_sign_in.ts";
 import { cardServices, chosenService, isOnCard, remoteById, remoteState, visibleRemotes } from "./remote_state.ts";
 import { renderSearchResults } from "./search.ts";
+import { scheduleNativeLayout } from "./window_size.ts";
 
 let draggedRemote = "";
 /** The list gives the focus back to a card, which is not a choice of the user. */

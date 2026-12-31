@@ -9,7 +9,6 @@ import { persistBrowserFolder, persistBrowserPath, rememberedFolderPath, syncBro
 import { applyBrowserFolderView, setBrowserProblem } from "./browser_pane.ts";
 import { browserState, forgetFolder, isShown, rememberFolder, showFolder } from "./browser_state.ts";
 import { fileListHasFocus } from "./focus.ts";
-import { scheduleNativeLayout } from "./main.ts";
 import { parentPath, type FolderSnapshot } from "./model.ts";
 import { resolveOfflineConflicts } from "./offline_files.ts";
 import { updateRemoteCards } from "./remote_list.ts";
@@ -17,6 +16,7 @@ import { remoteById, remoteState } from "./remote_state.ts";
 import { startSearch } from "./search.ts";
 import { searchIsActive } from "./search_state.ts";
 import { isBrowserWindow, preferences, settingsState } from "./settings_state.ts";
+import { scheduleNativeLayout } from "./window_size.ts";
 
 let selectionRequest: Promise<void> = Promise.resolve();
 

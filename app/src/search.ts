@@ -12,12 +12,12 @@ import { browserState, showFolder } from "./browser_state.ts";
 import { element } from "./dom.ts";
 import { focusRemoteList } from "./focus.ts";
 import { chromeIcon, providerIcon } from "./icons.ts";
-import { scheduleNativeLayout } from "./main.ts";
 import { hoverSelects, suppressRemoteHover } from "./remote_hover.ts";
 import { renderRemoteList, selectAdjacentRemote } from "./remote_list.ts";
 import { remoteById, remoteState } from "./remote_state.ts";
 import { finishSearch, searchHasResults, searchIsActive, searchState, type SearchScope } from "./search_state.ts";
 import { isBrowserWindow, preferences } from "./settings_state.ts";
+import { scheduleNativeLayout } from "./window_size.ts";
 
 interface SearchView {
   list: string;

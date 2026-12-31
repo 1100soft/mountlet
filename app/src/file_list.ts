@@ -4,9 +4,9 @@
 import { element } from "./dom.ts";
 import { metricsAt } from "./geometry.ts";
 import { fileIcon } from "./icons.ts";
-import { fileViewportBudget } from "./main.ts";
 import { formatBytes, type FileEntry } from "./model.ts";
 import { preferences } from "./settings_state.ts";
+import { fileViewportBudget } from "./window_size.ts";
 
 /** What the owner of the list does about the user's actions. */
 export interface FileListActions {

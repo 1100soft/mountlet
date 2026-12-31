@@ -79,7 +79,16 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 
 | File | Owns |
 | --- | --- |
-| `main.ts` | Everything not listed below: page, window size, appearance, license, startup. Will be divided |
+| `main.ts` ✓ | The entry of both windows. Chooses between the start and the smoke. No file imports it |
+| `startup.ts` ✓ | The steps of the start, in order |
+| `native_events.ts` ✓ | Events from the native side, the tray and the other window, and what each one does |
+| `license_gate.ts` ✓ | Locking the app, renewing the license, and going on afterwards |
+| `prerequisites.ts` ✓ | The dialog that waits for rclone |
+| `page.ts` ✓ | Draws the page: list of remotes with its bars, file browser beside it |
+| `toolbar.ts` ✓ | Menu bar and buttons at the top |
+| `window_size.ts` ✓ | Measures the page for the native side, which sets the size of the windows |
+| `appearance.ts` ✓ | Changing, applying and saving theme and zoom |
+| `app_settings.ts` ✓ | Opens settings and shortcuts, and applies what was saved |
 | `backend.ts` | Every command and event. Returns sample data in a plain browser |
 | `remote_state.ts` ✓ | The list of remotes, which one is chosen, and what is wrong with each |
 | `browser_state.ts` ✓ | What the file browser shows, and the last listing of each folder |
@@ -104,7 +113,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `browser_memory.ts` ✓ | Folder and file that were chosen last in each remote |
 | `file_list.ts` ✓ | The list of files, with only the visible rows on the page |
 | `file_actions.ts` ✓ | Copy, delete, rename, new files, offline copies; their buttons and menu |
-| `file_drag.ts` ✓ | Dragging files out to another program |
+| `file_drag.ts` ✓ | Dragging files out to another program, and in from one |
 | `offline_files.ts` ✓ | Sync of files kept on this device, and conflicts |
 | `sign_in_panel.ts` ✓ | The panel over the files until the user has signed in |
 | `dom.ts` ✓ | Making elements, a time limit for a reply, the short message at the bottom |
@@ -121,6 +130,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `geometry.ts` | Sizes at each zoom step |
 | `icons.ts` | Provider, action and file icons |
 | `license_startup.ts`, `license_key_paste.ts` | Renewal at launch; pasting a key |
+| `startup_smoke.ts` ✓ | The page's part of the startup smoke |
 | `remote_dialog_smoke.ts` | Dialog checks used by the startup smoke |
 
 ## Checks

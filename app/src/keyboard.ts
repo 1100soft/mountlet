@@ -1,10 +1,10 @@
 // Keys and the mouse wheel for the whole page. The file list and the search fields handle
 // their own keys first, and a dialog keeps all keys to itself.
 
+import { cycleTheme, resetZoom, setZoom } from "./appearance.ts";
 import { openRemoteWeb } from "./backend.ts";
 import { fileList } from "./browser_pane.ts";
 import { focusBrowserList, focusRemoteList, focusSearchField } from "./focus.ts";
-import { browserSide, cycleTheme, resetZoom, setZoom } from "./main.ts";
 import { activeCard, moveSelectedRemote, selectAdjacentRemote } from "./remote_list.ts";
 import { changeRemoteMount } from "./remote_mount.ts";
 import { showRemoteConfig } from "./remote_settings.ts";
@@ -12,6 +12,7 @@ import { remoteById, remoteState } from "./remote_state.ts";
 import { moveSearchSelection } from "./search.ts";
 import { searchHasResults } from "./search_state.ts";
 import { isBrowserWindow, isShortcut } from "./settings_state.ts";
+import { browserSide } from "./window_size.ts";
 
 /** The arrow keys point to a pane on the screen, and the browser can be on either side. */
 export const pointsToBrowser = (key: string): boolean => key === (browserSide() === "left" ? "ArrowLeft" : "ArrowRight");

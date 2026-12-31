@@ -1,13 +1,19 @@
-// Dragging files out of the window into another program.
+// Dragging files out of the window into another program, and from another program into it.
 //
-// Inside the window this is a drag of the page. When the pointer leaves the window, the
+// Inside the window, a drag out is a drag of the page. When the pointer leaves the window, the
 // files are downloaded and the system takes over the drag.
 
 import { startDrag } from "@crabnebula/tauri-plugin-drag";
-import { dragPreviewIcon, materializeEntriesForDrag } from "./backend.ts";
+import { dragPreviewIcon, invalidateFolder, materializeEntriesForDrag, uploadLocalPaths, type NativeFileDrop } from "./backend.ts";
+import { rememberedFolderPath } from "./browser_memory.ts";
+import { refreshFolder } from "./browser_navigation.ts";
+import { browserState, isShown } from "./browser_state.ts";
+import { confirmOwned, showError } from "./dialogs.ts";
 import { showToast } from "./dom.ts";
 import type { FileEntry } from "./model.ts";
 import { describeRemoteFailure } from "./remote_auth.ts";
+import { chosenService, remoteById } from "./remote_state.ts";
+import { preferences } from "./settings_state.ts";
 
 let entries: readonly FileEntry[] = [];
 let systemDrag = false;
@@ -41,3 +47,21 @@ window.addEventListener("dragleave", event => {
     || event.clientX >= window.innerWidth - 1 || event.clientY >= window.innerHeight - 1;
   if (leftWindow) void dragOutside();
 });
+
+/** The files go to the folder or remote under the pointer, otherwise to the shown folder. */
+export async function uploadDroppedFiles({ paths, clientX, clientY }: NativeFileDrop): Promise<void> {
+  if (!paths.length || !browserState.remoteId || !preferences.integratedFileEdits) return;
+  const target = document.elementFromPoint(clientX, clientY);
+  const card = remoteById(target?.closest<HTMLElement>(".remote-card")?.dataset.remoteId);
+  const row = target?.closest<HTMLElement>(".file-row[data-entry-directory=true]");
+  const remote = card ? chosenService(card) : remoteById(browserState.remoteId);
+  if (!remote) return;
+  const folder = row?.dataset.entryPath || (card ? rememberedFolderPath(remote.id) : browserState.path);
+  const question = `Upload ${paths.length} local item${paths.length === 1 ? "" : "s"} to ${remote.name}${folder ? `/${folder}` : ""}?`;
+  if (!await confirmOwned("Upload local items?", question, "Upload")) return;
+  try {
+    await uploadLocalPaths(remote.id, folder, paths);
+    if (isShown(remote.id, folder)) await refreshFolder();
+    else await invalidateFolder(remote.id, folder);
+  } catch (error) { await showError("Upload files", error); }
+}

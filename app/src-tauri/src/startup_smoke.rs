@@ -10,7 +10,7 @@ use std::time::Duration;
 use std::{env, fs};
 use tauri::Manager;
 
-/// The page must report all of these.
+/// The page must report all of these. `failure` tells why it could not.
 const CHECKS: &[&str] = &[
     "app-version",
     "remote-state",
@@ -46,15 +46,20 @@ pub(crate) fn complete_startup_smoke(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     checks: Vec<String>,
+    failure: Option<String>,
 ) -> Result<bool, String> {
     let Some(marker) = marker() else {
         return Ok(false);
     };
-    if !CHECKS
+    let complete = CHECKS
         .iter()
-        .all(|expected| checks.iter().any(|check| check == expected))
-    {
-        return Err(format!("Startup smoke checks are incomplete: {checks:?}"));
+        .all(|expected| checks.iter().any(|check| check == expected));
+    if failure.is_some() || !complete {
+        // Ending now, and not at the time limit, also puts the reason in the log.
+        let reason = failure.unwrap_or_else(|| "a check is missing".into());
+        eprintln!("Startup smoke failed: {reason}\nChecks passed: {checks:?}");
+        app.exit(1);
+        return Ok(false);
     }
     let main = app.get_webview_window("main");
     let settings = app_settings();
