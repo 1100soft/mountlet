@@ -117,13 +117,15 @@ approval, increase quota, or eliminate provider throttling.
    support email, audience **External**, and your developer contact email.
 4. Under **Branding**, supply your homepage and privacy-policy URLs and verify
    your domain when requested.
-5. Under **Data Access → Add or remove scopes**, add these full scope URLs:
+5. Under **Data Access → Add or remove scopes**, add this full scope URL:
 
    ```text
-   https://www.googleapis.com/auth/docs
    https://www.googleapis.com/auth/drive
-   https://www.googleapis.com/auth/drive.metadata.readonly
    ```
+
+   Mountlet requests no other scope by default, and each scope needs a
+   justification. Users who choose another **scope** in the remote's options
+   still see the unverified-app warning.
 
 6. Under **Audience**, add your Google account as a test user.
 7. Under **Clients → Create client**, choose **Desktop app**, name it `Mountlet
@@ -138,8 +140,10 @@ approval, increase quota, or eliminate provider throttling.
    Click **Add secret** for each. Do not put these in the Variables tab.
 9. Test sign-in, then use **Audience → Publish app** and submit verification
    through Google's verification interface. Prepare a video showing Mountlet's
-   sign-in and use of the requested scopes. Review may require additional
-   evidence/security assessment; publishing alone does not complete verification.
+   sign-in and use of the requested scope. Under **What features will you use?**,
+   select **Drive sync client**. `drive` is a restricted scope, so the review may
+   also require a security assessment, and Google repeats it every year.
+   Publishing alone does not complete verification.
 
 Source checked: https://rclone.org/drive/#making-your-own-client-id.
 
