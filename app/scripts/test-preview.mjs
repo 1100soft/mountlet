@@ -561,6 +561,52 @@ test("a menu closes on a click beside it, even after a click on its separator", 
   assert.equal(await page.run(() => document.querySelectorAll(".context-menu").length), 0);
 });
 
+test("the focus returns after a dialog and after a menu", {}, async page => {
+  await page.key("ArrowRight");
+  await page.until({ focus: "files" });
+  await page.menu("App", "License");
+  await page.shown(".license-form");
+  await page.key("Escape");
+  await page.until({ focus: "files" });
+  await page.click(card("beta"));
+  await page.until({ active: "beta", focus: "card:beta" });
+  await page.key("ContextMenu");
+  await page.shown(".context-menu");
+  await page.key("Escape");
+  await page.until({ active: "beta", focus: "card:beta" });
+  assert.equal(await page.run(() => document.querySelectorAll(".context-menu").length), 0);
+});
+
+test("the arrow keys stay in an open menu", {}, async page => {
+  await page.key("ContextMenu");
+  await page.shown(".context-menu");
+  const chosen = () => page.run(() => document.activeElement.closest(".context-menu") ? document.activeElement.textContent : null);
+  const first = await chosen();
+  await page.key("ArrowDown");
+  const second = await chosen();
+  assert(first && second && first !== second, `The menu went from ${first} to ${second}`);
+  await page.key("ArrowUp");
+  assert.equal(await chosen(), first);
+  await page.settle();
+  await page.until({ active: "alpha" });
+});
+
+test("Enter never opens a result of the previous search", {}, async page => {
+  await page.key("f");
+  await page.type("o");
+  await page.until({ globalStatus: "3 results" });
+  await page.hold("search_index:ok");
+  await page.type("k");
+  await page.key("Enter");
+  await page.waiting("search_index:ok");
+  await page.settle();
+  await page.until({ active: "alpha", focus: "global-search" });
+  await page.release("search_index:ok");
+  await page.until({ globalSelected: "ok-one.txt" });
+  await page.key("Enter");
+  await page.until({ active: "beta", path: "Folder", focus: "files" });
+});
+
 test("browser window: a delayed remote list does not bring back an older selection", detached, async page => {
   await page.hold("list_remotes:");
   await page.run(() => window.fake.deliver("browser-state", { remoteId: "gamma", path: "" }));
@@ -604,7 +650,7 @@ class Connection {
   }
 }
 
-const KEYS = { Enter: [13, "\r"], Escape: [27], Backspace: [8], Home: [36], End: [35], ArrowLeft: [37], ArrowUp: [38], ArrowRight: [39], ArrowDown: [40], F2: [113] };
+const KEYS = { ContextMenu: [93], Enter: [13, "\r"], Escape: [27], Backspace: [8], Home: [36], End: [35], ArrowLeft: [37], ArrowUp: [38], ArrowRight: [39], ArrowDown: [40], F2: [113] };
 const pause = milliseconds => new Promise(done => setTimeout(done, milliseconds));
 
 class Page {

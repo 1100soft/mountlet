@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M17.
+**Next step:** M18.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -23,7 +23,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M14 | Verified | The commit that adds `license_dialog.ts`, and the fix after it |
 | M15 | Verified | The commit that adds `browser_pane.ts` |
 | M16 | Verified | The commit that adds `remote_list.ts` |
-| M17–M20 | Not started | |
+| M17 | Verified | The commit that adds `focus.ts` |
+| M18–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -300,11 +301,24 @@ drive must be released is now decided by its present state, not the state when t
 Not yet observed: a real sign-in, mount and Google account.
 Next: M17.
 
+## M17, verified, 31 December 2026
+
+Changed: search, focus and keyboard moved from `main.ts` to `search.ts`, `focus.ts` and `keyboard.ts`. The two searches
+were near copies of each other and are now one, with a table for what differs.
+Checks: gate passed. The old and the new page were driven with the same random keys, searches, clicks and focus changes, in
+both window modes and the browser window: 60 sequences, 2,100 steps, equal, focus included. Not in the repository. Keys
+that open a menu were left out, because the keys in an open menu changed on purpose.
+Bugs fixed, with scenarios that failed before: the rest of 17 (focus lost after a dialog or menu); arrow keys in an open
+menu moved through the remotes behind it, and now move in the menu; Enter during a new search opened a result of the
+search before.
+Not yet observed: real clicks after reopening from the tray, on each desktop.
+Next: M18.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
 
-Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9 and 13 are fixed.
+Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 13 and 17 are fixed.
 
 4. `save_app_settings_file` drops unknown sections and comments from `config.toml`. `write_mount_settings` does the same
    to `mounts.toml`.
@@ -323,9 +337,6 @@ Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9 and 13 are fixed.
     listed last takes the row from the others. Those then open incomplete until rclone answers.
 16. Pasting, dropping or uploading replaces a file of the same name at the destination without a question. Needs a
     decision on what to ask, also for folders and several files.
-17. The file list loses the focus after a rename, after a dialog, and after every change to files. The next arrow key then
-    selects another remote. `ownedDialog` does not return the focus, and `renderBrowserOnly` replaces the list. Fix with
-    5 in the frontend modules.
 18. **Remove offline copies** also deletes a copy with edits that are not in the cloud yet, as the Python version did. The
     edits are normally uploaded within seconds, but not without a connection. Decide whether to keep or ask.
 19. If one file cannot be synced, for example because it was deleted in the cloud by another device, the sync reports an

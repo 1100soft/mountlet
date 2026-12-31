@@ -8,7 +8,7 @@ import { applyBrowserFolderView } from "./browser_pane.ts";
 import { browserState } from "./browser_state.ts";
 import { promptWizardOption, showError } from "./dialogs.ts";
 import { element } from "./dom.ts";
-import { fileListHasFocus } from "./main.ts";
+import { fileListHasFocus } from "./focus.ts";
 import { describeRemoteFailure, SIGN_IN_REQUIRED } from "./remote_auth.ts";
 import { renderRemoteList } from "./remote_list.ts";
 import { cardServices, clearRemoteProblems, reloadRemotes, remoteById, remoteState } from "./remote_state.ts";

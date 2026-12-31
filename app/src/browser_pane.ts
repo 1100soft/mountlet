@@ -12,15 +12,17 @@ import { element } from "./dom.ts";
 import { copyFiles, cutFiles, deleteFiles, dropEntries, FILE_BUTTONS, fileMenu, makeFolder, newFileMenu, openEntry, pasteFiles, rename, renameFile, updateFileActionButtons } from "./file_actions.ts";
 import { fileDragEnded, fileDragStarted } from "./file_drag.ts";
 import { VirtualFileList, type FileListActions } from "./file_list.ts";
+import { fileListHasFocus, focusRemoteList, focusSearchField, syncFocusChrome } from "./focus.ts";
 import { showRcloneOutput } from "./help_dialogs.ts";
-import { actionIcon, chromeIcon, providerIcon } from "./icons.ts";
-import { directionPointsToMain, fileListHasFocus, focusRemoteList, focusSearchField, moveRemoteSearchSelection, previewRemoteSearchResult, render, renderRemoteSearchResults, scheduleNativeLayout, scheduleSearch, syncFocusChrome } from "./main.ts";
+import { actionIcon, providerIcon } from "./icons.ts";
+import { pointsToRemotes } from "./keyboard.ts";
+import { render } from "./main.ts";
 import { parentPath, type FileEntry } from "./model.ts";
 import { clearCache, removeOfflineFiles, synchronizeOffline } from "./offline_files.ts";
 import { describeRemoteFailure } from "./remote_auth.ts";
 import { changeRemoteMount, switchService } from "./remote_mount.ts";
 import { cardServices, remoteState } from "./remote_state.ts";
-import { searchHasResults, searchIsActive, searchState } from "./search_state.ts";
+import { renderSearchResults, searchRow } from "./search.ts";
 import { isBrowserWindow, isShortcut, preferences } from "./settings_state.ts";
 import { updateBrowserSignIn } from "./sign_in_panel.ts";
 
@@ -105,35 +107,6 @@ function pathBar(): HTMLElement {
   });
   bar.append(up, root, element("span", "path-text", browserState.path || "Remote root"), button("↻", "Refresh folder", refreshFolder), openMounted);
   return bar;
-}
-
-function searchRow(): HTMLElement {
-  const row = element("div", "search-row browser-search");
-  const field = element("input", "search-input");
-  field.type = "search";
-  field.placeholder = "Search this remote";
-  field.value = searchState.remote.query;
-  field.addEventListener("input", () => {
-    const wasActive = searchIsActive("remote");
-    searchState.remote.query = field.value;
-    localStorage.setItem("mountlet-browser-query", field.value);
-    searchState.remote.loading = searchIsActive("remote");
-    renderRemoteSearchResults();
-    scheduleSearch("remote");
-    if (wasActive !== searchIsActive("remote")) scheduleNativeLayout(0);
-  });
-  field.addEventListener("keydown", event => {
-    if (event.key === "ArrowDown") moveRemoteSearchSelection(1);
-    else if (event.key === "ArrowUp") moveRemoteSearchSelection(-1);
-    else if (event.key === "Enter") {
-      const result = searchHasResults("remote") ? searchState.remote.results[searchState.remote.selected] : undefined;
-      if (result) void previewRemoteSearchResult(result, true);
-    } else if (event.key === "Escape") fileList?.focus();
-    else return;
-    event.preventDefault();
-  });
-  row.append(chromeIcon("ui-search.svg", "search-symbol"), field, element("span", "remote-search-status"));
-  return row;
 }
 
 function fileButtons(): HTMLElement {
@@ -226,7 +199,7 @@ function handleListKey(event: KeyboardEvent, list: VirtualFileList): void {
   event.stopPropagation();
   const move = (index: number, extend = false) => list.select(index, extend);
   const on = (action: string) => isShortcut(event, action);
-  if (on("browser_switch_pane")) { if (directionPointsToMain(event.key)) focusRemoteList(); }
+  if (on("browser_switch_pane")) { if (pointsToRemotes(event.key)) focusRemoteList(); }
   else if (event.key === "ArrowDown") move(list.currentIndex() + 1, event.shiftKey);
   else if (event.key === "ArrowUp") move(list.currentIndex() - 1, event.shiftKey);
   else if (on("common_next")) move(list.currentIndex() + 1);
@@ -267,14 +240,14 @@ export function renderBrowserPane(): HTMLElement {
   acceptDrops(viewport);
   const status = element("div", "browser-status");
   fillBrowserStatus(status);
-  pane.append(titleBar(), pathBar(), searchRow(), results, fileButtons(), columnHeader(), viewport, status);
+  pane.append(titleBar(), pathBar(), searchRow("remote"), results, fileButtons(), columnHeader(), viewport, status);
   updateBrowserSignIn(pane);
   // The list measures itself, so it must wait until the caller has put the pane on the page.
   queueMicrotask(() => {
     const list = new VirtualFileList(viewport, listActions);
     fileList = list;
     updateVisibleEntries(true);
-    renderRemoteSearchResults();
+    renderSearchResults("remote");
     viewport.addEventListener("keydown", event => handleListKey(event, list));
   });
   return pane;
@@ -316,7 +289,7 @@ export function applyBrowserFolderView(options: { keepFocus?: boolean; reveal?: 
   fillBrowserStatus(pane.querySelector<HTMLElement>(".browser-status")!);
   updateBrowserSignIn(pane);
   updateVisibleEntries(options.reveal ?? true);
-  renderRemoteSearchResults();
+  renderSearchResults("remote");
   if (options.keepFocus) fileList?.focus();
 }
 

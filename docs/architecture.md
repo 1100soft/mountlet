@@ -79,7 +79,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 
 | File | Owns |
 | --- | --- |
-| `main.ts` | Everything not listed below: search, focus, keyboard, window size, startup. Will be divided |
+| `main.ts` | Everything not listed below: page, window size, appearance, license, startup. Will be divided |
 | `backend.ts` | Every command and event. Returns sample data in a plain browser |
 | `remote_state.ts` ✓ | The list of remotes, which one is chosen, and what is wrong with each |
 | `browser_state.ts` ✓ | What the file browser shows, and the last listing of each folder |
@@ -96,6 +96,9 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `remote_sign_in.ts` ✓ | Signing in, rclone's questions, and showing that a remote needs a sign-in |
 | `remote_settings.ts` ✓ | Adding, changing and deleting remotes: what happens around the forms |
 | `remote_usage.ts` ✓ | Loads the storage usage in the background |
+| `search.ts` ✓ | Both searches: field, results, and showing a result in the file browser |
+| `focus.ts` ✓ | Which part has the keyboard focus, and giving it back |
+| `keyboard.ts` ✓ | Keys and mouse wheel for the whole page |
 | `browser_pane.ts` ✓ | Draws the file browser, and handles its keys |
 | `browser_navigation.ts` ✓ | Chooses the remote and folder that are shown, and loads them |
 | `browser_memory.ts` ✓ | Folder and file that were chosen last in each remote |
@@ -112,7 +115,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `config_bundle.ts` ✓ | Export, import and sync of the configuration |
 | `help_dialogs.ts` ✓ | Output of rclone, About, and the bug or crash report |
 | `tutorial.ts` ✓ | The hint to add the first remote |
-| `context_menu.ts` ✓ | The menu at the pointer |
+| `context_menu.ts` ✓ | The menu at the pointer, and its keys |
 | `remote_hover.ts` ✓ | Whether the pointer may choose a remote by being over it |
 | `shortcuts.ts` | The one list of keyboard shortcuts, and matching |
 | `geometry.ts` | Sizes at each zoom step |

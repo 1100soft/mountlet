@@ -8,12 +8,14 @@ import { detectRemoteCacheChanges, emitBrowserState, invalidateFolder, listFolde
 import { persistBrowserFolder, persistBrowserPath, rememberedFolderPath, syncBrowserMemory } from "./browser_memory.ts";
 import { applyBrowserFolderView, setBrowserProblem } from "./browser_pane.ts";
 import { browserState, forgetFolder, isShown, rememberFolder, showFolder } from "./browser_state.ts";
-import { fileListHasFocus, scheduleNativeLayout, scheduleSearch } from "./main.ts";
+import { fileListHasFocus } from "./focus.ts";
+import { scheduleNativeLayout } from "./main.ts";
 import { parentPath, type FolderSnapshot } from "./model.ts";
 import { resolveOfflineConflicts } from "./offline_files.ts";
 import { updateRemoteCards } from "./remote_list.ts";
 import { remoteById, remoteState } from "./remote_state.ts";
-import { searchIsActive, searchState } from "./search_state.ts";
+import { startSearch } from "./search.ts";
+import { searchIsActive } from "./search_state.ts";
 import { isBrowserWindow, preferences, settingsState } from "./settings_state.ts";
 
 let selectionRequest: Promise<void> = Promise.resolve();
@@ -59,10 +61,7 @@ async function displayRemote(remoteId: string, generation: number): Promise<void
 
 /** Repeats the search in the browser for the remote that is shown now. */
 export function searchShownRemote(): void {
-  if (!searchIsActive("remote")) return;
-  searchState.remote.loading = true;
-  searchState.remote.results = [];
-  scheduleSearch("remote");
+  if (searchIsActive("remote")) startSearch("remote");
 }
 
 /** Tells the other window which folder is shown. */

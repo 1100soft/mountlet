@@ -4,10 +4,11 @@ import { openMountedFolder, openRemoteWeb, reorderRemotes } from "./backend.ts";
 import { selectRemote } from "./browser_navigation.ts";
 import { showContextMenu } from "./context_menu.ts";
 import { element } from "./dom.ts";
+import { focusRemoteList } from "./focus.ts";
 import { sameRemoteCard } from "./google_remotes.ts";
 import { providerIcon } from "./icons.ts";
 import { licenseLocked } from "./license_state.ts";
-import { focusRemoteList, renderGlobalResults, scheduleNativeLayout } from "./main.ts";
+import { scheduleNativeLayout } from "./main.ts";
 import { formatBytes, type Remote } from "./model.ts";
 import { canSignIn } from "./remote_auth.ts";
 import { hoverSelects, suppressRemoteHover } from "./remote_hover.ts";
@@ -15,6 +16,7 @@ import { changeRemoteMount } from "./remote_mount.ts";
 import { showRemoteConfig } from "./remote_settings.ts";
 import { signInFromMenu } from "./remote_sign_in.ts";
 import { cardServices, chosenService, isOnCard, remoteById, remoteState, visibleRemotes } from "./remote_state.ts";
+import { renderSearchResults } from "./search.ts";
 
 let draggedRemote = "";
 /** The list gives the focus back to a card, which is not a choice of the user. */
@@ -190,7 +192,7 @@ export function moveSelectedRemote(delta: number): void {
   const cards = visibleRemotes();
   const from = cards.findIndex(remote => isOnCard(remote, remoteState.active));
   if (!moveCard(from, Math.min(cards.length - 1, Math.max(0, from + delta)))) return;
-  renderGlobalResults();
+  renderSearchResults("global");
   focusRemoteList();
 }
 

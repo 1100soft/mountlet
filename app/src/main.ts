@@ -1,16 +1,18 @@
 import { openAddRemoteDialog } from "./add_remote_dialog.ts";
-import { applyWindowLayout, appVersion, autoMountRemoteIds, bugReportPreview, checkPrerequisites, clearResolvedCache, completeStartupSmoke, desktopHints, emitBrowserState, emitUiPreferences, focusNativeWindow, getBrowserState, invalidateFolder, licenseStatus, listenBrowserAuthStarted, listenBrowserState, listenFolderUpdated, listenGoogleService, listenNativeFileDrop, listenNativeLayout, listenRemoteAttention, listenRemoteAuthenticated, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, listFileManagers, listFolder, listRemotes, loadAppSettings, loadBrowserMemory, loadPreferences, loadShortcuts, oauthClientAvailability, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteWeb, quitApp, reconcileGoogleRemotes, refreshLicense, refreshNativeTrayMenu, rememberBrowserState, remoteRegistrationOrder, saveAppSettings, searchIndex, setDetachedBrowser, setWindowPinned, showStartupWindows, startInitialMetadataIndex, startupSmokeEnabled, uploadLocalPaths, type LicenseStatus, type SearchEntry } from "./backend.ts";
-import { persistBrowserFolder, persistBrowserPath, rememberedFolderPath, setBrowserMemory, syncBrowserMemory } from "./browser_memory.ts";
-import { currentSelection, loadSnapshot, refreshFolder, scheduleFolderPoll, selectRemote, stopFolderPoll } from "./browser_navigation.ts";
+import { applyWindowLayout, appVersion, autoMountRemoteIds, bugReportPreview, checkPrerequisites, clearResolvedCache, completeStartupSmoke, desktopHints, emitBrowserState, emitUiPreferences, getBrowserState, invalidateFolder, licenseStatus, listenBrowserAuthStarted, listenBrowserState, listenFolderUpdated, listenGoogleService, listenNativeFileDrop, listenNativeLayout, listenRemoteAttention, listenRemoteAuthenticated, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, listFileManagers, listFolder, listRemotes, loadAppSettings, loadBrowserMemory, loadPreferences, loadShortcuts, oauthClientAvailability, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteWeb, quitApp, reconcileGoogleRemotes, refreshLicense, refreshNativeTrayMenu, remoteRegistrationOrder, saveAppSettings, setDetachedBrowser, setWindowPinned, showStartupWindows, startInitialMetadataIndex, startupSmokeEnabled, uploadLocalPaths, type LicenseStatus } from "./backend.ts";
+import { persistBrowserPath, rememberedFolderPath, setBrowserMemory, syncBrowserMemory } from "./browser_memory.ts";
+import { currentSelection, loadSnapshot, refreshFolder, scheduleFolderPoll, searchShownRemote, selectRemote, stopFolderPoll } from "./browser_navigation.ts";
 import { applyBrowserFolderView, fileList, renderBrowserOnly, renderBrowserPane } from "./browser_pane.ts";
 import { browserState, isShown, rememberFolder, showFolder, showNoRemote } from "./browser_state.ts";
 import { currentConfigSyncStatus, exportBundle, importBundle, pullConfiguration, pushConfiguration } from "./config_bundle.ts";
 import { showContextMenu, type ContextAction } from "./context_menu.ts";
 import { confirmOwned, showError, trapModalFocus } from "./dialogs.ts";
 import { bounded, element, showToast } from "./dom.ts";
+import { fileListHasFocus, restoreFocusOwner, syncFocusChrome, windowGotFocus } from "./focus.ts";
 import { applyMetricVariables, metricsAt, scaledMetric } from "./geometry.ts";
 import { askAboutCrash, reportBug, showAbout } from "./help_dialogs.ts";
-import { actionIcon, chromeIcon, providerIcon, refreshTintedIcons } from "./icons.ts";
+import { actionIcon, refreshTintedIcons } from "./icons.ts";
+import "./keyboard.ts";
 import { showLicense } from "./license_dialog.ts";
 import { resolveStartupLicense } from "./license_startup.ts";
 import { licenseLocked, licenseState, setLicense } from "./license_state.ts";
@@ -19,16 +21,17 @@ import { refreshNoticeIndicator, scheduleNoticeCheck, showNotices } from "./noti
 import { clearCache, removeOfflineFiles, scheduleOfflineScan, synchronizeAllOffline, synchronizeOffline } from "./offline_files.ts";
 import { defaultOAuthClient } from "./remote_auth.ts";
 import { checkRemoteSettingsForm } from "./remote_dialog_smoke.ts";
-import { armRemoteHover, hoverSelects, suppressRemoteHover } from "./remote_hover.ts";
-import { activeCard, moveSelectedRemote, renderRemoteList, reverseRemotes, selectAdjacentRemote, SORT_ORDERS, sortRemotes } from "./remote_list.ts";
+import { armRemoteHover } from "./remote_hover.ts";
+import { renderRemoteList, reverseRemotes, SORT_ORDERS, sortRemotes } from "./remote_list.ts";
 import { changeRemoteMount, refreshRemoteStatus, setAllMounted, switchService } from "./remote_mount.ts";
 import { showAddRemote, showRemoteConfig, startRemoteTutorial } from "./remote_settings.ts";
 import { applyRemoteAttention, browserSignInStarted, remotesAuthenticated, signInFromMenu } from "./remote_sign_in.ts";
 import { chosenService, isOnCard, reloadRemotes, remoteById, remoteState, visibleRemotes } from "./remote_state.ts";
 import { queueUsageRefresh } from "./remote_usage.ts";
-import { finishSearch, searchHasResults, searchIsActive, searchState, type SearchScope } from "./search_state.ts";
+import { renderSearchResults, searchRow } from "./search.ts";
+import { searchIsActive } from "./search_state.ts";
 import { openAppSettingsDialog } from "./settings_dialog.ts";
-import { isBrowserWindow, isShortcut, preferences, settingsState } from "./settings_state.ts";
+import { isBrowserWindow, preferences, settingsState } from "./settings_state.ts";
 import { resolveShortcutSettings } from "./shortcuts.ts";
 import { openShortcutDialog } from "./shortcuts_dialog.ts";
 import "./style.css";
@@ -37,14 +40,10 @@ import { tutorialIsActive, tutorialWasSeen } from "./tutorial.ts";
 
 let nativeLayoutTimer = 0;
 let modalMinHeight = 0;
-let focusRefreshTimer = 0;
 let zoomRenderTimer = 0;
 let persistUiTimer = 0;
 let cachedBrowserSide: "left" | "right" = "right";
 let nativeBrowserInnerHeight = 0;
-let lastFocusOwner: "main" | "browser" | "global-search" | "remote-search" = "main";
-let parkedFocusOwner: "main" | "browser" | "global-search" | "remote-search" | null = null;
-let globalPreviewGeneration = 0;
 let windowPinned = false;
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -111,49 +110,6 @@ export async function openLicense(): Promise<void> {
   });
 }
 
-export function fileListHasFocus(): boolean {
-  return Boolean(document.activeElement?.closest("#browser-pane .file-viewport"));
-}
-
-function paneFocusOwner(): "main" | "browser" {
-  if (isBrowserWindow || lastFocusOwner === "browser" || lastFocusOwner === "remote-search") return "browser";
-  return "main";
-}
-
-export function syncFocusChrome(): void {
-  const owner = document.hasFocus() ? paneFocusOwner() : "none";
-  document.documentElement.dataset.focusOwner = owner;
-  document.querySelector(".remote-pane")?.classList.toggle("focus-active", owner === "main");
-  document.querySelector(".browser-pane")?.classList.toggle("focus-active", owner === "browser");
-}
-
-function rememberFocusOwner(target: EventTarget | null = document.activeElement): void {
-  const active = target instanceof HTMLElement ? target : null;
-  if (active?.closest(".browser-pane .search-input")) lastFocusOwner = "remote-search";
-  else if (active?.closest(".remote-pane .search-input")) lastFocusOwner = "global-search";
-  else if (active?.closest("#browser-pane")) lastFocusOwner = "browser";
-  else lastFocusOwner = "main";
-  syncFocusChrome();
-}
-
-export function focusSearchField(scope: "global" | "remote"): boolean {
-  const field = document.querySelector<HTMLInputElement>(scope === "remote" ? ".browser-pane .search-input" : ".remote-pane .search-input");
-  if (!field) return false;
-  if (document.activeElement === field) return false;
-  field.focus();
-  field.select();
-  rememberFocusOwner(field);
-  return true;
-}
-
-function directionPointsToBrowser(key: string): boolean {
-  return cachedBrowserSide === "left" ? key === "ArrowLeft" : key === "ArrowRight";
-}
-
-export function directionPointsToMain(key: string): boolean {
-  return cachedBrowserSide === "left" ? key === "ArrowRight" : key === "ArrowLeft";
-}
-
 export function fileViewportBudget(): number {
   const metrics = metricsAt(preferences.zoomStep);
   const search = searchIsActive("remote") ? metrics.searchHeader + 6 * metrics.searchRow + scaledMetric(5, preferences.zoomStep) : 0;
@@ -196,13 +152,15 @@ function persistLiveUi(): void {
   }, 200);
 }
 
-function cycleTheme(): void {
+export function cycleTheme(): void {
   preferences.theme = preferences.theme === "system" ? "light" : preferences.theme === "light" ? "dark" : "system";
   applyPreferences();
   render();
   persistLiveUi();
   if (!isBrowserWindow) void emitUiPreferences(preferences);
 }
+
+export const browserSide = (): "left" | "right" => cachedBrowserSide;
 
 function availableDesktop() {
   const desktop = window.screen as Screen & { availLeft?: number; availTop?: number };
@@ -285,7 +243,7 @@ document.addEventListener("mountlet-modal-change", () => {
   });
 });
 
-function setZoom(delta: number): void {
+export function setZoom(delta: number): void {
   preferences.zoomStep = Math.min(MAX_ZOOM_STEP, Math.max(MIN_ZOOM_STEP, preferences.zoomStep + delta));
   renderFooter();
   window.clearTimeout(zoomRenderTimer);
@@ -296,7 +254,7 @@ function setZoom(delta: number): void {
   }, 80);
 }
 
-function resetZoom(): void {
+export function resetZoom(): void {
   preferences.zoomStep = 0; renderFooter(); window.clearTimeout(zoomRenderTimer);
   zoomRenderTimer = window.setTimeout(() => {
     applyPreferences(); document.dispatchEvent(new Event("mountlet-resize")); scheduleNativeLayout(0);
@@ -444,49 +402,6 @@ async function showAppSettings(initialPage?: string): Promise<void> {
   }, { fileManagers: managers, wayland: Boolean(settingsState.hints?.wayland), initialPage });
 }
 
-export function focusRemoteList(): void {
-  if (isBrowserWindow) {
-    void focusNativeWindow("main");
-    return;
-  }
-  suppressRemoteHover();
-  activeCard()?.focus({ preventScroll: true });
-}
-
-function focusBrowserList(): void {
-  suppressRemoteHover();
-  if (preferences.mode === "multiple" && !isBrowserWindow) {
-    void focusNativeWindow("browser");
-    return;
-  }
-  fileList?.focus();
-}
-
-function restoreFocusOwner(): void {
-  const modal = document.querySelector<HTMLElement>(".modal-layer .modal-dialog");
-  if (modal) {
-    (modal.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)") ?? modal).focus({ preventScroll: true });
-    return;
-  }
-  if (parkedFocusOwner) {
-    lastFocusOwner = parkedFocusOwner;
-    parkedFocusOwner = null;
-  }
-  if (lastFocusOwner === "remote-search") { focusSearchField("remote"); return; }
-  if (lastFocusOwner === "global-search") { focusSearchField("global"); return; }
-  if (isBrowserWindow || lastFocusOwner === "browser") fileList?.focus();
-  else focusRemoteList();
-}
-
-function scheduleFocusRestore(forceMain = false): void {
-  if (forceMain && !isBrowserWindow) {
-    lastFocusOwner = "main";
-    parkedFocusOwner = "main";
-  }
-  restoreFocusOwner();
-  syncFocusChrome();
-}
-
 function renderRemotePane(): HTMLElement {
   const pane = element("section", "remote-pane");
   if (!licenseState.checking && licenseState.current && licenseState.current.state !== "licensed") {
@@ -494,45 +409,7 @@ function renderRemotePane(): HTMLElement {
     button.title = "Open the Mountlet license purchase page."; button.addEventListener("click", () => void openExternal("https://mountlet.app/#pricing")); purchase.append(button); pane.append(purchase);
   }
   pane.append(renderToolbar());
-  const searchRow = element("div", "search-row");
-  const search = element("input", "search-input") as HTMLInputElement;
-  search.type = "search";
-  search.placeholder = "Search all remotes";
-  search.value = searchState.global.query;
-  search.addEventListener("input", () => {
-    const wasActive = searchIsActive("global");
-    searchState.global.query = search.value;
-    searchState.global.loading = searchIsActive("global");
-    renderRemoteList();
-    renderGlobalResults();
-    scheduleSearch("global");
-    if (wasActive !== searchIsActive("global")) scheduleNativeLayout(0);
-  });
-  search.addEventListener("keydown", event => {
-    if (event.key === "ArrowDown") {
-      if (searchHasResults("global")) moveGlobalSearchSelection(1);
-      else selectAdjacentRemote(1);
-      event.preventDefault();
-    }
-    if (event.key === "ArrowUp") {
-      if (searchHasResults("global")) moveGlobalSearchSelection(-1);
-      else selectAdjacentRemote(-1);
-      event.preventDefault();
-    }
-    if (event.key === "Enter") {
-      const result = searchHasResults("global") ? searchState.global.results[searchState.global.selected] : undefined;
-      if (result) void openSearchResult(result);
-      event.preventDefault();
-    }
-    if (event.key === "Escape") {
-      focusRemoteList();
-      event.preventDefault();
-    }
-  });
-  const searchIcon = chromeIcon("ui-search.svg", "search-symbol");
-  const searchStatus = element("span", "global-search-status");
-  searchRow.append(searchIcon, search, searchStatus);
-  pane.append(searchRow);
+  pane.append(searchRow("global"));
   if (licenseLocked()) pane.append(element("div", "license-lock-banner", licenseState.checking ? "Checking license…" : licenseState.current?.summary || "A license is required to continue."));
   const results = element("div", "global-results");
   results.id = "global-results";
@@ -545,115 +422,8 @@ function renderRemotePane(): HTMLElement {
   const footer = element("footer", "main-footer");
   footer.id = "main-footer";
   pane.append(footer);
-  queueMicrotask(() => { renderRemoteList(); renderGlobalResults(); renderFooter(); });
+  queueMicrotask(() => { renderRemoteList(); renderSearchResults("global"); renderFooter(); });
   return pane;
-}
-
-export function renderGlobalResults(): void {
-  const list = document.querySelector<HTMLDivElement>("#global-results");
-  const status = document.querySelector<HTMLElement>(".global-search-status");
-  if (!list || !status) return;
-  const query = searchState.global.query.trim();
-  list.classList.toggle("active", Boolean(query));
-  if (!query) { list.replaceChildren(); status.textContent = ""; return; }
-  const header = element("div", "search-result-header");
-  header.append(element("span", "", "Name"), element("span", "", "Remote"));
-  if (searchState.global.loading) {
-    list.replaceChildren(header);
-    status.textContent = "Searching…";
-    return;
-  }
-  const capped = searchState.global.results.length > searchState.global.limit;
-  const rows: HTMLElement[] = searchState.global.results.slice(0, searchState.global.limit).map((result, index) => {
-    const remote = remoteById(result.remoteId);
-    const row = element("button", `search-result quality-${result.quality}${index === searchState.global.selected ? " selected" : ""}`);
-    row.type = "button";
-    row.tabIndex = -1;
-    row.dataset.resultIndex = String(index);
-    const text = element("span", "search-result-text");
-    text.append(element("span", "", result.name));
-    const remoteCell = element("span", "search-result-remote");
-    if (remote) remoteCell.append(providerIcon(remote.provider, remote.providerLabel));
-    remoteCell.append(element("span", "", remote?.name || result.remoteDisplay));
-    row.append(text, remoteCell);
-    row.addEventListener("pointerenter", () => {
-      if (!hoverSelects()) return;
-      setGlobalSearchSelection(index);
-      void previewGlobalSearchResult(result);
-    });
-    row.addEventListener("focus", () => {
-      setGlobalSearchSelection(index);
-      void previewGlobalSearchResult(result);
-    });
-    row.addEventListener("click", () => void openSearchResult(result));
-    return row;
-  });
-  list.replaceChildren(header, ...rows);
-  const count = Math.min(searchState.global.limit, searchState.global.results.length);
-  status.textContent = `${count}${capped ? "+" : ""} result${count === 1 ? "" : "s"}`;
-}
-
-function moveGlobalSearchSelection(delta: number): void {
-  const count = Math.min(searchState.global.limit, searchState.global.results.length);
-  if (!count) return;
-  setGlobalSearchSelection(Math.min(count - 1, Math.max(0, searchState.global.selected + delta)));
-  const result = searchState.global.results[searchState.global.selected];
-  if (result) void previewGlobalSearchResult(result);
-}
-
-function setGlobalSearchSelection(index: number): void {
-  searchState.global.selected = index;
-  document.querySelectorAll<HTMLElement>(".search-result").forEach(row => {
-    row.classList.toggle("selected", Number(row.dataset.resultIndex) === index);
-  });
-  document.querySelector<HTMLElement>(`.search-result[data-result-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
-}
-
-async function revealSearchResult(result: SearchEntry, focusBrowser: boolean): Promise<void> {
-  const generation = ++globalPreviewGeneration;
-  ++browserState.selectionGeneration;
-  remoteState.target = result.remoteId;
-  remoteState.active = result.remoteId;
-  showFolder(result.remoteId, result.parentPath);
-  localStorage.setItem(`mountlet-path:${result.remoteId}`, result.parentPath);
-  localStorage.setItem(`mountlet-selection:${result.remoteId}:${result.parentPath}`, result.path);
-  localStorage.removeItem(`mountlet-selection-index:${result.remoteId}:${result.parentPath}`);
-  await persistBrowserFolder(result.remoteId, result.parentPath, result.path, 0);
-  renderRemoteList();
-  if (!browserState.snapshot) await loadSnapshot();
-  if (generation !== globalPreviewGeneration) return;
-  applyBrowserFolderView({ keepFocus: focusBrowser, reveal: true });
-  if (focusBrowser) suppressRemoteHover();
-  if (isBrowserWindow) {
-    await rememberBrowserState(browserState.remoteId, browserState.path);
-    if (focusBrowser) fileList?.focus();
-  } else if (preferences.mode === "multiple") {
-    await emitBrowserState(browserState.remoteId, browserState.path, focusBrowser);
-    if (focusBrowser) await focusNativeWindow("browser");
-  } else if (focusBrowser) {
-    fileList?.focus();
-  }
-  scheduleNativeLayout(0);
-}
-
-async function previewGlobalSearchResult(result: SearchEntry): Promise<void> {
-  await revealSearchResult(result, false);
-}
-
-export function scheduleSearch(scope: SearchScope): void {
-  const search = searchState[scope];
-  const show = scope === "global" ? renderGlobalResults : renderRemoteSearchResults;
-  window.clearTimeout(search.timer);
-  const generation = ++search.generation;
-  const query = search.query.trim();
-  if (!query) { finishSearch(scope, []); show(); return; }
-  search.timer = window.setTimeout(async () => {
-    const results = await searchIndex(query, scope === "remote" ? browserState.remoteId : null, search.limit).catch(() => null);
-    if (generation !== search.generation) return;
-    if (results) search.selected = 0;
-    finishSearch(scope, results ?? []);
-    show();
-  }, 120);
 }
 
 function renderFooter(): void {
@@ -675,61 +445,7 @@ function renderFooter(): void {
   footer.replaceChildren(add, element("span", "build-label", "Local source"), zoom);
 }
 
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
-  if (tutorialIsActive() && !document.querySelector(".modal-layer")) startRemoteTutorial();
-  else restoreFocusOwner();
-});
-
 document.addEventListener("mountlet-resize", () => fileList?.paint());
-
-export function renderRemoteSearchResults(): void {
-  const list = document.querySelector<HTMLElement>("#remote-search-results");
-  const status = document.querySelector<HTMLElement>(".remote-search-status");
-  if (!list || !status) return;
-  const query = searchState.remote.query.trim();
-  list.classList.toggle("active", Boolean(query));
-  if (!query) { list.replaceChildren(); status.textContent = ""; return; }
-  const header = element("div", "remote-search-header");
-  header.append(element("span", "", "Name"), element("span", "", "Path"), element("span", "", "Modified"));
-  if (searchState.remote.loading) { list.replaceChildren(header); status.textContent = "Searching…"; return; }
-  const rows = searchState.remote.results.slice(0, searchState.remote.limit).map((result, index) => {
-    const row = element("button", `remote-search-result quality-${result.quality}${index === searchState.remote.selected ? " selected" : ""}`);
-    row.type = "button";
-    row.tabIndex = -1;
-    row.dataset.resultIndex = String(index);
-    row.append(element("span", "", result.name), element("span", "", result.parentPath || "Remote root"), element("span", "", result.modified));
-    row.addEventListener("pointerenter", () => { setRemoteSearchSelection(index); void previewRemoteSearchResult(result, false); });
-    row.addEventListener("focus", () => { setRemoteSearchSelection(index); void previewRemoteSearchResult(result, false); });
-    row.addEventListener("click", () => void previewRemoteSearchResult(result, true));
-    return row;
-  });
-  list.replaceChildren(header, ...rows);
-  const count = Math.min(searchState.remote.limit, searchState.remote.results.length);
-  status.textContent = `${count}${searchState.remote.results.length > searchState.remote.limit ? "+" : ""} indexed result${count === 1 ? "" : "s"}`;
-}
-
-function setRemoteSearchSelection(index: number): void {
-  searchState.remote.selected = index;
-  document.querySelectorAll<HTMLElement>(".remote-search-result").forEach(row => row.classList.toggle("selected", Number(row.dataset.resultIndex) === index));
-  document.querySelector<HTMLElement>(`.remote-search-result[data-result-index="${index}"]`)?.scrollIntoView({ block: "nearest" });
-}
-
-export function moveRemoteSearchSelection(delta: number): void {
-  const count = Math.min(searchState.remote.limit, searchState.remote.results.length);
-  if (!count) return;
-  setRemoteSearchSelection(Math.min(count - 1, Math.max(0, searchState.remote.selected + delta)));
-  const result = searchState.remote.results[searchState.remote.selected];
-  if (result) void previewRemoteSearchResult(result, false);
-}
-
-export async function previewRemoteSearchResult(result: SearchEntry, focusBrowser: boolean): Promise<void> {
-  await revealSearchResult(result, focusBrowser);
-}
-
-async function openSearchResult(result: SearchEntry): Promise<void> {
-  await revealSearchResult(result, true);
-}
 
 export function render(): void {
   if (isBrowserWindow) {
@@ -745,117 +461,6 @@ export function render(): void {
   app.replaceChildren(shell);
   syncFocusChrome();
 }
-
-document.addEventListener("keydown", event => {
-  if (event.defaultPrevented) return;
-  if (document.querySelector(".modal-layer")) return;
-  const target = event.target as HTMLElement | null;
-  const editing = target?.matches("input, textarea, [contenteditable=true]");
-  const inBrowser = Boolean(target?.closest("#browser-pane"));
-  const inGlobalResults = Boolean(target?.closest("#global-results"));
-  const inRemoteResults = Boolean(target?.closest("#remote-search-results"));
-  if (!editing && isShortcut(event, "common_context_menu")) {
-    const candidate = (isBrowserWindow || inBrowser)
-      ? document.querySelector<HTMLElement>(`.file-row[data-index="${fileList?.currentIndex() ?? -1}"]`) ?? document.querySelector<HTMLElement>(".file-viewport")
-      : document.querySelector<HTMLElement>(`.remote-card[data-remote-id="${CSS.escape(remoteState.active)}"]`);
-    if (candidate) {
-      const rect = candidate.getBoundingClientRect();
-      candidate.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: rect.left + Math.min(24, rect.width / 2), clientY: rect.top + Math.min(24, rect.height / 2) }));
-      event.preventDefault(); return;
-    }
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && isShortcut(event, "common_next")) {
-    selectAdjacentRemote(1); event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && isShortcut(event, "common_previous")) {
-    selectAdjacentRemote(-1); event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && ((event.shiftKey && event.key === "ArrowDown") || isShortcut(event, "remote_move_down"))) {
-    moveSelectedRemote(1); event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && ((event.shiftKey && event.key === "ArrowUp") || isShortcut(event, "remote_move_up"))) {
-    moveSelectedRemote(-1); event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && event.key === "ArrowDown") {
-    if (inGlobalResults && searchHasResults("global")) moveGlobalSearchSelection(1);
-    else selectAdjacentRemote(1);
-    event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && event.key === "ArrowUp") {
-    if (inGlobalResults && searchHasResults("global")) moveGlobalSearchSelection(-1);
-    else selectAdjacentRemote(-1);
-    event.preventDefault(); return;
-  }
-  if ((isBrowserWindow || inBrowser) && !editing && inRemoteResults && event.key === "ArrowDown") {
-    if (searchHasResults("remote")) moveRemoteSearchSelection(1);
-    event.preventDefault(); return;
-  }
-  if ((isBrowserWindow || inBrowser) && !editing && inRemoteResults && event.key === "ArrowUp") {
-    if (searchHasResults("remote")) moveRemoteSearchSelection(-1);
-    event.preventDefault(); return;
-  }
-  if (!editing && isShortcut(event, "common_search")) {
-    const wantRemote = isBrowserWindow || inBrowser;
-    if (focusSearchField(wantRemote ? "remote" : "global")) { event.preventDefault(); return; }
-  }
-  if ((isBrowserWindow || inBrowser) && !editing && isShortcut(event, "browser_switch_pane")) {
-    if (directionPointsToMain(event.key)) focusRemoteList();
-    event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && isShortcut(event, "remote_switch_pane")) {
-    if (directionPointsToBrowser(event.key)) focusBrowserList();
-    event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && isShortcut(event, "remote_enter_browser")) {
-    focusBrowserList(); event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && isShortcut(event, "remote_toggle_mount")) {
-    if (remoteState.active) void changeRemoteMount(remoteState.active); event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && isShortcut(event, "remote_config")) {
-    const remote = remoteById(remoteState.active); if (remote) void showRemoteConfig(remote); event.preventDefault(); return;
-  }
-  if (!isBrowserWindow && !editing && !inBrowser && isShortcut(event, "remote_open_browser")) {
-    if (remoteState.active) void openRemoteWeb(remoteState.active); event.preventDefault(); return;
-  }
-  if (isShortcut(event, "common_zoom_in")) { setZoom(1); event.preventDefault(); return; }
-  if (isShortcut(event, "common_zoom_out")) { setZoom(-1); event.preventDefault(); return; }
-  if (isShortcut(event, "common_zoom_reset")) { resetZoom(); event.preventDefault(); return; }
-  if (isShortcut(event, "common_cycle_theme")) { cycleTheme(); event.preventDefault(); }
-});
-
-document.addEventListener("wheel", event => {
-  if (!event.ctrlKey) return;
-  setZoom(event.deltaY < 0 ? 1 : -1);
-  event.preventDefault();
-}, { passive: false });
-
-document.addEventListener("mousedown", event => {
-  if (isBrowserWindow) return;
-  const target = event.target as HTMLElement | null;
-  if (target?.closest(".icon-button, .source-button, .menu-button, .zoom-label")) event.preventDefault();
-});
-
-document.addEventListener("focusin", event => rememberFocusOwner(event.target));
-window.addEventListener("blur", () => {
-  parkedFocusOwner = lastFocusOwner;
-  syncFocusChrome();
-});
-
-window.addEventListener("focus", () => {
-  syncFocusChrome();
-  if (document.querySelector(".modal-layer")) return;
-  window.clearTimeout(focusRefreshTimer);
-  focusRefreshTimer = window.setTimeout(() => {
-    if (!browserState.remoteId || browserState.loading || !document.querySelector("#browser-pane")) return;
-    const remoteId = browserState.remoteId;
-    const path = browserState.path;
-    void invalidateFolder(remoteId, path)
-      .then(() => listFolder(remoteId, path))
-      .catch(() => undefined);
-  }, 250);
-  restoreFocusOwner();
-});
 
 async function ensurePrerequisites(): Promise<boolean> {
   const items = await checkPrerequisites();
@@ -1082,7 +687,7 @@ async function start(): Promise<void> {
   }
   await listenRestoreKeyboardFocus(firstShow => {
     if (tutorialIsActive() && !document.querySelector(".modal-layer")) startRemoteTutorial();
-    scheduleFocusRestore(firstShow);
+    windowGotFocus(firstShow);
   });
   // Do not make native license, rclone, or network initialization a prerequisite
   // for seeing the application. The final layout pass below will resize and
@@ -1235,11 +840,7 @@ async function start(): Promise<void> {
       remoteState.active = state.remoteId;
       showFolder(state.remoteId, state.path || rememberedFolderPath(state.remoteId));
       applyBrowserFolderView({ reveal: true, keepFocus: focus });
-      if (searchIsActive("remote")) {
-        searchState.remote.loading = true;
-        searchState.remote.results = [];
-        scheduleSearch("remote");
-      }
+      searchShownRemote();
       scheduleNativeLayout(0);
       await loadSnapshot();
       if (generation !== browserState.selectionGeneration) return;
@@ -1285,10 +886,7 @@ async function startRemoteBrowsing(): Promise<void> {
     await layoutNativeWindows();
     await showStartupWindows();
   }
-  if ((isBrowserWindow || preferences.mode === "single") && searchIsActive("remote")) {
-    searchState.remote.loading = true;
-    scheduleSearch("remote");
-  }
+  if (isBrowserWindow || preferences.mode === "single") searchShownRemote();
   if (!isBrowserWindow) window.setTimeout(async () => {
     try {
       for (const remoteId of await autoMountRemoteIds()) await changeRemoteMount(remoteId);
