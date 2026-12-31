@@ -22,32 +22,24 @@ function sentAt(notice: Notice): string {
 
 const levelClass = (notice: Notice) => `level-${notice.level}${notice.critical ? " critical" : ""}`;
 
-/** Resolves when the user has closed the notice, which marks it as seen. */
-function showNotice(notice: Notice): Promise<void> {
-  return new Promise(resolve => {
-    const { layer, dialog, actions, show, close } = createDialog(`notice-detail ${levelClass(notice)}`, notice.title);
-    const dismiss = async () => {
-      close();
-      await markNotificationSeen(notice.key);
-      void refreshNoticeIndicator();
-      resolve();
-    };
-    if (notice.url) {
-      const open = element("button", "", "Open link");
-      open.type = "button";
-      open.addEventListener("click", () => void openExternal(notice.url));
-      actions.append(open);
-    }
-    const done = element("button", "primary", "OK");
-    done.type = "button";
-    done.addEventListener("click", () => void dismiss());
-    actions.append(done);
-    layer.addEventListener("keydown", event => {
-      if (event.key === "Escape" || (event.key === "Enter" && event.target === dialog)) { event.preventDefault(); void dismiss(); }
-    });
-    dialog.append(element("p", "notification-date", sentAt(notice)), element("p", "notification-detail-message", notice.message), actions);
-    show(done);
-  });
+/** Marks the notice as seen when it closes, and resolves then. */
+async function showNotice(notice: Notice): Promise<void> {
+  const { dialog, actions, show, close } = createDialog(`notice-detail ${levelClass(notice)}`, notice.title);
+  if (notice.url) {
+    const open = element("button", "", "Open link");
+    open.type = "button";
+    open.addEventListener("click", () => void openExternal(notice.url));
+    actions.append(open);
+  }
+  const done = element("button", "primary", "OK");
+  done.type = "button";
+  done.dataset.dialogCancel = "true";
+  done.addEventListener("click", close);
+  actions.append(done);
+  dialog.append(element("p", "notification-date", sentAt(notice)), element("p", "notification-detail-message", notice.message), actions);
+  await show(done);
+  await markNotificationSeen(notice.key);
+  void refreshNoticeIndicator();
 }
 
 function noticeCard(notice: Notice, deleted: () => Promise<void>): HTMLElement {
@@ -98,7 +90,7 @@ export async function showNotices(): Promise<void> {
   done.addEventListener("click", close);
   actions.append(viewAll, done);
   dialog.append(list, actions);
-  show(done);
+  void show(done);
   await renderNotices();
 }
 

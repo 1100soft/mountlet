@@ -1,6 +1,6 @@
 import type { AppSettings, Remote } from "./model.ts";
 import type { FileManagerOption } from "./backend.ts";
-import { trapModalFocus, bindScaledSelect } from "./dialogs.ts";
+import { bindScaledSelect, showError, trapModalFocus } from "./dialogs.ts";
 import { element } from "./dom.ts";
 
 type SaveHandler = (settings: AppSettings) => Promise<void>;
@@ -190,10 +190,10 @@ export function openAppSettingsDialog(
   save.addEventListener("click", async () => {
     if (save.disabled) return;
     save.disabled = true;
-    await onSave(read());
-    close();
+    try { await onSave(read()); close(); }
+    catch (error) { save.disabled = false; await showError("App settings", error); }
   });
-  trapModalFocus(layer, dialog, cancel);
+  void trapModalFocus(layer, dialog, cancel);
   if (extras.initialPage) {
     [...tabs.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === extras.initialPage)?.click();
   }

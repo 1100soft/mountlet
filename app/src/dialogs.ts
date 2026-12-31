@@ -130,23 +130,26 @@ export function bindScaledSelect(select: HTMLSelectElement): HTMLSelectElement {
   return select;
 }
 
-export function trapModalFocus(layer: HTMLElement, dialog: HTMLElement, defaultFocus?: HTMLElement | null): void {
+/** Resolves when the layer has left the page, also if another dialog replaced it. */
+export function trapModalFocus(layer: HTMLElement, dialog: HTMLElement, defaultFocus?: HTMLElement | null): Promise<void> {
   const app = document.querySelector<HTMLElement>("#app");
   app?.setAttribute("inert", "");
   const release = () => {
     if (!document.querySelector(".modal-layer")) app?.removeAttribute("inert");
     document.dispatchEvent(new Event("mountlet-modal-change"));
   };
-  const observer = new MutationObserver(() => {
-    if (!layer.isConnected) {
+  const removed = new Promise<void>(resolve => {
+    const observer = new MutationObserver(() => {
+      if (layer.isConnected) return;
       release();
       observer.disconnect();
       sizeObserver.disconnect();
-    }
+      resolve();
+    });
+    observer.observe(document.body, { childList: true });
   });
   const sizeObserver = new ResizeObserver(() => document.dispatchEvent(new Event("mountlet-modal-change")));
   sizeObserver.observe(dialog);
-  observer.observe(document.body, { childList: true });
   queueMicrotask(() => document.dispatchEvent(new Event("mountlet-modal-change")));
   const focusable = () => [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(item => !item.closest("[hidden], [inert]"));
   layer.addEventListener("keydown", event => {
@@ -185,6 +188,7 @@ export function trapModalFocus(layer: HTMLElement, dialog: HTMLElement, defaultF
   });
   window.focus();
   queueMicrotask(() => (defaultFocus && dialog.contains(defaultFocus) ? defaultFocus : focusable()[0])?.focus());
+  return removed;
 }
 
 export function closeOpenDialog(): void {
@@ -205,7 +209,8 @@ export function createDialog(className: string, title: string) {
   return {
     layer, dialog,
     actions: element("div", "dialog-actions"),
-    show(focus: HTMLElement) { document.body.append(layer); trapModalFocus(layer, dialog, focus); },
+    /** Resolves when the dialog has left the page. */
+    show(focus: HTMLElement): Promise<void> { document.body.append(layer); return trapModalFocus(layer, dialog, focus); },
     close: () => layer.remove(),
   };
 }
@@ -251,7 +256,8 @@ export function ownedDialog(options: DialogOptions): Promise<string | boolean> {
     actions.append(confirm); dialog.append(actions); layer.append(dialog); document.body.append(layer);
     layer.addEventListener("mousedown", event => { if (event.target === layer) finish(false); });
     const initial = input ?? (options.cancelLabel !== null ? actions.querySelector("button:not(.primary)") : confirm);
-    trapModalFocus(layer, dialog, initial as HTMLElement | null);
+    // Replaced by another dialog: the question counts as canceled.
+    void trapModalFocus(layer, dialog, initial as HTMLElement | null).then(() => resolve(false));
     if (input && inputOptions) {
       if (input instanceof HTMLInputElement && inputOptions.selectBaseName) {
         const dot = input.value.lastIndexOf("."); input.setSelectionRange(0, dot > 0 ? dot : input.value.length);

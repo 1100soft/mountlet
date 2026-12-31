@@ -38,10 +38,12 @@ export function showContextMenu(event: MouseEvent, actions: ContextAction[]): vo
   menu.style.top = `${Math.max(0, Math.min(event.clientY, innerHeight - height))}px`;
   menu.classList.toggle("open-left", event.clientX + width * 2 > innerWidth);
   (menu.querySelector("button:not(:disabled)") as HTMLButtonElement | null)?.focus({ preventScroll: true });
-  const dismiss = (dismissEvent: Event) => {
-    if (!(dismissEvent.target as Element | null)?.closest?.(".context-menu")) dismissContextMenu();
+  const dismiss = (pressed: Event) => {
+    if (menu.contains(pressed.target as Node | null)) return;
+    document.removeEventListener("mousedown", dismiss);
+    menu.remove();
   };
-  queueMicrotask(() => document.addEventListener("mousedown", dismiss, { once: true }));
+  queueMicrotask(() => document.addEventListener("mousedown", dismiss));
 }
 
 window.addEventListener("blur", dismissContextMenu);

@@ -34,7 +34,7 @@ function buyButton(): HTMLButtonElement {
 }
 
 /** A copy button that also shows whether the clipboard holds the key now. */
-function copyKeyButton(key: HTMLInputElement, content: HTMLElement): HTMLButtonElement {
+function copyKeyButton(key: HTMLInputElement): HTMLButtonElement {
   const copy = actionIcon("", "Copy");
   copy.classList.add("license-key-button");
   copy.disabled = !key.value;
@@ -50,19 +50,13 @@ function copyKeyButton(key: HTMLInputElement, content: HTMLElement): HTMLButtonE
   copy.addEventListener("click", async () => { await navigator.clipboard.writeText(key.value.trim()); await update(); });
   copy.addEventListener("focus", () => void update());
   key.addEventListener("input", () => { copy.disabled = !key.value; void update(); });
-  const onWindowFocus = () => void update();
-  window.addEventListener("focus", onWindowFocus);
-  const onCopy = () => window.setTimeout(() => void update(), 50);
-  document.addEventListener("copy", onCopy);
-  const timer = window.setInterval(() => { if (document.hasFocus()) void update(); }, 400);
-  const observer = new MutationObserver(() => {
-    if (copy.isConnected) return;
-    window.removeEventListener("focus", onWindowFocus);
-    document.removeEventListener("copy", onCopy);
-    window.clearInterval(timer);
-    observer.disconnect();
-  });
-  observer.observe(content, { childList: true });
+  const watch = new AbortController();
+  window.addEventListener("focus", () => void update(), { signal: watch.signal });
+  document.addEventListener("copy", () => window.setTimeout(() => void update(), 50), { signal: watch.signal });
+  const timer = window.setInterval(() => {
+    if (!copy.isConnected) { window.clearInterval(timer); watch.abort(); return; }
+    if (document.hasFocus()) void update();
+  }, 400);
   void update();
   return copy;
 }
@@ -82,7 +76,7 @@ export async function showLicense(effects: LicenseEffects): Promise<void> {
   done.addEventListener("click", close);
   actions.append(done);
   dialog.append(content, actions);
-  show(done);
+  void show(done);
 
   const render = async (status: LicenseStatus, defaultDeviceLabel: string): Promise<void> => {
     if (!layer.isConnected) return;
@@ -102,7 +96,7 @@ export async function showLicense(effects: LicenseEffects): Promise<void> {
     paste.title = key.readOnly ? "Deactivate this device before changing the license key." : "Paste a license key from the clipboard.";
     bindLicenseKeyPaste(key, paste, clipboardText, error => showError("Paste license key", error));
     const keyControls = element("span", "license-key-controls");
-    keyControls.append(key, copyKeyButton(key, content), paste);
+    keyControls.append(key, copyKeyButton(key), paste);
 
     const device = element("input");
     device.value = status.deviceLabel || defaultDeviceLabel;
@@ -136,11 +130,12 @@ export async function showLicense(effects: LicenseEffects): Promise<void> {
     if (licensed && status.licenseKind !== "beta") content.append(await deviceSection(status, defaultDeviceLabel));
   };
 
-  const deactivateThisDevice = async (id: string | undefined, defaultDeviceLabel: string) => {
-    await deactivateLicenseDevice(id);
-    const next = await licenseStatus();
-    await effects.deactivated(next);
-    await render(next, defaultDeviceLabel);
+  const deactivate = async (id: string | undefined, isThisDevice: boolean, defaultDeviceLabel: string) => {
+    try {
+      await deactivateLicenseDevice(id);
+      if (isThisDevice) await effects.deactivated(await licenseStatus());
+      await render(licenseState.current ?? await licenseStatus(), defaultDeviceLabel);
+    } catch (error) { await showError("License deactivation", error); }
   };
 
   const deviceSection = async (status: LicenseStatus, defaultDeviceLabel: string): Promise<HTMLElement> => {
@@ -168,10 +163,7 @@ export async function showLicense(effects: LicenseEffects): Promise<void> {
         const remove = element("button", "", item.current ? "Deactivate this device" : "Deactivate");
         remove.addEventListener("click", async () => {
           const id = String(item.deviceId ?? item.device_id ?? item.id ?? "");
-          if (!await confirmOwned("Deactivate device?", `Deactivate ${label} and free one device slot?`, "Deactivate")) return;
-          if (item.current) { await deactivateThisDevice(id, defaultDeviceLabel); return; }
-          await deactivateLicenseDevice(id);
-          await render(licenseState.current ?? await licenseStatus(), defaultDeviceLabel);
+          if (await confirmOwned("Deactivate device?", `Deactivate ${label} and free one device slot?`, "Deactivate")) await deactivate(id, Boolean(item.current), defaultDeviceLabel);
         });
         const row = element("div", "license-device");
         row.append(text, remove);
@@ -179,12 +171,11 @@ export async function showLicense(effects: LicenseEffects): Promise<void> {
       }
       section.append(list);
     } catch (error) { section.append(element("p", "dialog-status error", String(error))); }
-    const deactivate = element("button", "", "Deactivate this device");
-    deactivate.addEventListener("click", async () => {
-      if (!await confirmOwned("Deactivate this device?", "Deactivate this Mountlet installation and free one device slot?", "Deactivate")) return;
-      await deactivateThisDevice(undefined, defaultDeviceLabel);
+    const thisDevice = element("button", "", "Deactivate this device");
+    thisDevice.addEventListener("click", async () => {
+      if (await confirmOwned("Deactivate this device?", "Deactivate this Mountlet installation and free one device slot?", "Deactivate")) await deactivate(undefined, true, defaultDeviceLabel);
     });
-    section.append(deactivate);
+    section.append(thisDevice);
     return section;
   };
 

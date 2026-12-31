@@ -116,7 +116,7 @@ async function openLicense(): Promise<void> {
       scheduleNativeLayout(0);
     },
     async deactivated(status) {
-      licenseState.current = status;
+      setLicense(status);
       await setDetachedBrowser(false);
       render();
       scheduleNativeLayout(0);

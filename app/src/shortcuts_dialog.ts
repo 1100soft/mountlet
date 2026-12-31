@@ -1,5 +1,5 @@
 import type { AppSettings } from "./model.ts";
-import { trapModalFocus } from "./dialogs.ts";
+import { showError, trapModalFocus } from "./dialogs.ts";
 import { element } from "./dom.ts";
 import { normalizeShortcut, portableShortcut, resolveShortcutSettings, SHORTCUT_DEFAULTS, SHORTCUTS } from "./shortcuts.ts";
 
@@ -58,7 +58,13 @@ export function openShortcutDialog(settings: AppSettings, saveSettings: (setting
   }
   restore.addEventListener("click", () => { for (const [key, inputs] of fields) { const values = SHORTCUT_DEFAULTS[key] ?? []; inputs.forEach((input, index) => { input.value = values[index] ?? ""; }); } update(); });
   cancel.addEventListener("click", () => layer.remove()); layer.addEventListener("keydown", event => { if (event.key === "Escape") layer.remove(); });
-  save.addEventListener("click", async () => { update(); if (save.disabled) return; save.disabled = true; await saveSettings({ ...settings, shortcuts: current() }); layer.remove(); });
+  save.addEventListener("click", async () => {
+    update();
+    if (save.disabled) return;
+    save.disabled = true;
+    try { await saveSettings({ ...settings, shortcuts: current() }); layer.remove(); }
+    catch (error) { save.disabled = false; await showError("Keyboard shortcuts", error); }
+  });
   update();
-  trapModalFocus(layer, dialog, cancel);
+  void trapModalFocus(layer, dialog, cancel);
 }

@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M14.
+**Next step:** M15.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -20,7 +20,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M11 | Verified | The commit that adds `windows.rs` |
 | M12 | Verified | The commit that adds `tray.rs`, and the fixes after it |
 | M13 | Verified | The commit that adds `browser_state.ts` |
-| M14–M20 | Not started | |
+| M14 | Verified | The commit that adds `license_dialog.ts`, and the fix after it |
+| M15–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -243,6 +244,27 @@ Different on purpose: opening a folder sets the path and its listing in one step
 between, so the page could hold the listing of the old folder under the new path.
 Not yet observed: ordinary use.
 Next: M14.
+
+## Platform gate 2 (after M10), incomplete, 31 December 2026
+
+Run 52861326943 (`6c2b1cc`): Linux and Windows passed. macOS failed in one test, because `cp -n` reports a skipped file as
+an error there. Only the stand-in for rclone was wrong; fixed in `6b41147`.
+Run 52863831888 (`6b41147`): Linux and Windows passed, macOS x64 lean and arm64 standard passed. macOS x64 standard passed
+its tests and failed in `bundle_dmg.sh`, without a message. macOS arm64 lean never got a runner. Gate 3 covers both again.
+
+## M14, verified, 31 December 2026
+
+Changed: license, notices, configuration bundles, help dialogs, tutorial, menu and hover rule have their own files.
+Six dialogs use one frame, `createDialog`.
+Checks: gate passed. The old and the new page were driven through all these dialogs in Chrome: content, focus, fields and
+commands were equal in 71 snapshots. The comparison is not in the repository.
+Bugs fixed, each with a scenario in `test-preview.mjs` that failed before: a click beside a notice left it unread and
+ended the check for new notices; a sign-in question that another dialog replaced blocked every later sign-in to that
+remote; the License dialog went on reading the clipboard after it closed; a failed deactivation and failed saving of
+settings or shortcuts showed nothing; a menu stayed open after a click on its separator. Also, a late license reply could
+undo a deactivation; not covered by a scenario.
+Not yet observed: a real license, bundle, report and notice.
+Next: M15.
 
 ## Open bugs
 

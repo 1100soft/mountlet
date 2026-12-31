@@ -109,7 +109,7 @@ function fakeNative(options) {
   };
   localStorage.setItem("mountlet-add-remote-tutorial-seen", "1");
   window.fake = {
-    calls, deliver,
+    calls, deliver, replies,
     fail(key, error) { failures.set(key, error); },
     // Holds back the next reply only, so that a newer request can overtake it.
     hold(key) { held.set(key, { calls: 1, waiting: [] }); },
@@ -397,6 +397,91 @@ test("browser window: only the newest selection is shown", detached, async page 
   await page.until({ title: "Alpha (Drive)", rows: root("alpha") });
 });
 
+test("a click beside a notice counts as closing it", {}, async page => {
+  await page.run(() => {
+    window.fake.replies.poll_notifications = () => [{ key: "n1", title: "Notice", message: "", level: "info", critical: true, url: "", updatedAt: "", seen: false, deletable: false }];
+  });
+  await page.shown(".notice-detail");
+  await page.clickAt(3, 3);
+  await page.called("mark_notification_seen");
+});
+
+test("a sign-in can start again after another dialog replaced its question", {}, async page => {
+  await page.run(() => {
+    window.fake.replies.list_remotes().find(remote => remote.id === "beta").provider = "iclouddrive";
+    window.fake.replies.config_wizard_step = () => ({ state: "s", option: { Name: "config_2fa", Type: "string", Help: "Code" }, error: null, result: "" });
+    window.fake.deliver("tray-command", "refresh");
+  });
+  await page.settle();
+  for (const attempt of [1, 2]) {
+    await page.run(() => document.querySelector('.remote-card[data-remote-id="beta"]').dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    await page.press(".context-menu", "Reauthenticate");
+    await page.shown(".owned-dialog", "Code");
+    assert.equal(await page.count("config_wizard_step"), attempt);
+    await page.run(() => window.fake.deliver("tray-command", "settings"));
+    await page.shown(".app-settings-dialog");
+    await page.key("Escape");
+    await page.settle();
+  }
+});
+
+test("the License dialog stops watching the clipboard when it closes", {}, async page => {
+  await page.run(() => { const status = { ...window.fake.replies.license_status(), licenseKey: "MNT-1" }; window.fake.replies.license_status = () => status; });
+  await page.menu("App", "License");
+  await page.shown(".license-form");
+  await page.called("clipboard_text");
+  await page.key("Escape");
+  await pause(500);
+  const before = await page.count("clipboard_text");
+  await pause(1000);
+  assert.equal(await page.count("clipboard_text"), before);
+});
+
+test("a failed deactivation is shown", {}, async page => {
+  await page.run(() => {
+    window.fake.replies.license_devices = () => ({ devices: [{ deviceId: "d2", deviceLabel: "Other" }] });
+    window.fake.fail("deactivate_license_device:", "The server did not answer.");
+  });
+  await page.menu("App", "License");
+  for (const [button, place] of [["Deactivate", ".license-devices"], ["Deactivate this device", ".license-device-section"]]) {
+    await page.shown(place);
+    await page.press(place, button);
+    await page.press(".owned-dialog", "Deactivate");
+    await page.shown(".owned-dialog", "The server did not answer.");
+    await page.press(".owned-dialog", "Close");
+  }
+});
+
+test("settings that cannot be saved stay open with a message", {}, async page => {
+  await page.run(() => window.fake.fail("save_app_settings:", "The disk is full."));
+  await page.menu("App", "License");
+  await page.key("Escape");
+  for (const [bar, item, dialog] of [["Config", "Set config sync location", ".app-settings-dialog"], ["Help", "Keyboard shortcuts", ".shortcuts-dialog"]]) {
+    await page.menu(bar, item);
+    await page.shown(dialog);
+    await page.run(name => {
+      if (name === ".shortcuts-dialog") { document.querySelector(".shortcut-input").dispatchEvent(new KeyboardEvent("keydown", { key: "F9", bubbles: true })); return; }
+      const field = document.querySelector(`${name} input[type=text]`);
+      field.value += "x";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }, dialog);
+    await page.press(dialog, "Save");
+    await page.shown(".owned-dialog", "The disk is full.");
+    await page.press(".owned-dialog", "Close");
+    assert(await page.run(name => [...document.querySelectorAll(`${name} button`)].some(button => button.textContent === "Save" && !button.disabled), dialog));
+    await page.key("Escape");
+    await page.settle();
+  }
+});
+
+test("a menu closes on a click beside it, even after a click on its separator", {}, async page => {
+  await page.click(".menu-button");
+  await page.click(".context-menu hr");
+  await page.shown(".context-menu");
+  await page.click(".browser-title");
+  assert.equal(await page.run(() => document.querySelectorAll(".context-menu").length), 0);
+});
+
 test("browser window: a delayed remote list does not bring back an older selection", detached, async page => {
   await page.hold("list_remotes:");
   await page.run(() => window.fake.deliver("browser-state", { remoteId: "gamma", path: "" }));
@@ -497,6 +582,33 @@ class Page {
     const event = { key, windowsVirtualKeyCode: code, modifiers: modifier === "Shift" ? 8 : 0 };
     await this.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", text, ...event });
     await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+  }
+  async clickAt(x, y) {
+    for (const type of ["mousePressed", "mouseReleased"]) await this.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  }
+  /** Presses the button with this text inside the first match of the selector. */
+  press(selector, text) {
+    return this.run((name, label) => {
+      const button = [...document.querySelectorAll(`${name} button`)].find(item => item.textContent === label);
+      if (!button) throw new Error(`${name} has no button ${label}`);
+      button.click();
+    }, selector, text);
+  }
+  async menu(bar, item) {
+    await this.press(".menu-bar", bar);
+    await this.press(".context-menu", item);
+  }
+  count(command) { return this.run(name => window.fake.calls.filter(call => call.command === name).length, command); }
+  async called(command) {
+    for (let attempt = 0; attempt < 300; attempt += 1) { if (await this.count(command)) return; await pause(15); }
+    throw new Error(`${command} was never called`);
+  }
+  async shown(selector, text = "") {
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      if (await this.run((name, part) => document.querySelector(name)?.textContent.includes(part) ?? false, selector, text)) return;
+      await pause(15);
+    }
+    throw new Error(`${selector} ${text} was never shown`);
   }
   async type(text) { for (const character of text) await this.key(character); }
 }

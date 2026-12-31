@@ -18,7 +18,7 @@ export async function showRcloneOutput(): Promise<void> {
   done.addEventListener("click", close);
   actions.append(copy, refresh, done);
   dialog.append(output, actions);
-  show(done);
+  void show(done);
 }
 
 export async function showAbout(): Promise<void> {
@@ -31,7 +31,7 @@ export async function showAbout(): Promise<void> {
   done.addEventListener("click", close);
   actions.append(website, done);
   dialog.append(element("p", "about-product", "Mountlet"), version, element("p", "", "Cloud storage access from your desktop."), actions);
-  show(done);
+  void show(done);
   try { version.textContent = `Version ${await bounded(appVersion(), 5000, "Version is unavailable.")}`; }
   catch (error) { version.textContent = String(error); }
 }
@@ -104,7 +104,7 @@ export function reportBug(crash = ""): void {
     fields, field("Report preview", preview, "dialog-field report-preview-field"), status, actions,
   );
   updatePreview();
-  show(done);
+  void show(done);
 }
 
 /** Asks what to do about a crash of the previous run, if there was one. */
