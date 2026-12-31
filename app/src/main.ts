@@ -1,37 +1,40 @@
 import { openAddRemoteDialog } from "./add_remote_dialog.ts";
-import { applyWindowLayout, appVersion, autoMountRemoteIds, bugReportPreview, checkPrerequisites, clearResolvedCache, completeStartupSmoke, configWizardStep, deleteRemote, desktopHints, emitBrowserState, emitRemoteAttention, emitRemoteAuthenticated, emitUiPreferences, ensureGooglePair, focusNativeWindow, getBrowserState, invalidateFolder, licenseStatus, listenBrowserAuthStarted, listenBrowserState, listenFolderUpdated, listenGoogleService, listenNativeFileDrop, listenNativeLayout, listenRemoteAttention, listenRemoteAuthenticated, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, listFileManagers, listFolder, listRemotes, loadAppSettings, loadBrowserMemory, loadPreferences, loadRemoteConfig, loadShortcuts, oauthClientAvailability, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteWeb, quitApp, reauthenticateRemote, reconcileGoogleRemotes, refreshLicense, refreshNativeTrayMenu, refreshRemoteUsage, rememberBrowserState, remoteRegistrationOrder, reorderRemotes, requestGoogleService, saveAppSettings, saveRemoteConfig, searchIndex, setDetachedBrowser, setWindowPinned, showStartupWindows, startInitialMetadataIndex, startupSmokeEnabled, toggleRemoteMount, uploadLocalPaths, type LicenseStatus, type RemoteAttention, type SearchEntry } from "./backend.ts";
+import { applyWindowLayout, appVersion, autoMountRemoteIds, bugReportPreview, checkPrerequisites, clearResolvedCache, completeStartupSmoke, desktopHints, emitBrowserState, emitUiPreferences, focusNativeWindow, getBrowserState, invalidateFolder, licenseStatus, listenBrowserAuthStarted, listenBrowserState, listenFolderUpdated, listenGoogleService, listenNativeFileDrop, listenNativeLayout, listenRemoteAttention, listenRemoteAuthenticated, listenRemoteUsageDirty, listenRestoreKeyboardFocus, listenTrayAnchor, listenTrayCommand, listenUiPreferences, listFileManagers, listFolder, listRemotes, loadAppSettings, loadBrowserMemory, loadPreferences, loadShortcuts, oauthClientAvailability, openConfigBackupFolder, openConfigFile, openExternal, openMountedFolder, openRemoteWeb, quitApp, reconcileGoogleRemotes, refreshLicense, refreshNativeTrayMenu, rememberBrowserState, remoteRegistrationOrder, saveAppSettings, searchIndex, setDetachedBrowser, setWindowPinned, showStartupWindows, startInitialMetadataIndex, startupSmokeEnabled, uploadLocalPaths, type LicenseStatus, type SearchEntry } from "./backend.ts";
 import { persistBrowserFolder, persistBrowserPath, rememberedFolderPath, setBrowserMemory, syncBrowserMemory } from "./browser_memory.ts";
 import { currentSelection, loadSnapshot, refreshFolder, scheduleFolderPoll, selectRemote, stopFolderPoll } from "./browser_navigation.ts";
 import { applyBrowserFolderView, fileList, renderBrowserOnly, renderBrowserPane } from "./browser_pane.ts";
 import { browserState, isShown, rememberFolder, showFolder, showNoRemote } from "./browser_state.ts";
 import { currentConfigSyncStatus, exportBundle, importBundle, pullConfiguration, pushConfiguration } from "./config_bundle.ts";
 import { showContextMenu, type ContextAction } from "./context_menu.ts";
-import { confirmOwned, promptWizardOption, showError, trapModalFocus } from "./dialogs.ts";
+import { confirmOwned, showError, trapModalFocus } from "./dialogs.ts";
 import { bounded, element, showToast } from "./dom.ts";
 import { applyMetricVariables, metricsAt, scaledMetric } from "./geometry.ts";
-import { openGoogleAccountDialog } from "./google_account_dialog.ts";
-import { googleCards, isGoogle, sameRemoteCard } from "./google_remotes.ts";
 import { askAboutCrash, reportBug, showAbout } from "./help_dialogs.ts";
 import { actionIcon, chromeIcon, providerIcon, refreshTintedIcons } from "./icons.ts";
 import { showLicense } from "./license_dialog.ts";
 import { resolveStartupLicense } from "./license_startup.ts";
 import { licenseLocked, licenseState, setLicense } from "./license_state.ts";
-import { formatBytes, MAX_ZOOM_STEP, MIN_ZOOM_STEP, zoomFactor, type Preferences, type Remote } from "./model.ts";
+import { MAX_ZOOM_STEP, MIN_ZOOM_STEP, zoomFactor, type Preferences } from "./model.ts";
 import { refreshNoticeIndicator, scheduleNoticeCheck, showNotices } from "./notices.ts";
 import { clearCache, removeOfflineFiles, scheduleOfflineScan, synchronizeAllOffline, synchronizeOffline } from "./offline_files.ts";
-import { authenticationFieldChanged, defaultOAuthClient, describeRemoteFailure, OAUTH_REMOTE_TYPES, SIGN_IN_REQUIRED } from "./remote_auth.ts";
+import { defaultOAuthClient } from "./remote_auth.ts";
 import { checkRemoteSettingsForm } from "./remote_dialog_smoke.ts";
 import { armRemoteHover, hoverSelects, suppressRemoteHover } from "./remote_hover.ts";
-import { clearRemoteProblems, isOnCard, remoteById, remoteState, updateRemote } from "./remote_state.ts";
+import { activeCard, moveSelectedRemote, renderRemoteList, reverseRemotes, selectAdjacentRemote, SORT_ORDERS, sortRemotes } from "./remote_list.ts";
+import { changeRemoteMount, refreshRemoteStatus, setAllMounted, switchService } from "./remote_mount.ts";
+import { showAddRemote, showRemoteConfig, startRemoteTutorial } from "./remote_settings.ts";
+import { applyRemoteAttention, browserSignInStarted, remotesAuthenticated, signInFromMenu } from "./remote_sign_in.ts";
+import { chosenService, isOnCard, reloadRemotes, remoteById, remoteState, visibleRemotes } from "./remote_state.ts";
+import { queueUsageRefresh } from "./remote_usage.ts";
 import { finishSearch, searchHasResults, searchIsActive, searchState, type SearchScope } from "./search_state.ts";
 import { openAppSettingsDialog } from "./settings_dialog.ts";
 import { isBrowserWindow, isShortcut, preferences, settingsState } from "./settings_state.ts";
 import { resolveShortcutSettings } from "./shortcuts.ts";
 import { openShortcutDialog } from "./shortcuts_dialog.ts";
 import "./style.css";
-import { finishTutorial, hideTutorial, startTutorial, tutorialIsActive, tutorialWasSeen } from "./tutorial.ts";
+import { tutorialIsActive, tutorialWasSeen } from "./tutorial.ts";
 
-let browserAuthWaiting = 0;
+
 let nativeLayoutTimer = 0;
 let modalMinHeight = 0;
 let focusRefreshTimer = 0;
@@ -42,11 +45,6 @@ let nativeBrowserInnerHeight = 0;
 let lastFocusOwner: "main" | "browser" | "global-search" | "remote-search" = "main";
 let parkedFocusOwner: "main" | "browser" | "global-search" | "remote-search" | null = null;
 let globalPreviewGeneration = 0;
-const pendingReauthentication = new Set<string>();
-const usageRefreshQueue = new Set<string>();
-let usageRefreshTimer = 0;
-let usageRefreshActive = 0;
-let draggedRemote = "";
 let windowPinned = false;
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -96,7 +94,7 @@ async function renewStoredLicense(): Promise<void> {
   } finally { licenseRenewalPending = false; }
 }
 
-async function openLicense(): Promise<void> {
+export async function openLicense(): Promise<void> {
   if (licenseState.checking && startupLicenseRequest) await startupLicenseRequest;
   await showLicense({
     apply: applyLicense,
@@ -351,43 +349,19 @@ function renderToolbar(): HTMLElement {
     event.stopPropagation();
     document.querySelector(".sort-popup")?.remove();
     const popup = element("div", "sort-popup");
-    [["registration", "Registration time"], ["name", "Name"], ["provider", "Provider"], ["size", "Total size, largest first"], ["used", "Used space, largest first"], ["remaining", "Remaining space, lowest first"]].forEach(([value, label]) => {
+    const close = () => popup.remove();
+    for (const [order, label] of SORT_ORDERS) {
       const option = element("button", "", label);
       option.type = "button";
       option.addEventListener("click", () => {
-        if (["size", "used", "remaining"].includes(value) && remoteState.all.some(remote => remote.usedBytes == null || remote.totalBytes == null)) {
-          showToast("Storage usage is loading. Try again when the values appear.");
-          popup.remove();
-          return;
-        }
-        const sorted = [...remoteState.all];
-        if (value === "registration") {
-          const ranks = new Map(remoteState.registrationOrder.map((id, index) => [id, index]));
-          sorted.sort((left, right) => (ranks.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (ranks.get(right.id) ?? Number.MAX_SAFE_INTEGER));
-        } else if (value === "name") sorted.sort((left, right) => left.name.localeCompare(right.name));
-        else if (value === "provider") sorted.sort((left, right) => left.providerLabel.localeCompare(right.providerLabel) || left.name.localeCompare(right.name));
-        else if (value === "size") sorted.sort((left, right) => (right.totalBytes ?? 0) - (left.totalBytes ?? 0));
-        else if (value === "used") sorted.sort((left, right) => (right.usedBytes ?? 0) - (left.usedBytes ?? 0));
-        else if (value === "remaining") sorted.sort((left, right) => ((left.totalBytes ?? 0) - (left.usedBytes ?? 0)) - ((right.totalBytes ?? 0) - (right.usedBytes ?? 0)));
-        remoteState.all = sorted;
-        remoteState.sortMode = "manual";
-        remoteState.sortReverse = false;
-        persistRemoteOrder();
-        popup.remove();
-        renderRemoteList();
+        if (!sortRemotes(order)) showToast("Storage usage is loading. Try again when the values appear.");
+        close();
       });
       popup.append(option);
-    });
+    }
     const reverse = element("button", "", "Reverse order");
     reverse.type = "button";
-    reverse.addEventListener("click", () => {
-      remoteState.all = [...remoteState.all].reverse();
-      remoteState.sortMode = "manual";
-      remoteState.sortReverse = false;
-      persistRemoteOrder();
-      popup.remove();
-      renderRemoteList();
-    });
+    reverse.addEventListener("click", () => { reverseRemotes(); close(); });
     popup.append(reverse);
     header.append(popup);
   });
@@ -449,107 +423,6 @@ async function showShortcuts(): Promise<void> {
   });
 }
 
-async function refreshRemoteStatus(): Promise<void> {
-  remoteState.all = await listRemotes();
-  renderRemoteList();
-  if (!isBrowserWindow) void refreshNativeTrayMenu();
-}
-
-async function setAllMounted(mounted: boolean): Promise<void> {
-  // Tray menus and another Mountlet window can leave this renderer's status
-  // snapshot stale. Refresh actual mount points before issuing toggle commands.
-  await refreshRemoteStatus();
-  const pending: string[] = [];
-  for (const remote of [...remoteState.all]) {
-    if (remote.mounted !== mounted && await changeRemoteMount(remote.id)) pending.push(remote.name);
-  }
-  if (pending.length === 1) showToast(`${pending[0]} needs to be signed in.`);
-  else if (pending.length > 1) showToast(`${pending.length} remotes need to be signed in.`);
-}
-
-function applyRemoteAttention(attention: RemoteAttention): void {
-  const failure = describeRemoteFailure(attention.failure);
-  if (failure.silent) return;
-  remoteState.errors.set(attention.remoteId, failure.message);
-  if (failure.signIn || attention.signInAttempt) remoteState.needSignIn.add(attention.remoteId);
-  if (attention.signInAttempt) remoteState.signInFailures.set(attention.remoteId, failure.message);
-  if (attention.remoteId === browserState.remoteId) {
-    browserState.error = failure.message;
-    if (isBrowserWindow || preferences.mode === "single") applyBrowserFolderView({ keepFocus: fileListHasFocus(), reveal: false });
-  }
-  renderRemoteList();
-}
-
-function showBrowserAuthNotice(): void {
-  if (document.querySelector(".browser-auth-notice")) return;
-  const notice = element("div", "browser-auth-notice", "A browser window was opened to sign in. Finish there, then return here.");
-  notice.setAttribute("role", "status");
-  document.body.append(notice);
-}
-
-function hideBrowserAuthNotice(): void {
-  document.querySelector(".browser-auth-notice")?.remove();
-}
-
-function queueUsageRefresh(remoteId: string): void {
-  usageRefreshQueue.add(remoteId);
-  if (usageRefreshTimer) return;
-  usageRefreshTimer = window.setTimeout(async function drain() {
-    usageRefreshTimer = 0;
-    if (remoteState.pendingMounts.size) { usageRefreshTimer = window.setTimeout(drain, 250); return; }
-    while (usageRefreshActive < 2) {
-      const next = usageRefreshQueue.values().next().value as string | undefined;
-      if (!next) break;
-      usageRefreshQueue.delete(next);
-      usageRefreshActive += 1;
-      void refreshRemoteUsage(next).then(updated => {
-        updateRemote(next, updated);
-        renderRemoteList();
-      }).catch(() => undefined).finally(() => {
-        usageRefreshActive -= 1;
-        if (usageRefreshQueue.size) queueUsageRefresh(usageRefreshQueue.values().next().value as string);
-      });
-    }
-  }, 150);
-}
-
-async function runRemoteConfigWizard(remoteId: string, localAuth?: boolean): Promise<boolean> {
-  let state = "";
-  let result = "";
-  for (let count = 0; count < 64; count += 1) {
-    browserAuthWaiting += 1;
-    const step = await configWizardStep(remoteId, state, result, localAuth).finally(() => { browserAuthWaiting -= 1; hideBrowserAuthNotice(); });
-    if (step.error) throw step.error;
-    if (!step.state) return true;
-    state = step.state;
-    const option = step.option;
-    const name = String(option.Name ?? "");
-    const type = String(option.Type ?? "").toLocaleLowerCase();
-    const help = String(option.Help ?? "").trim();
-    const defaultValue = String(option.DefaultStr ?? option.Default ?? step.result ?? "");
-    const searchText = `${name} ${help}`.toLocaleLowerCase();
-    if (name === "config_is_local") result = localAuth === false ? "false" : "true";
-    else if (name === "config_shared_client_id") result = "true";
-    else if (["config_edit_advanced", "edit_advanced"].includes(name)) result = "false";
-    else if (type === "bool" && (name.toLocaleLowerCase().includes("warning") || searchText.startsWith("warning") || searchText.includes(" important "))) result = "true";
-    else {
-      const examples = Array.isArray(option.Examples) ? option.Examples as Array<Record<string, unknown>> : [];
-      const choices = type === "bool" ? [{ value: "true", label: "Yes" }, { value: "false", label: "No" }] : option.Exclusive
-        ? examples.map(example => ({ value: String(example.Value ?? ""), label: String(example.Help ?? example.Value ?? "").trim().split("\n")[0] })) : [];
-      const answer = await promptWizardOption(name.replace(/^config_/, "").replaceAll("_", " ") || "Remote configuration", help || "Enter the value requested by rclone.", defaultValue, Boolean(option.IsPassword), choices);
-      if (answer === null) return false;
-      result = answer;
-    }
-  }
-  throw new Error("rclone returned too many configuration questions");
-}
-
-function persistRemoteOrder(): void {
-  const order = remoteState.all.map(remote => remote.id);
-  localStorage.setItem("mountlet-remote-order", JSON.stringify(order));
-  void reorderRemotes(order);
-}
-
 async function showAppSettings(initialPage?: string): Promise<void> {
   settingsState.saved = await loadAppSettings();
   const managers = await listFileManagers().catch(() => []);
@@ -571,406 +444,13 @@ async function showAppSettings(initialPage?: string): Promise<void> {
   }, { fileManagers: managers, wayland: Boolean(settingsState.hints?.wayland), initialPage });
 }
 
-function usage(remote: Remote): HTMLElement {
-  const box = element("div", "usage");
-  if (remote.usedBytes == null || remote.totalBytes == null) {
-    const info = element("span", "usage-info", "ⓘ");
-    info.title = "This provider does not expose storage usage information.";
-    const line = element("span", "usage-line");
-    line.append(info);
-    box.append(line);
-    return box;
-  }
-  const ratio = Math.min(1, remote.usedBytes / remote.totalBytes);
-  const meter = element("div", "usage-meter");
-  const fill = element("span", "usage-fill");
-  fill.style.width = `${ratio * 100}%`;
-  meter.append(fill);
-  const line = element("span", "usage-line");
-  line.append(element("span", "usage-text", `${formatBytes(remote.usedBytes)}/${formatBytes(remote.totalBytes)}`));
-  box.append(meter, line);
-  return box;
-}
-
-export function updateRemoteCardState(card: HTMLElement): void {
-  const representative = remoteById(card.dataset.remoteId);
-  const active = isOnCard(representative, remoteState.active);
-  const previewing = !active && isOnCard(representative, remoteState.target);
-  card.classList.toggle("selected", active);
-  card.classList.toggle("previewing", previewing);
-  card.setAttribute("aria-current", String(active));
-  if (previewing) card.setAttribute("aria-description", "Previewing files without changing the active remote.");
-  else card.removeAttribute("aria-description");
-}
-
-function remoteCard(representative: Remote): HTMLElement {
-  const remote = googleCardService(representative);
-  const card = element("button", "remote-card");
-  card.type = "button";
-  card.disabled = licenseLocked();
-  card.dataset.remoteId = representative.id;
-  updateRemoteCardState(card);
-  card.draggable = remoteState.sortMode === "manual" && !remoteState.sortReverse;
-  const state = element("img", `mount-state${remote.mounted ? " mounted" : ""}${remoteState.pendingMounts.has(remote.id) ? " working" : ""}${remoteState.errors.has(remote.id) ? " error" : ""}`) as HTMLImageElement;
-  state.src = remote.mounted ? "/assets/status-mounted.svg" : "/assets/status-cloud.svg";
-  state.alt = remoteState.pendingMounts.has(remote.id) ? "Working" : remoteState.errors.has(remote.id) ? "Error" : remote.mounted ? "Mounted" : "Cloud only";
-  state.classList.add("row-control");
-  state.title = remoteState.errors.get(remote.id) ?? (remoteState.pendingMounts.has(remote.id) ? `${remote.name} (${remote.providerLabel}) is working…` : remote.mounted
-    ? `${remote.name} (${remote.providerLabel}) is mounted. Click to open in the system file manager.`
-    : `${remote.name} (${remote.providerLabel}) is available in the cloud.`);
-  if (remote.mounted) state.addEventListener("click", event => { event.stopPropagation(); void openMountedFolder(remote.id, ""); });
-  const provider = providerIcon(remote.provider, remote.providerLabel);
-  provider.classList.add("row-control");
-  provider.addEventListener("mousedown", event => event.preventDefault());
-  provider.title = `Open ${remote.providerLabel} in web`;
-  provider.addEventListener("click", event => { event.stopPropagation(); void openRemoteWeb(remote.id); });
-  const titleGroup = element("span", "remote-title-group");
-  if (remote.googleGroup) {
-    for (const service of googleServices(remote)) {
-      const icon = providerIcon(service.provider, service.providerLabel);
-      icon.classList.add("row-control"); icon.title = `Open ${service.providerLabel} in web`;
-      icon.addEventListener("mousedown", event => event.preventDefault());
-      icon.addEventListener("click", event => { event.stopPropagation(); void openRemoteWeb(service.id); });
-      titleGroup.append(icon);
-    }
-  } else titleGroup.append(provider);
-  titleGroup.append(element("span", "remote-name", representative.name));
-  card.append(state, titleGroup, usage(googleServices(remote).find(service => service.provider === "drive") ?? remote));
-  card.title = `Double-click to configure ${remote.name} (${remote.providerLabel}). Drag to move this remote.`;
-  card.addEventListener("dblclick", event => {
-    if ((event.target as HTMLElement).closest(".row-control")) return;
-    void showRemoteConfig(remote);
-  });
-  card.addEventListener("contextmenu", event => {
-    void selectRemote(remote.id);
-    const index = visibleRemotes().findIndex(candidate => sameRemoteCard(candidate, remote));
-    showContextMenu(event, [
-      { label: remote.mounted ? "Unmount" : "Mount", run: () => void changeRemoteMount(remote.id) },
-      { label: "Open in file manager", enabled: remote.mounted, run: () => void openMountedFolder(remote.id, "") },
-      { label: "Open in web", run: () => void openRemoteWeb(remote.id) },
-      { separator: true },
-      { label: "Config", run: () => void showRemoteConfig(remote) },
-      { label: "Move up", enabled: remoteState.sortMode === "manual" && !remoteState.sortReverse && index > 0, run: () => moveSelectedRemote(-1) },
-      { label: "Move down", enabled: remoteState.sortMode === "manual" && !remoteState.sortReverse && index >= 0 && index < visibleRemotes().length - 1, run: () => moveSelectedRemote(1) },
-      { separator: true },
-      ...(OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive" ? [{ label: "Reauthenticate", run: () => void reauthenticateFromMenu(remote.id) }] : []),
-    ]);
-  });
-  card.addEventListener("pointerenter", () => {
-    if (!hoverSelects() || remote.id === remoteState.target) return;
-    void selectRemote(remote.id, true);
-  });
-  card.addEventListener("click", () => void selectRemote(remote.id));
-  card.addEventListener("focus", () => void selectRemote(remote.id));
-  card.addEventListener("dragstart", event => {
-    draggedRemote = remote.id;
-    event.dataTransfer?.setData("text/plain", remote.id);
-    if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-  });
-  card.addEventListener("dragover", event => {
-    if (!draggedRemote || draggedRemote === remote.id) return;
-    event.preventDefault();
-    card.classList.add("drop-target");
-    card.title = `Move ${remoteById(draggedRemote)?.name ?? "remote"} here`;
-  });
-  card.addEventListener("dragleave", () => card.classList.remove("drop-target"));
-  card.addEventListener("drop", event => {
-    event.preventDefault();
-    card.classList.remove("drop-target");
-    const source = draggedRemote || event.dataTransfer?.getData("text/plain") || "";
-    const cards = [...visibleRemotes()];
-    const from = cards.findIndex(candidate => isOnCard(candidate, source));
-    const to = cards.findIndex(candidate => sameRemoteCard(candidate, remote));
-    if (from >= 0 && to >= 0 && from !== to) {
-      const reordered = cards;
-      const [moved] = reordered.splice(from, 1);
-      reordered.splice(to, 0, moved);
-      remoteState.all = reordered.flatMap(card => googleServices(card));
-      persistRemoteOrder();
-      renderRemoteList();
-      scheduleNativeLayout(0);
-    }
-    draggedRemote = "";
-  });
-  card.addEventListener("dragend", () => { draggedRemote = ""; card.classList.remove("drop-target"); });
-  return card;
-}
-
-async function reauthenticateFromMenu(remoteId: string): Promise<void> {
-  const signedIn = await signInToRemote(remoteId);
-  if (signedIn && browserState.remoteId === remoteId) await refreshFolder();
-}
-
-function clearRemoteSignIn(remoteIds: string[]): void {
-  for (const id of remoteIds) {
-    clearRemoteProblems(id);
-  }
-  renderRemoteList();
-}
-
-export async function signInToRemote(remoteId: string): Promise<boolean> {
-  if (pendingReauthentication.has(remoteId)) return false;
-  pendingReauthentication.add(remoteId);
-  browserAuthWaiting += 1;
-  try {
-    if (remoteById(remoteId)?.provider === "iclouddrive") {
-      if (!await runRemoteConfigWizard(remoteId)) return false;
-      remoteState.all = await listRemotes();
-    } else {
-      await reauthenticateRemote(remoteId);
-    }
-    const remote = remoteById(remoteId);
-    const authenticated = remote?.provider === "iclouddrive" ? googleServices(remote) : [];
-    const ids = [remoteId, ...authenticated.map(service => service.id)];
-    clearRemoteSignIn(ids);
-    void emitRemoteAuthenticated(ids).catch(console.error);
-    return true;
-  } catch (error) {
-    const failure = describeRemoteFailure(error);
-    if (!failure.silent) {
-      const attention = {
-        remoteId,
-        failure: { kind: failure.signIn ? SIGN_IN_REQUIRED : null, message: failure.message },
-        signInAttempt: true,
-      };
-      applyRemoteAttention(attention);
-      void emitRemoteAttention(attention).catch(console.error);
-    }
-    return false;
-  } finally {
-    pendingReauthentication.delete(remoteId);
-    browserAuthWaiting -= 1;
-    hideBrowserAuthNotice();
-  }
-}
-
-export async function changeRemoteMount(remoteId: string, interactive = true): Promise<boolean> {
-  if (licenseLocked()) { void openLicense(); return false; }
-  if (remoteState.pendingMounts.has(remoteId)) return false;
-  remoteState.pendingMounts.add(remoteId);
-  remoteState.errors.delete(remoteId);
-  renderRemoteList();
-  let retryAfterAuthentication = false;
-  let needsSignIn = false;
-  try {
-    const mounted = await toggleRemoteMount(remoteId);
-    updateRemote(remoteId, { mounted });
-    renderRemoteList();
-    void refreshNativeTrayMenu();
-    if (browserState.remoteId === remoteId) renderBrowserOnly();
-  } catch (error) {
-    const failure = describeRemoteFailure(error);
-    const remote = remoteById(remoteId);
-    if (!failure.silent) remoteState.errors.set(remoteId, failure.message);
-    if (failure.signIn) {
-      needsSignIn = true;
-      remoteState.needSignIn.add(remoteId);
-      if (browserState.remoteId === remoteId) applyBrowserFolderView({ reveal: false });
-      if (interactive && remote) {
-        const canSignIn = OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive";
-        if (await confirmOwned("Sign in required", `${remote.name} (${remote.providerLabel}) needs to be signed in.`, canSignIn ? "Sign in" : "Settings")) {
-          if (canSignIn) retryAfterAuthentication = await signInToRemote(remoteId);
-          else await showRemoteConfig(remote);
-        }
-      }
-    } else if (interactive && !failure.silent) await showError("Mount remote", error);
-  } finally {
-    remoteState.pendingMounts.delete(remoteId);
-    renderRemoteList();
-  }
-  if (retryAfterAuthentication) return changeRemoteMount(remoteId, false);
-  return needsSignIn;
-}
-
-const REMOTE_AUTH_FIELDS: Record<string, readonly string[]> = {
-  drive: ["client_id", "client_secret", "scope"], gphotos: ["client_id", "client_secret", "read_only"],
-  onedrive: ["region", "drive_id", "drive_type"], s3: ["provider", "region", "env_auth", "endpoint", "access_key_id", "secret_access_key", "session_token"],
-  webdav: ["url", "vendor", "user", "pass", "bearer_token"], koofr: ["provider", "user", "password"],
-  protondrive: ["username", "password", "2fa", "otp_secret_key", "mailbox_password"], iclouddrive: ["service", "apple_id", "password", "trust_token", "cookies"],
-  mega: ["user", "pass", "2fa"],
-};
-
-async function prepareGoogleAccount(remoteId: string, authenticate = false): Promise<void> {
-  const ids = await ensureGooglePair(remoteId);
-  remoteState.all = await listRemotes();
-  renderRemoteList();
-  if (!authenticate) return;
-  for (const id of ids) {
-    const service = remoteById(id);
-    if (service?.configured !== false) continue;
-    const settings = await loadRemoteConfig(id);
-    try { if (!await runRemoteConfigWizard(id, settings.fields.config_is_local !== "false")) break; }
-    catch (error) { await showError("Google sign-in", error); }
-    remoteState.all = await listRemotes();
-  }
-}
-
-export async function switchGoogleService(remote: Remote): Promise<void> {
-  if (isBrowserWindow) { await requestGoogleService(remote.id); return; }
-  if (licenseLocked()) return;
-  try {
-    if (remote.configured === false) {
-      const config = await loadRemoteConfig(remote.id);
-      if (!await runRemoteConfigWizard(remote.id, config.fields.config_is_local !== "false")) return;
-      remoteState.all = await listRemotes();
-    }
-    await selectRemote(remote.id);
-    renderRemoteList(); renderBrowserOnly();
-  } catch (error) { await showError("Open service", error); }
-}
-
-export async function showRemoteConfig(remote: Remote): Promise<void> {
-  if (isGoogle(remote)) {
-    try { await prepareGoogleAccount(remote.id); remote = remoteById(remote.id) ?? remote; }
-    catch (error) { await showError("Google setup", error); return; }
-  }
-  let config;
-  try { config = await loadRemoteConfig(remote.id); } catch (error) { await showError("Remote settings", error); return; }
-  if (isGoogle(remote) && remote.googleGroup && googleServices(remote).length > 1) {
-    try {
-      const services = googleServices(remote);
-      const configs = await Promise.all(services.map(service => loadRemoteConfig(service.id)));
-      const result = await openGoogleAccountDialog(configs, {
-        save: async requests => {
-          const changes = requests.map(request => {
-            const previous = configs.find(config => config.id === request.remoteId)!;
-            const authFields = new Set([...(REMOTE_AUTH_FIELDS[previous.provider] ?? []), "client_id", "client_secret", "config_is_local", "mountlet_google_account", "team_drive"]);
-            const authChanged = request.oauthClient !== previous.oauthClient || Object.entries(request.fields).some(([key, value]) => authFields.has(key)
-              && (!["client_id", "client_secret"].includes(key) || request.oauthClient === "custom")
-              && authenticationFieldChanged(value, previous.fields[key] ?? "", previous.secretFields.includes(key)));
-            const changed = authChanged || request.alias !== previous.alias || request.mountPath !== previous.mountPath
-              || request.remotePath !== previous.remotePath || request.mountFlags !== previous.mountFlags
-              || Object.entries(request.fields).some(([key, value]) => value !== previous.fields[key]);
-            return { request, previous, authChanged, remount: changed && (services.find(service => service.id === request.remoteId)?.mounted ?? false) };
-          });
-          if (changes.some(change => change.authChanged) && !await confirmOwned("Authentication changed", "Save and sign in to the changed Google services?", "Continue")) return null;
-          if (changes.some(change => change.remount) && !await confirmOwned("Remount remote?", "Unmount, save, and mount the changed Google services again?", "Continue")) return null;
-          for (const change of changes) if (change.remount) await toggleRemoteMount(change.request.remoteId);
-          let selected = remote.id;
-          for (const change of changes) {
-            const id = await saveRemoteConfig(change.request);
-            if (change.previous.id === remote.id) selected = id;
-            if (change.authChanged) await runRemoteConfigWizard(id, change.request.fields.config_is_local !== "false");
-            if (change.remount) await toggleRemoteMount(id);
-          }
-          remoteState.all = await listRemotes(); renderRemoteList(); return selected;
-        },
-        remove: async () => {
-          if (!await confirmOwned("Delete remote?", "Remove this Google account's Drive and Photos from Mountlet? Cloud files are not deleted.", "Delete")) return false;
-          for (const service of services) if (service.mounted) await toggleRemoteMount(service.id);
-          for (const service of services) await deleteRemote(service.id);
-          remoteState.all = await listRemotes(); showNoRemote(); render();
-          if (remoteState.all[0]) await selectRemote(remoteState.all[0].id); return true;
-        },
-      });
-      if (result) await selectRemote(result);
-    } catch (error) { await showError("Google settings", error); }
-    return;
-  }
-  const result = await openAddRemoteDialog({ edit: {
-    config,
-    save: async request => {
-      const hasOAuth = OAUTH_REMOTE_TYPES.has(config.provider);
-      if (hasOAuth && request.oauthClient === "custom" && !request.fields.client_id?.trim()) throw new Error("Enter a custom client ID.");
-      const mountChanged = request.alias.trim() !== config.alias || request.mountPath.trim() !== config.mountPath
-        || request.remotePath.trim().replace(/^\/+|\/+$/g, "") !== config.remotePath
-        || request.mountFlags.split(/\s+/).filter(Boolean).sort().join(" ") !== config.mountFlags.split(/\s+/).filter(Boolean).sort().join(" ");
-      const authFields = new Set(REMOTE_AUTH_FIELDS[config.provider] ?? []);
-      if (hasOAuth) for (const key of ["client_id", "client_secret", "config_is_local", "team_drive"]) authFields.add(key);
-      const authChanged = (hasOAuth && request.oauthClient !== config.oauthClient) || Object.entries(request.fields).some(([key, value]) => authFields.has(key)
-        && (!hasOAuth || !["client_id", "client_secret"].includes(key) || request.oauthClient === "custom")
-        && authenticationFieldChanged(value, config.fields[key] ?? "", config.secretFields.includes(key)));
-      if (authChanged && !await confirmOwned("Authentication changed", "Save and reauthenticate this remote?", "Continue")) return null;
-      const remount = remote.mounted && (mountChanged || authChanged);
-      if (remount && !await confirmOwned("Remount remote?", "Unmount, save, and mount this remote again?", "Continue")) return null;
-      if (remount) await toggleRemoteMount(remote.id);
-      const newId = await saveRemoteConfig(request);
-      if (authChanged) await runRemoteConfigWizard(newId, request.fields.config_is_local !== "false");
-      if (remount) await toggleRemoteMount(newId);
-      remoteState.all = await listRemotes(); renderRemoteList();
-      return newId;
-    },
-    remove: async () => {
-      const services = googleServices(remote);
-      if (!await confirmOwned("Delete remote?", remote.googleGroup ? "Remove both services for this account from Mountlet? Cloud files are not deleted." : "Remove this remote from Mountlet? Cloud files are not deleted.", "Delete")) return false;
-      // Unmount all members before deleting any config, so a failed unmount
-      // cannot leave half of the account's settings removed.
-      for (const service of services) if (service.mounted) await toggleRemoteMount(service.id);
-      for (const service of services) await deleteRemote(service.id);
-      remoteState.all = await listRemotes();
-      showNoRemote(); render();
-      if (remoteState.all[0]) await selectRemote(remoteState.all[0].id);
-      return true;
-    },
-  } });
-  if (result && result !== "external") await selectRemote(result.remoteId);
-}
-function startRemoteTutorial(): void {
-  startTutorial(() => void showAddRemote(true));
-}
-
-async function showAddRemote(tutorial = tutorialIsActive()): Promise<void> {
-  hideTutorial();
-  const result = await openAddRemoteDialog({ tutorial, onTutorialSkip: finishTutorial });
-  if (!result) { if (tutorial && tutorialIsActive()) startRemoteTutorial(); return; }
-  remoteState.all = await listRemotes();
-  if (result === "external") {
-    render();
-    if (tutorial) finishTutorial();
-    return;
-  }
-  remoteState.target = ""; ++browserState.selectionGeneration;
-  remoteState.active = browserState.remoteId = result.remoteId;
-  render();
-  const created = remoteById(result.remoteId);
-  if (OAUTH_REMOTE_TYPES.has(result.provider)) {
-    if (result.provider === "drive" || result.provider === "gphotos") {
-      await prepareGoogleAccount(result.remoteId, true).catch(error => showError("Google setup", error));
-    } else await runRemoteConfigWizard(result.remoteId, result.localAuth).catch(error => showError("Authenticate remote", error));
-  } else if (created) {
-    await showRemoteConfig(created);
-  }
-  remoteState.all = await listRemotes();
-  render();
-  if (remoteState.all.some(remote => remote.id === result.remoteId)) await selectRemote(result.remoteId);
-  if (result.mountAfter && remoteById(result.remoteId)?.configured !== false) await changeRemoteMount(result.remoteId);
-  if (tutorial) finishTutorial();
-}
-
-function selectAdjacentRemote(delta: number): void {
-  suppressRemoteHover();
-  const visible = visibleRemotes();
-  if (!visible.length) return;
-  const current = visible.findIndex(remote => isOnCard(remote, remoteState.active));
-  const index = Math.min(visible.length - 1, Math.max(0, (current < 0 ? 0 : current) + delta));
-  const card = document.querySelector<HTMLElement>(`.remote-card[data-remote-id="${CSS.escape(visible[index].id)}"]`);
-  card?.focus({ preventScroll: true });
-  card?.scrollIntoView({ block: "nearest" });
-}
-
-function moveSelectedRemote(delta: number): void {
-  if (remoteState.sortMode !== "manual" || remoteState.sortReverse) return;
-  const cards = [...visibleRemotes()];
-  const from = cards.findIndex(remote => isOnCard(remote, remoteState.active));
-  const to = Math.min(cards.length - 1, Math.max(0, from + delta));
-  if (from < 0 || from === to) return;
-  const [moved] = cards.splice(from, 1);
-  cards.splice(to, 0, moved);
-  remoteState.all = cards.flatMap(card => googleServices(card));
-  persistRemoteOrder();
-  renderGlobalResults();
-  focusRemoteList();
-  scheduleNativeLayout(0);
-}
-
 export function focusRemoteList(): void {
   if (isBrowserWindow) {
     void focusNativeWindow("main");
     return;
   }
   suppressRemoteHover();
-  const cardId = visibleRemotes().find(remote => isOnCard(remote, remoteState.active))?.id ?? remoteState.active;
-  document.querySelector<HTMLElement>(`.remote-card[data-remote-id="${CSS.escape(cardId)}"]`)?.focus({ preventScroll: true });
+  activeCard()?.focus({ preventScroll: true });
 }
 
 function focusBrowserList(): void {
@@ -1069,13 +549,7 @@ function renderRemotePane(): HTMLElement {
   return pane;
 }
 
-function renderRemoteList(): void {
-  const list = document.querySelector<HTMLDivElement>("#remote-list");
-  if (!list) return;
-  list.replaceChildren(...visibleRemotes().map(remoteCard));
-}
-
-function renderGlobalResults(): void {
+export function renderGlobalResults(): void {
   const list = document.querySelector<HTMLDivElement>("#global-results");
   const status = document.querySelector<HTMLElement>(".global-search-status");
   if (!list || !status) return;
@@ -1117,20 +591,6 @@ function renderGlobalResults(): void {
   list.replaceChildren(header, ...rows);
   const count = Math.min(searchState.global.limit, searchState.global.results.length);
   status.textContent = `${count}${capped ? "+" : ""} result${count === 1 ? "" : "s"}`;
-}
-
-function visibleRemotes(): readonly Remote[] { return googleCards(remoteState.all); }
-
-export function googleServices(remote: Remote): readonly Remote[] {
-  return remote.googleGroup ? remoteState.all.filter(candidate => sameRemoteCard(candidate, remote)).sort((a, b) => Number(b.provider === "drive") - Number(a.provider === "drive")) : [remote];
-}
-
-function googleCardService(remote: Remote): Remote {
-  if (!remote.googleGroup) return remote;
-  const active = remoteById(remoteState.active);
-  if (sameRemoteCard(active, remote)) return active!;
-  const saved = localStorage.getItem(`mountlet-google-service:${remote.googleGroup}`);
-  return googleServices(remote).find(service => service.id === saved) ?? remote;
 }
 
 function moveGlobalSearchSelection(delta: number): void {
@@ -1397,7 +857,6 @@ window.addEventListener("focus", () => {
   restoreFocusOwner();
 });
 
-
 async function ensurePrerequisites(): Promise<boolean> {
   const items = await checkPrerequisites();
   if (items.find(item => item.key === "rclone")?.ready) return true;
@@ -1529,10 +988,10 @@ async function checkRemoteHoverSelection(mode: Preferences["mode"]): Promise<voi
     || document.querySelectorAll(`.remote-card[data-remote-id="${a}"] .provider-icon`).length !== 2) {
     throw new Error("Google services did not share a card with two web icons");
   }
-  await switchGoogleService(remoteState.all[1]);
+  await switchService(remoteState.all[1]);
   if (browserState.remoteId !== b || browserState.path !== `folder-${b}`) throw new Error("Photos did not restore its own location");
   if (mode === "multiple" && (await getBrowserState())?.remoteId !== b) throw new Error("Detached browser did not switch Google services");
-  await switchGoogleService(remoteState.all[0]);
+  await switchService(remoteState.all[0]);
   if (browserState.remoteId !== a || browserState.path !== `folder-${a}`) throw new Error("Drive did not restore its own location");
   localStorage.removeItem("mountlet-google-service:smoke-google");
   stopFolderPoll();
@@ -1674,10 +1133,10 @@ async function start(): Promise<void> {
       return;
     }
   }
-  await listenBrowserAuthStarted(() => { if (browserAuthWaiting > 0) showBrowserAuthNotice(); });
+  await listenBrowserAuthStarted(browserSignInStarted);
   await listenRemoteAuthenticated(ids => {
     const refresh = ids.includes(browserState.remoteId) && remoteState.needSignIn.has(browserState.remoteId);
-    clearRemoteSignIn(ids);
+    remotesAuthenticated(ids);
     if (refresh) void refreshFolder();
   });
   await listenRemoteAttention(applyRemoteAttention);
@@ -1697,7 +1156,7 @@ async function start(): Promise<void> {
       const targetCard = target?.closest<HTMLElement>(".remote-card");
       const targetRow = target?.closest<HTMLElement>(".file-row[data-entry-directory=true]");
       const cardRemote = remoteById(targetCard?.dataset.remoteId);
-      const destinationRemote = cardRemote ? googleCardService(cardRemote).id : browserState.remoteId;
+      const destinationRemote = cardRemote ? chosenService(cardRemote).id : browserState.remoteId;
       const destinationPath = targetRow?.dataset.entryPath
         || (targetCard ? rememberedFolderPath(destinationRemote) : browserState.path);
       const remote = remoteById(destinationRemote);
@@ -1738,7 +1197,7 @@ async function start(): Promise<void> {
         else if (action === "folder") void openMountedFolder(remote.id, "");
         else if (action === "web") void openRemoteWeb(remote.id);
         else if (action === "config") void showRemoteConfig(remote);
-        else if (action === "reauth") void reauthenticateFromMenu(remote.id);
+        else if (action === "reauth") void signInFromMenu(remote.id);
         else if (action === "sync") void synchronizeOffline(remote.id);
         else if (action === "remove-offline") void removeOfflineFiles(remote.id);
         else if (action === "clear-cache") void (async () => {
@@ -1751,11 +1210,11 @@ async function start(): Promise<void> {
   if (!isBrowserWindow) {
     await reconcileGoogleRemotes().catch(error => showError("Google setup", error));
   }
-  remoteState.all = await listRemotes();
-  remoteState.active = browserState.remoteId = remoteState.all[0] ? googleCardService(remoteState.all[0]).id : "";
+  await reloadRemotes();
+  remoteState.active = browserState.remoteId = remoteState.all[0] ? chosenService(remoteState.all[0]).id : "";
   if (!isBrowserWindow) await listenGoogleService(id => {
     const service = remoteState.all.find(remote => remote.id === id && remote.googleGroup);
-    if (service) void switchGoogleService(service);
+    if (service) void switchService(service);
   });
   browserState.path = rememberedFolderPath(browserState.remoteId);
   if (isBrowserWindow) {

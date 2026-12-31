@@ -4,8 +4,9 @@ import { openExternal, openRemoteWeb } from "./backend.ts";
 import { refreshFolder } from "./browser_navigation.ts";
 import { browserState } from "./browser_state.ts";
 import { element } from "./dom.ts";
-import { showRemoteConfig, signInToRemote } from "./main.ts";
-import { OAUTH_REMOTE_TYPES } from "./remote_auth.ts";
+import { canSignIn } from "./remote_auth.ts";
+import { showRemoteConfig } from "./remote_settings.ts";
+import { signInToRemote } from "./remote_sign_in.ts";
 import { remoteById, remoteState } from "./remote_state.ts";
 
 /** Adds, changes or removes the panel. An unchanged panel stays, so that it keeps the focus. */
@@ -31,7 +32,7 @@ export function updateBrowserSignIn(pane: Element): void {
   existing?.remove();
 
   const remote = remoteById(remoteId);
-  const canSignIn = remote && (OAUTH_REMOTE_TYPES.has(remote.provider) || remote.provider === "iclouddrive");
+  const possible = remote && canSignIn(remote.provider);
   const layer = element("div", "browser-sign-in-layer");
   layer.dataset.remoteId = remoteId;
   const dialog = element("section", "modal-dialog browser-sign-in-dialog");
@@ -59,12 +60,12 @@ export function updateBrowserSignIn(pane: Element): void {
     web.addEventListener("click", () => void openRemoteWeb(remoteId));
     actions.append(web);
   }
-  const button = element("button", "primary", canSignIn ? "Sign in" : "Settings");
+  const button = element("button", "primary", possible ? "Sign in" : "Settings");
   button.type = "button";
   button.addEventListener("click", () => void (async () => {
     button.disabled = true;
     try {
-      if (!canSignIn) { if (remote) await showRemoteConfig(remote); return; }
+      if (!possible) { if (remote) await showRemoteConfig(remote); return; }
       if (await signInToRemote(remoteId) && browserState.remoteId === remoteId) await refreshFolder();
     } finally {
       button.disabled = false;

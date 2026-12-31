@@ -1,7 +1,7 @@
 import { openAddRemoteDialog } from "./add_remote_dialog.ts";
-import { openGoogleAccountDialog } from "./google_account_dialog.ts";
-import { bindScaledSelect } from "./dialogs.ts";
 import type { RemoteConfigData, SaveRemoteConfigRequest } from "./backend.ts";
+import { bindScaledSelect } from "./dialogs.ts";
+import { openGoogleAccountDialog } from "./google_account_dialog.ts";
 
 /** Shared form regression probe. Callbacks never mutate actual remote configs. */
 export async function checkRemoteSettingsForm(): Promise<void> {

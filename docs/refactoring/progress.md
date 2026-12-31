@@ -2,7 +2,7 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** M16.
+**Next step:** M17.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -22,7 +22,8 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M13 | Verified | The commit that adds `browser_state.ts` |
 | M14 | Verified | The commit that adds `license_dialog.ts`, and the fix after it |
 | M15 | Verified | The commit that adds `browser_pane.ts` |
-| M16–M20 | Not started | |
+| M16 | Verified | The commit that adds `remote_list.ts` |
+| M17–M20 | Not started | |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -253,6 +254,12 @@ an error there. Only the stand-in for rclone was wrong; fixed in `6b41147`.
 Run 52863831888 (`6b41147`): Linux and Windows passed, macOS x64 lean and arm64 standard passed. macOS x64 standard passed
 its tests and failed in `bundle_dmg.sh`, without a message. macOS arm64 lean never got a runner. Gate 3 covers both again.
 
+## Platform gate 3 (after M12), passed, 31 December 2026
+
+Run 52866164738 (`df23b1e`, so with M13): all eight packages passed. The two macOS arm64 jobs were first cancelled after
+waiting 15 minutes for a runner, and passed when repeated. This also covers what gate 2 left open: macOS x64 standard made
+its disk image, so the failure there did not come from the code.
+
 ## M14, verified, 31 December 2026
 
 Changed: license, notices, configuration bundles, help dialogs, tutorial, menu and hover rule have their own files.
@@ -281,17 +288,26 @@ For now these files import from `main.ts`. That ends with M18.
 Not yet observed: dragging to another program, real offline files.
 Next: M16.
 
+## M16, verified, 31 December 2026
+
+Changed: cards, mounting, sign-in, settings and usage moved from `main.ts` to five files. Both settings forms use one rule
+for "needs a new sign-in" and one way to save and to delete.
+Checks: gate passed. The old and the new page were driven with the same random actions on Google, iCloud and other remotes,
+with failures: 100 sequences, 3,543 steps, equal. The sign-in rule was equal in 400,000 rounds. Neither is in the repository.
+Bugs fixed, with scenarios that failed before: 5 (a usage reply took the focus from the card); a drive stayed unmounted if
+its new settings could not be saved; "Move up" and "Move down" showed only at the next redraw of the list. Also, whether a
+drive must be released is now decided by its present state, not the state when the form was opened; no scenario.
+Not yet observed: a real sign-in, mount and Google account.
+Next: M17.
+
 ## Open bugs
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
 
-Numbers are not used again. 1, 2, 3, 6, 7, 8, 9 and 13 are fixed.
+Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9 and 13 are fixed.
 
 4. `save_app_settings_file` drops unknown sections and comments from `config.toml`. `write_mount_settings` does the same
    to `mounts.toml`.
-5. `renderRemoteList` replaces the focused card when a usage reply arrives, so the focus falls back to the page. Arrow
-   keys still work.
-
 10. The wizard and `create_remote` pass passwords and client secrets to rclone as arguments, which other users of the
     computer can read while rclone runs. rclone offers no simple other way.
 

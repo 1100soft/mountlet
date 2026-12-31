@@ -79,7 +79,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 
 | File | Owns |
 | --- | --- |
-| `main.ts` | Everything not listed below: remote list, search, focus, keyboard, startup. Will be divided |
+| `main.ts` | Everything not listed below: search, focus, keyboard, window size, startup. Will be divided |
 | `backend.ts` | Every command and event. Returns sample data in a plain browser |
 | `remote_state.ts` ✓ | The list of remotes, which one is chosen, and what is wrong with each |
 | `browser_state.ts` ✓ | What the file browser shows, and the last listing of each folder |
@@ -89,8 +89,13 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `model.ts` | Shared types and small formatters |
 | `add_remote_dialog.ts` | The form for creating and editing a remote |
 | `google_account_dialog.ts` | The shared settings form for a Google account |
-| `google_remotes.ts` | Which remotes share one card |
+| `google_remotes.ts` | Which remotes share one card (Google and iCloud) |
 | `remote_auth.ts` | OAuth client choices, and what to show for an error |
+| `remote_list.ts` ✓ | The cards of the remotes, their order, and moving through them |
+| `remote_mount.ts` ✓ | Mounting and releasing, and the service that a card shows |
+| `remote_sign_in.ts` ✓ | Signing in, rclone's questions, and showing that a remote needs a sign-in |
+| `remote_settings.ts` ✓ | Adding, changing and deleting remotes: what happens around the forms |
+| `remote_usage.ts` ✓ | Loads the storage usage in the background |
 | `browser_pane.ts` ✓ | Draws the file browser, and handles its keys |
 | `browser_navigation.ts` ✓ | Chooses the remote and folder that are shown, and loads them |
 | `browser_memory.ts` ✓ | Folder and file that were chosen last in each remote |

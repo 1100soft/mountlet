@@ -3,7 +3,8 @@
 // Views read `remoteState` directly and change it through the functions here, or with
 // one plain assignment. Nothing here renders: the caller does that after its change.
 
-import { sameRemoteCard } from "./google_remotes.ts";
+import { listRemotes } from "./backend.ts";
+import { googleCards, sameRemoteCard } from "./google_remotes.ts";
 import type { Remote } from "./model.ts";
 
 export const remoteState = {
@@ -27,6 +28,31 @@ export const remoteState = {
 
 export function remoteById(id: string | undefined): Remote | undefined {
   return remoteState.all.find(remote => remote.id === id);
+}
+
+export async function reloadRemotes(): Promise<void> {
+  remoteState.all = await listRemotes();
+}
+
+/** The remotes as the list shows them: one for each card. */
+export function visibleRemotes(): readonly Remote[] {
+  return googleCards(remoteState.all);
+}
+
+/** The services on the card of this remote, a drive first. */
+export function cardServices(remote: Remote): readonly Remote[] {
+  if (!remote.googleGroup) return [remote];
+  return remoteState.all.filter(candidate => sameRemoteCard(candidate, remote))
+    .sort((a, b) => Number(b.provider === "drive") - Number(a.provider === "drive"));
+}
+
+/** The service that a card opens: the active one, else the one that was used last. */
+export function chosenService(card: Remote): Remote {
+  if (!card.googleGroup) return card;
+  const active = remoteById(remoteState.active);
+  if (active && sameRemoteCard(active, card)) return active;
+  const saved = localStorage.getItem(`mountlet-google-service:${card.googleGroup}`);
+  return cardServices(card).find(service => service.id === saved) ?? card;
 }
 
 /** Whether a card stands for this remote. One card can hold two services. */

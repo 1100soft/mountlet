@@ -1,6 +1,11 @@
 /** Providers that use rclone's browser-based OAuth configuration flow. */
 export const OAUTH_REMOTE_TYPES = new Set(["drive", "gphotos", "dropbox", "onedrive", "box", "pcloud"]);
 
+/** Whether Mountlet can sign in to it again. Others need new values in their settings. */
+export function canSignIn(provider: string): boolean {
+  return OAUTH_REMOTE_TYPES.has(provider) || provider === "iclouddrive";
+}
+
 export const OAUTH_CLIENT_OPTIONS = [["mountlet", "Mountlet"], ["rclone", "rclone"], ["custom", "Custom"]] as const;
 
 export function defaultOAuthClient(provider: string, availability: Record<string, boolean>): string {

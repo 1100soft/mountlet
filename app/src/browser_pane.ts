@@ -14,11 +14,12 @@ import { fileDragEnded, fileDragStarted } from "./file_drag.ts";
 import { VirtualFileList, type FileListActions } from "./file_list.ts";
 import { showRcloneOutput } from "./help_dialogs.ts";
 import { actionIcon, chromeIcon, providerIcon } from "./icons.ts";
-import { changeRemoteMount, directionPointsToMain, fileListHasFocus, focusRemoteList, focusSearchField, googleServices, moveRemoteSearchSelection, previewRemoteSearchResult, render, renderRemoteSearchResults, scheduleNativeLayout, scheduleSearch, switchGoogleService, syncFocusChrome } from "./main.ts";
+import { directionPointsToMain, fileListHasFocus, focusRemoteList, focusSearchField, moveRemoteSearchSelection, previewRemoteSearchResult, render, renderRemoteSearchResults, scheduleNativeLayout, scheduleSearch, syncFocusChrome } from "./main.ts";
 import { parentPath, type FileEntry } from "./model.ts";
 import { clearCache, removeOfflineFiles, synchronizeOffline } from "./offline_files.ts";
 import { describeRemoteFailure } from "./remote_auth.ts";
-import { remoteState } from "./remote_state.ts";
+import { changeRemoteMount, switchService } from "./remote_mount.ts";
+import { cardServices, remoteState } from "./remote_state.ts";
 import { searchHasResults, searchIsActive, searchState } from "./search_state.ts";
 import { isBrowserWindow, isShortcut, preferences } from "./settings_state.ts";
 import { updateBrowserSignIn } from "./sign_in_panel.ts";
@@ -63,14 +64,14 @@ function titleBar(): HTMLElement {
     const services = element("span", "google-service-toggle");
     services.setAttribute("role", "group");
     services.setAttribute("aria-label", remote.provider === "iclouddrive" ? "iCloud service" : "Google service");
-    for (const service of googleServices(remote)) {
+    for (const service of cardServices(remote)) {
       const choose = element("button", "icon-button");
       choose.type = "button";
       choose.title = service.providerLabel;
       choose.setAttribute("aria-label", service.providerLabel);
       choose.setAttribute("aria-pressed", String(service.id === remote.id));
       choose.append(providerIcon(service.provider, service.providerLabel));
-      choose.addEventListener("click", () => void switchGoogleService(service));
+      choose.addEventListener("click", () => void switchService(service));
       services.append(choose);
     }
     title.append(services);

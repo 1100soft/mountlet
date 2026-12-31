@@ -8,9 +8,10 @@ import { detectRemoteCacheChanges, emitBrowserState, invalidateFolder, listFolde
 import { persistBrowserFolder, persistBrowserPath, rememberedFolderPath, syncBrowserMemory } from "./browser_memory.ts";
 import { applyBrowserFolderView, setBrowserProblem } from "./browser_pane.ts";
 import { browserState, forgetFolder, isShown, rememberFolder, showFolder } from "./browser_state.ts";
-import { fileListHasFocus, scheduleNativeLayout, scheduleSearch, updateRemoteCardState } from "./main.ts";
+import { fileListHasFocus, scheduleNativeLayout, scheduleSearch } from "./main.ts";
 import { parentPath, type FolderSnapshot } from "./model.ts";
 import { resolveOfflineConflicts } from "./offline_files.ts";
+import { updateRemoteCards } from "./remote_list.ts";
 import { remoteById, remoteState } from "./remote_state.ts";
 import { searchIsActive, searchState } from "./search_state.ts";
 import { isBrowserWindow, preferences, settingsState } from "./settings_state.ts";
@@ -29,7 +30,7 @@ export function selectRemote(remoteId: string, preview = false): Promise<void> {
   if (targetChanged) remoteState.target = remoteId;
   // Change the highlight in place: replacing hovered cards generates synthetic
   // pointer/focus transitions and can turn a preview into a selection.
-  document.querySelectorAll<HTMLElement>(".remote-card").forEach(updateRemoteCardState);
+  updateRemoteCards();
   if (!remoteId) return Promise.resolve();
   if (targetChanged) selectionRequest = displayRemote(remoteId, ++browserState.selectionGeneration);
   return selectionRequest;

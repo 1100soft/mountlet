@@ -30,8 +30,7 @@ function fakeNative(options) {
   const calls = [];
   const callbacks = new Map();
   const listeners = [];
-  // Each usage reply redraws the remote list and drops the focus from its card.
-  // Held by default, so that this happens only in the scenario about usage.
+  // Held by default, so that the remote list is redrawn only in the scenario about usage.
   const held = new Map(["alpha", "beta", "gamma"].map(id => [`refresh_remote_usage:${id}`, { calls: Infinity, waiting: [] }]));
   const failures = new Map();
   let nextId = 1;
@@ -182,7 +181,45 @@ test("a usage reply updates its own card only", {}, async page => {
   await page.settle();
   const usage = await page.run(() => [...document.querySelectorAll(".usage-text")].map(node => node.textContent));
   assert.deepEqual(usage, ["1000 B/4.9 KB", "3.0 KB/4.9 KB", "1000 B/4.9 KB"]);
-  await page.until({ active: "gamma", rows: root("gamma") });
+  await page.until({ active: "gamma", rows: root("gamma"), focus: "card:gamma" });
+});
+
+test("moving a remote shows at once", {}, async page => {
+  await page.key("ArrowDown", "Shift");
+  await page.settle();
+  assert.deepEqual(await page.run(() => [...document.querySelectorAll(".remote-card")].map(item => item.dataset.remoteId)), ["beta", "alpha", "gamma"]);
+  await page.until({ active: "alpha", focus: "card:alpha" });
+});
+
+test("a drive is mounted again if its new settings cannot be saved", {}, async page => {
+  await page.run(() => {
+    const beta = window.fake.replies.list_remotes().find(remote => remote.id === "beta");
+    beta.mounted = true;
+    Object.assign(window.fake.replies, {
+      toggle_mount: () => beta.mounted = !beta.mounted,
+      load_remote_config: () => ({
+        id: "beta", alias: "Beta", provider: "dropbox", providerLabel: "Dropbox", mountPath: "/fixture/Beta", remotePath: "", mountFlags: "",
+        autoMount: null, fields: {}, secretFields: [], oauthClient: "rclone",
+      }),
+      drive_oauth_sources: () => [], oauth_client_availability: () => ({}), oauth_port_status: () => ({ available: true }),
+    });
+    window.fake.fail("save_remote_config:beta", { kind: null, message: "Fixture: the folder is taken" });
+    window.fake.deliver("tray-command", "refresh");
+  });
+  await page.settle();
+  await page.run(() => window.fake.deliver("tray-command", "remote-action:config:beta"));
+  await page.shown(".modal-dialog form", "Remote name");
+  await page.run(() => {
+    const field = [...document.querySelectorAll(".modal-dialog label")].find(label => label.textContent.startsWith("Remote name")).querySelector("input");
+    field.value = "Renamed";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.run(() => document.querySelector(".modal-dialog .dialog-actions .primary").click());
+  await page.shown(".owned-dialog", "Unmount, save, and mount");
+  await page.press(".owned-dialog", "Continue");
+  await page.settle();
+  assert.equal(await page.count("save_remote_config"), 1);
+  assert.equal(await page.run(() => window.fake.replies.list_remotes().find(remote => remote.id === "beta").mounted), true);
 });
 
 test("a visited remote appears from the cache without waiting", {}, async page => {
