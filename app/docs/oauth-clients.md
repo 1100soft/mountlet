@@ -157,10 +157,19 @@ Repeat the Google Drive checklist with these replacements:
 Replace all Drive scopes with:
 
 ```text
+openid
+https://www.googleapis.com/auth/userinfo.profile
 https://www.googleapis.com/auth/photoslibrary.appendonly
 https://www.googleapis.com/auth/photoslibrary.readonly.appcreateddata
 https://www.googleapis.com/auth/photoslibrary.edit.appcreateddata
 ```
+
+These are all the scopes that rclone 1.75 requests (it writes `userinfo.profile`
+as `profile`). Google classifies `photoslibrary.appendonly` as sensitive, so the
+app needs verification. If the **Verification Center** says that verification is
+not required, a scope is missing under **Data Access**: users then still see the
+unverified-app warning, and only 100 new users can ever sign in. Check the
+requested scopes again when rclone is updated.
 
 This client only provides access to app-created media; it does not restore access
 to the user's whole Google Photos library. Source:
