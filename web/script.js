@@ -1,3 +1,11 @@
+// Behavior of the whole website, which is one page with a panel for each tab.
+//
+// Order in this file: downloads, checkout and license keys, tabs, notices,
+// support form, choice of a download, events, start.
+//
+// Prices here are only for display. functions/api/checkout.js sets the price
+// that is charged, so change both.
+
 let releaseFilesPromise = null;
 let releaseCatalogPromise = null;
 let notificationsPromise = null;
@@ -8,6 +16,7 @@ async function openConfiguredLink(group, key) {
     const catalog = await loadReleaseCatalog();
     const version = document.querySelector("#release-version")?.value || catalog?.latest || "";
     const release = catalog?.releases?.find((item) => item.version === version);
+    // Without a release index, use the fixed file names of release-files.json.
     if (catalog?.releases?.length) {
       if (!release?.files?.[key]) {
         window.alert(`That build is not available for Mountlet v${version}.`);
@@ -84,6 +93,7 @@ async function copyElementText(button) {
     button.title = "Copied to clipboard.";
     if (status) status.textContent = "Copied.";
   } catch {
+    // The browser refused the clipboard, so select the text for the visitor.
     const selection = window.getSelection();
     const range = document.createRange();
     range.selectNodeContents(target);
@@ -125,6 +135,7 @@ async function startCheckout(button) {
       body: JSON.stringify({kind, plan, deviceCount: checkoutDeviceCount ?? deviceCount, licenseKey}),
     });
     const data = await readJsonResponse(response, "Checkout");
+    // A subscription is changed without a checkout, so there is no address.
     if (response.ok && data.ok && !data.url) {
       const renewalText = data.billingModel && data.billingModel !== "lifetime"
         ? ` Renews ${formatLicenseDate(data.expiresAt)}.`
@@ -174,6 +185,8 @@ const LICENSE_PLANS = {
     suffix: "",
   },
 };
+// The last key that the server accepted. Every change of the input clears it,
+// so the cart never uses the values of another key.
 let validateTimer = 0;
 let validatedLicenseDevices = 0;
 let validatedUsedDevices = 0;
@@ -318,6 +331,8 @@ function selectedLicensePlan() {
   return document.querySelector('input[name="license-plan"]:checked')?.value || "monthly";
 }
 
+// Shows the fields for buying a license or for adding devices. Adding devices
+// stays locked until its key is checked.
 function updatePricingMode() {
   const action = selectedLicenseAction();
   const keyField = document.querySelector("#existing-license-key");
@@ -394,6 +409,8 @@ function updatePricingMode() {
   updateCart();
 }
 
+// Reads the link for adding devices from the license e-mail or the app. Returns
+// whether it holds a complete key to check.
 function applyPricingUrlParams() {
   const params = new URLSearchParams(window.location.search);
   const action = String(params.get("license_action") || params.get("licenseAction") || "").trim();
@@ -487,6 +504,8 @@ function updateCart() {
     : `$${amount}${totalSuffix}`;
 }
 
+// Runs after the return from Stripe. The webhook may arrive later than the
+// visitor, so this asks up to eight times.
 async function loadCheckoutLicense() {
   const params = new URLSearchParams(window.location.search);
   const sessionId = params.get("checkout_session_id");
@@ -610,6 +629,8 @@ function resetTabScroll() {
   window.scrollTo(0, 0);
 }
 
+// Unknown names show the home panel. `skipHash` leaves the address alone, for
+// changes that come from the address itself.
 function setActiveTab(nextTab, options = {}) {
   const tabName = normalizeTabName(nextTab);
   const panel = document.querySelector(`[data-panel="${tabName}"]`);
@@ -650,6 +671,7 @@ function setActiveTab(nextTab, options = {}) {
   }
 }
 
+// Opens the answer named by `?faq=`, for links from the app and documents.
 function openLinkedFaq() {
   const faqId = new URLSearchParams(window.location.search).get("faq");
   if (!faqId) {
@@ -664,6 +686,8 @@ function openLinkedFaq() {
   requestAnimationFrame(() => entry.scrollIntoView({block: "start"}));
 }
 
+// Keeps the reply for later visits of the tab. A failed request is forgotten, so
+// the next visit tries again.
 async function loadNotifications({force = false} = {}) {
   const status = document.querySelector("#notifications-status");
   const refreshButton = document.querySelector("#refresh-notifications");
@@ -854,6 +878,8 @@ function filterFaq(query) {
   }
 }
 
+// Shows exactly what would be public. Only a bug report can be, and then the
+// contact field is hidden and not sent.
 function updateSupportPreview(form) {
   const category = form.elements.category.value;
   const optIn = form.querySelector("#public-report-opt-in");
@@ -984,6 +1010,7 @@ function updateDownloadSelection() {
   if (checksum) {
     checksum.textContent = "";
     void loadReleaseCatalog().then(catalog => {
+      // The visitor may have chosen something else meanwhile.
       if (key !== selectedDownloadKey() || version !== (document.querySelector("#release-version")?.value || "")) return;
       const release = catalog?.releases?.find(item => item.version === (version || catalog.latest));
       const hash = release?.files?.[key]?.sha256 || "";
@@ -1050,6 +1077,8 @@ async function initializeDownloadSelection() {
     architecture = normalizedDownloadArchitecture(navigator.userAgent);
     architectureDetected = Boolean(architecture);
   }
+  // Safari and Firefox do not tell the architecture of a Mac. An Apple silicon
+  // Mac can run the Intel build through Rosetta, but not the other way round.
   if (platform === "macos" && !architecture) {
     architecture = "x64";
   }
@@ -1301,6 +1330,8 @@ if (supportForm) {
 }
 setActiveTab(window.location.hash, {skipHash: true});
 openLinkedFaq();
+// The key from the address must be in the field before the mode is updated,
+// because that decides which buttons work.
 const shouldValidatePrefilledLicense = applyPricingUrlParams();
 updateAddDevicePrice();
 updatePricingMode();

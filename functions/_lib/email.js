@@ -1,3 +1,8 @@
+// Sends the license key to the buyer through Resend.
+//
+// Missing settings and a refusal by Resend are part of the result and not an
+// error, so the webhook still reports the purchase as complete.
+
 import {ENV_NAMES, pricingUrl, siteUrl} from "./site-config.js";
 
 const RESEND_EMAIL_ENDPOINT = "https://api.resend.com/emails";

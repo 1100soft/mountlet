@@ -1,3 +1,9 @@
+// License keys, device identity and signed license tokens, with the small HTTP
+// helpers that every endpoint uses.
+//
+// The database keeps only a hash of a license key in `licenses`. The readable
+// key is in `payments`, so that the buyer can see it again after checkout.
+
 const TOKEN_HEADER = {alg: "ES256", typ: "Mountlet-License"};
 const BETA_TOKEN_SECONDS = 24 * 60 * 60;
 
@@ -26,6 +32,8 @@ export class HttpError extends Error {
   }
 }
 
+// Only an HttpError message reaches the visitor. Any other error may contain
+// internal details.
 export function handleError(error) {
   if (error instanceof HttpError) {
     return jsonResponse({error: error.message}, error.status);
@@ -51,6 +59,8 @@ export function randomId(prefix) {
   return `${prefix}_${base64Url(bytes)}`;
 }
 
+// The alphabet leaves out I, O, 0 and 1, which are easy to confuse. It has 32
+// characters, so the remainder of a random byte is evenly distributed.
 export function generateLicenseKey(prefix = "MNT") {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   const bytes = new Uint8Array(20);
@@ -63,6 +73,7 @@ export function normalizeLicenseKey(value) {
   return String(value || "").trim().toUpperCase();
 }
 
+// Changing LICENSE_KEY_PEPPER makes every license key that was sold unknown.
 export async function licenseKeyHash(env, licenseKey) {
   const normalized = normalizeLicenseKey(licenseKey);
   if (!normalized) {
@@ -80,6 +91,8 @@ export async function deviceHash(value) {
   return sha256Hex(normalized);
 }
 
+// A token is `header.body.signature`. The app checks the signature with the
+// public key, so the format and the key pair must match released apps.
 export async function signLicenseToken(env, payload) {
   const privateKey = await importPrivateKey(requireEnv(env, "LICENSE_SIGNING_PRIVATE_KEY"));
   const header = base64UrlJson(TOKEN_HEADER);
@@ -89,6 +102,8 @@ export async function signLicenseToken(env, payload) {
   return `${header}.${body}.${base64Url(new Uint8Array(signature))}`;
 }
 
+// Checks the signature only. A caller that needs a usable license must also
+// look at the current license in the database.
 export async function verifyLicenseToken(env, token) {
   const parts = String(token || "").split(".");
   if (parts.length !== 3) {
@@ -114,6 +129,8 @@ export async function loadActiveLicenseByKey(env, licenseKey) {
   if (!license || license.status !== "active") {
     throw new HttpError(404, "License not found or inactive.");
   }
+  // An expired subscription passes here. Stripe may have renewed it, and
+  // `refreshSubscriptionLicense` asks before `assertLicenseUsable` decides.
   if (license.expires_at && Date.parse(license.expires_at) <= Date.now() && !license.stripe_subscription_id) {
     throw new HttpError(404, "License not found or inactive.");
   }
@@ -127,6 +144,8 @@ export async function activeDeviceCount(env, licenseId) {
   return Number(row?.count || 0);
 }
 
+// `expiresAt` is empty for a lifetime license. The token of a beta license
+// always expires after a day, whatever the license says.
 export function tokenPayload(license, device) {
   const licenseKind = license.license_kind || "paid";
   return {
@@ -184,6 +203,7 @@ async function importPublicKey(pem) {
 }
 
 function pemToBytes(pem) {
+  // Settings that hold one line store the line breaks of the key as "\n".
   const normalized = String(pem || "").replace(/\\n/g, "\n").trim();
   const body = normalized.replace(/-----BEGIN [^-]+-----/g, "").replace(/-----END [^-]+-----/g, "").replace(/\s+/g, "");
   return bytesFromBase64Url(body.replace(/\+/g, "-").replace(/\//g, "_"));

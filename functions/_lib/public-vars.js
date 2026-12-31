@@ -1,3 +1,6 @@
+// Public addresses and names of settings. They hold no secrets, only the names
+// of the variables that do. `npm run docs:vars` lists them in web/README.md.
+
 export const PUBLIC_VARS = {
   appName: "Mountlet",
   productionSiteUrl: "https://mountlet.app",

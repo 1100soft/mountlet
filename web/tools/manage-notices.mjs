@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// Command line for notices. It needs LICENSE_ADMIN_TOKEN and uses the production
+// site unless --site or MOUNTLET_SITE_URL names another.
+//
+// Commands: list, create, update, publish, archive, delete.
 
 const args = process.argv.slice(2);
 const command = args.shift() || "list";

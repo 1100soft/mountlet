@@ -1,3 +1,6 @@
+// Tries a license from creation to deactivation on a running local website. It
+// needs `npm run web:dev`, so CI does not run it.
+
 import {readFileSync} from "node:fs";
 import {dirname, resolve} from "node:path";
 
@@ -7,7 +10,7 @@ const devVars = readDevVars(resolve(repoRoot, ".dev.vars"));
 const adminToken = process.env.LICENSE_ADMIN_TOKEN || process.env.MOUNTLET_LOCAL_ADMIN_TOKEN || devVars.LICENSE_ADMIN_TOKEN;
 
 if (!adminToken) {
-  console.error("Set LICENSE_ADMIN_TOKEN or MOUNTLET_LOCAL_ADMIN_TOKEN to the value in web/.dev.vars.");
+  console.error("Set LICENSE_ADMIN_TOKEN or MOUNTLET_LOCAL_ADMIN_TOKEN to the value in .dev.vars.");
   process.exit(1);
 }
 

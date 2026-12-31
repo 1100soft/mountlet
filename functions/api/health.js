@@ -1,3 +1,6 @@
+// GET /api/health: shows which parts of the site are configured. It reports
+// whether a setting exists and works, never its value.
+
 import {inspectLicenseSchema} from "../_lib/license-schema.js";
 import {signLicenseToken, verifyLicenseToken} from "../_lib/license.js";
 import {inspectNoticeSchema} from "../_lib/notices.js";
@@ -45,6 +48,7 @@ export async function onRequestGet({env}) {
   });
 }
 
+// Signs and checks a token, which also finds two keys that do not match.
 async function licenseSigningStatus(env) {
   if (!env.LICENSE_SIGNING_PRIVATE_KEY || !env.LICENSE_SIGNING_PUBLIC_KEY) {
     return {ok: false, error: "License signing keys are missing."};

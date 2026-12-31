@@ -1,3 +1,8 @@
+// Checks a running site: settings, storage, license keys and one download.
+//
+// Usage: node web/tools/check-deployment.mjs [address] [download key]. The site
+// must be a real deployment or a local server.
+
 import {readFileSync} from "node:fs";
 
 const baseUrl = String(process.argv[2] || process.env.MOUNTLET_SITE_URL || "http://127.0.0.1:8788").replace(/\/+$/, "");

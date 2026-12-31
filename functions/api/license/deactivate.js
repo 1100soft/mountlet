@@ -1,3 +1,6 @@
+// POST /api/license/deactivate: frees the slot of a device. A token can free any
+// device of its own license, and also works after it expired.
+
 import {handleError, jsonResponse, nowIso, readJson, verifyLicenseToken} from "../../_lib/license.js";
 
 export async function onRequestPost({request, env}) {

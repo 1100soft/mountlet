@@ -1,3 +1,6 @@
+// POST /api/license/validate: checks a key for the website's pricing page. It uses
+// no device slot.
+
 import {activeDeviceCount, handleError, jsonResponse, loadActiveLicenseByKey, readJson} from "../../_lib/license.js";
 import {assertLicenseUsable, refreshSubscriptionLicense} from "../../_lib/stripe-subscriptions.js";
 

@@ -1,3 +1,8 @@
+// GET /api/download/<key>?version=: sends an installer from the download storage.
+//
+// `key` is a build such as `windows` from the release index. Without a match it
+// is taken as the name of a stored file, as in releases before the index.
+
 import {handleError, jsonResponse} from "../../_lib/license.js";
 import {readReleaseIndex, selectedRelease} from "../../_lib/releases.js";
 

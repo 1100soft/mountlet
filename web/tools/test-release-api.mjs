@@ -1,3 +1,5 @@
+// Tests the release list and the download endpoint with a storage stand-in.
+
 import {strict as assert} from "node:assert";
 import {onRequestGet as downloadRelease} from "../../functions/api/download/[key].js";
 import {onRequestGet as listReleases} from "../../functions/api/releases.js";

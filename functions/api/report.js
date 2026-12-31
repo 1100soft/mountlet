@@ -1,3 +1,9 @@
+// POST /api/report: receives reports from the app and the website's form.
+//
+// `support` goes to a private mailbox, or to the public repository if the
+// sender agreed. `bug` and `crash` come from the app and need a GitHub issue;
+// an e-mail alone does not count as delivered.
+
 import {
   createReportIssue,
   githubConfig,
@@ -8,6 +14,7 @@ import {
   sendReportEmail,
 } from "../_lib/reports.js";
 
+// Counts the bytes while reading, because the size header can be absent or wrong.
 async function readReport(request) {
   const reader = request.body?.getReader();
   if (!reader) throw new Error("Missing body");
@@ -41,6 +48,8 @@ export async function onRequestPost({request, env}) {
     return jsonResponse({ok: false, error: "Invalid JSON."}, 400);
   }
 
+  // A hidden field that people leave empty. A program that fills it gets the
+  // usual reply, and the report is dropped.
   if (String(payload.website || "").trim()) {
     return jsonResponse({ok: true, id: ""});
   }
@@ -61,6 +70,7 @@ export async function onRequestPost({request, env}) {
         REPORT_GITHUB_TOKEN: env.REPORT_PUBLIC_GITHUB_TOKEN,
         REPORT_GITHUB_PROJECT_LABEL: env.REPORT_GITHUB_PROJECT_LABEL,
       };
+      // The private repository must never be used as the public one.
       if (!githubConfig(publicEnv).enabled || githubConfig(publicEnv).repo.toLowerCase() === githubConfig(env).repo.toLowerCase()) {
         return jsonResponse({ok: false, error: "Public bug reporting is unavailable."}, 503);
       }

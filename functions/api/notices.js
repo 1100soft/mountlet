@@ -1,3 +1,6 @@
+// GET /api/notices: the notices for one audience, from the database and from the
+// MOUNTLET_NOTICES_JSON setting.
+
 import {jsonResponse} from "../_lib/license.js";
 import {
   listPublicNotices,
@@ -13,6 +16,7 @@ export async function onRequestGet({request, env}) {
   const merged = new Map();
   for (const notice of [...configured, ...stored]) {
     const current = merged.get(notice.id);
+    // With the same id and version, the stored notice replaces the configured one.
     if (!current || Number(notice.version || 1) >= Number(current.version || 1)) {
       merged.set(notice.id, notice);
     }
@@ -43,6 +47,7 @@ function configuredNotices(env, audience) {
       .filter((notice) => notice.audience === "all" || notice.audience === audience)
       .filter((notice) => notice.archived || noticeIsActive(notice));
   } catch (_error) {
+    // A mistake in the setting must not hide the stored notices.
     return [];
   }
 }

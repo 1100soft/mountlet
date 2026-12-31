@@ -1,3 +1,5 @@
+// GET /api/license/admin/payments: the 25 latest purchases, with their keys.
+
 import {handleError, jsonResponse, requireEnv} from "../../../_lib/license.js";
 
 export async function onRequestGet({request, env}) {

@@ -58,8 +58,7 @@ After changing them, run:
 npm run docs:vars
 ```
 
-The script rewrites only the marked generated blocks in the root, app, and web
-READMEs.
+The script rewrites only the marked generated block in this README.
 
 ## Local End-to-End Testing
 
@@ -143,9 +142,9 @@ releases/v0.7.0/linux/x64/standard/mountlet-v0.7.0-linux-x64-standard.deb
 
 It publishes `releases/index.json` only after every installer succeeds. The
 index keeps the latest five app versions. Objects belonging only to retired
-versions are deleted after the new index becomes active. The upload tool can
-replace an existing version entry without consuming another history slot, but
-that capability must not be used to overwrite a published release.
+versions are deleted after the new index becomes active. The upload tool refuses
+to replace a published file or version with different contents. Uploading the
+same files again is allowed.
 The first versioned publication also removes the former flat installer objects
 after the new index is live.
 Omit `--remote` only when intentionally seeding Wrangler's local R2 simulator.

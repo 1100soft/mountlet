@@ -1,3 +1,6 @@
+// Tests the upload with a storage stand-in. The test starts itself once for each
+// case, because the upload tool runs as a program and ends the process.
+
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';

@@ -1,3 +1,6 @@
+// Tests where reports go, and that public ones contain no private details. GitHub
+// and Resend are stand-ins.
+
 import assert from "node:assert/strict";
 import {onRequestPost} from "../../functions/api/report.js";
 

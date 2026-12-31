@@ -1,3 +1,6 @@
+// Tests names, order and retirement of releases, and that the download page holds
+// the parts that the choice of a download needs.
+
 import {strict as assert} from "node:assert";
 import {readFileSync} from "node:fs";
 import {assertImmutableRelease} from "./immutable-release.mjs";

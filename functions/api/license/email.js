@@ -1,3 +1,6 @@
+// POST /api/license/email: sends the key of a purchase again. It goes only to the
+// address that Stripe has for the purchase, never to one in the request.
+
 import {handleError, HttpError, jsonResponse, readJson, requireEnv} from "../../_lib/license.js";
 import {checkoutEmail, sendLicenseEmail} from "../../_lib/email.js";
 import {ENV_NAMES} from "../../_lib/site-config.js";

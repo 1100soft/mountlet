@@ -1,3 +1,6 @@
+// Checks that the package workflow builds every installer that the website
+// offers. It reads files only and needs no network.
+
 import {readFileSync} from "node:fs";
 
 const releaseFiles = JSON.parse(readFileSync("web/release-files.json", "utf8"));

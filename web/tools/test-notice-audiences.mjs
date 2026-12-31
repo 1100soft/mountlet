@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Tests which audience a notice and a request belong to, and the table upgrade.
 
 import assert from "node:assert/strict";
 

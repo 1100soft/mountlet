@@ -143,6 +143,24 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `startup_smoke.ts` ✓ | The page's part of the startup smoke |
 | `remote_dialog_smoke.ts` ✓ | Checks of the forms, used by the startup smoke |
 
+## Website and its API
+
+The website is plain files in `web/`, without a build step. Cloudflare Pages runs the files in `functions/`: the path of
+a file is its address, and `_lib/` holds what they share.
+
+| Files | Owns |
+| --- | --- |
+| `web/script.js` ✓ | All behavior of the page |
+| `web/tools/` ✓ | Publishing installers, notices, checks and tests |
+| `functions/api/license/`, `functions/api/checkout.js` ✓ | Purchases, devices and tokens |
+| `functions/api/report.js`, `functions/_lib/reports.js` ✓ | Reports from the app and the website |
+| `functions/api/notices.js`, `functions/_lib/notices.js` ✓ | Notices |
+| `functions/api/releases.js`, `functions/api/download/` ✓ | Release list and downloads |
+| `functions/api/health.js` ✓ | What is configured |
+
+Prices are in both `web/script.js` and `functions/api/checkout.js`. The license tables are in both `web/schema.sql` and
+`functions/_lib/license-schema.js`.
+
 ## Checks
 
 `app/scripts/gate.mjs` runs all app checks. See

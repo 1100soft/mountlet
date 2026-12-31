@@ -1,3 +1,6 @@
+// POST /api/license/admin/init: creates the tables, or adds columns that an older
+// database lacks. Existing data stays.
+
 import {ensureLicenseSchema} from "../../../_lib/license-schema.js";
 import {handleError, jsonResponse, requireEnv} from "../../../_lib/license.js";
 import {ensureNoticeSchema, inspectNoticeSchema} from "../../../_lib/notices.js";

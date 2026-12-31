@@ -1,3 +1,5 @@
+// Puts the small test installers of web/dev/release into the local storage.
+
 import {spawnSync} from "node:child_process";
 import {resolve} from "node:path";
 

@@ -1,3 +1,8 @@
+// Tables of the license database: checking them for the health endpoint, and
+// creating or upgrading them for the admin endpoint.
+//
+// Keep the columns the same as in web/schema.sql.
+
 export const REQUIRED_LICENSE_SCHEMA = {
   licenses: [
     "id",
@@ -36,6 +41,8 @@ export const REQUIRED_LICENSE_SCHEMA = {
   ],
 };
 
+// Columns that older databases may lack. SQLite requires a default to add a
+// NOT NULL column to a table that has rows.
 const UPGRADE_COLUMNS = {
   licenses: {
     license_kind: "TEXT NOT NULL DEFAULT 'paid'",

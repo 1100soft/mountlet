@@ -1,3 +1,7 @@
+// Creates .dev.vars with new signing keys and tokens for a local website. It does
+// not replace an existing file without --force, because licenses made with the
+// old keys would stop working.
+
 import {existsSync, mkdirSync, writeFileSync} from "node:fs";
 import {dirname, resolve} from "node:path";
 import {generateKeyPairSync, randomBytes} from "node:crypto";

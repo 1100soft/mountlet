@@ -1,3 +1,7 @@
+// POST /api/license/admin/create: creates a beta or paid license without a
+// purchase. A key that exists already is returned unchanged, so a repeated
+// request does no harm.
+
 import {
   generateLicenseKey,
   handleError,

@@ -1,3 +1,6 @@
+-- Tables for a new local database (`npm run web:d1:init`). Keep them the same as
+-- functions/_lib/license-schema.js and functions/_lib/notices.js.
+
 CREATE TABLE IF NOT EXISTS licenses (
   id TEXT PRIMARY KEY,
   license_key_hash TEXT NOT NULL UNIQUE,

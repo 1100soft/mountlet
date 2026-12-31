@@ -1,3 +1,6 @@
+// Addresses of the site. MOUNTLET_LICENSE_SITE_URL has priority, then the
+// address of the request, then the production site.
+
 import {PUBLIC_VARS} from "./public-vars.js";
 
 export const DEFAULT_SITE_URL = PUBLIC_VARS.productionSiteUrl;

@@ -1,3 +1,6 @@
+// GET /api/license/checkout: the result of a purchase, for the page that Stripe
+// returns to. The session id is the only proof of the purchase.
+
 import {handleError, jsonResponse} from "../../_lib/license.js";
 import {refreshSubscriptionLicense} from "../../_lib/stripe-subscriptions.js";
 
@@ -12,6 +15,8 @@ export async function onRequestGet({request, env}) {
       "SELECT p.license_key, p.quantity, p.created_at AS payment_created_at, l.*, (SELECT COUNT(*) FROM devices d WHERE d.license_id = p.license_id AND d.deactivated_at IS NULL) AS used_devices FROM payments p JOIN licenses l ON l.id = p.license_id WHERE p.stripe_session_id = ?"
     ).bind(sessionId).first();
     const license = row ? await refreshSubscriptionLicense(env, row) : null;
+    // Added devices have a payment without a key. No payment at all means that
+    // the webhook has not arrived yet, and the page asks again.
     if (!row || !row.license_key) {
       if (row) {
         return jsonResponse({

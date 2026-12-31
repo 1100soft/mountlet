@@ -1,3 +1,6 @@
+// /api/notices/admin: list, create, change and delete notices, with the admin
+// token. web/tools/manage-notices.mjs is its command line.
+
 import {handleError, HttpError, jsonResponse, nowIso, readJson, requireEnv} from "../../_lib/license.js";
 import {
   adminNotice,
@@ -93,6 +96,7 @@ export async function onRequestDelete({request, env}) {
     if (!current) {
       throw new HttpError(404, "Notice not found.");
     }
+    // Deleting is only for drafts and for archived notices of little importance.
     if (current.level === "critical" || current.type === "price") {
       throw new HttpError(409, "Critical notices can be archived but not deleted.");
     }

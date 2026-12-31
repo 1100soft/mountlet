@@ -1,3 +1,6 @@
+// Reads the release index that web/tools/upload-release-r2.mjs writes to the
+// download storage.
+
 export const RELEASE_INDEX_KEY = "releases/index.json";
 
 export async function readReleaseIndex(env) {
@@ -18,6 +21,8 @@ export function selectedRelease(index, requestedVersion = "") {
   return (index?.releases || []).find((release) => release?.version === version) || null;
 }
 
+// Copies only the fields that visitors need. Storage keys and objects waiting
+// for deletion stay private.
 export function publicReleaseIndex(index) {
   return {
     schemaVersion: Number(index?.schemaVersion || 1),

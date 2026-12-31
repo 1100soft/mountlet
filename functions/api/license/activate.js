@@ -1,3 +1,9 @@
+// POST /api/license/activate: gives this device a slot of the license and
+// returns a signed token.
+//
+// A device is recognized by the hash of its fingerprint. An active device
+// keeps its slot, and a deactivated one needs a free slot again.
+
 import {
   activeDeviceCount,
   deviceHash,

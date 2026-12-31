@@ -1,3 +1,6 @@
+// Public settings of the website. `publicBetaKey` is meant to be seen. It must
+// match functions/_lib/public-vars.js.
+
 window.MOUNTLET_SITE_CONFIG = {
   source: {
     repository: "https://github.com/eric-holt/mountlet"

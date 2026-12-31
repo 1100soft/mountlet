@@ -1,3 +1,5 @@
+// GET /api/releases: the versions that the website offers for download.
+
 import {handleError, jsonResponse} from "../_lib/license.js";
 import {publicReleaseIndex, readReleaseIndex} from "../_lib/releases.js";
 

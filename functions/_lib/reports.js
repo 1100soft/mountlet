@@ -1,3 +1,8 @@
+// Turns a report into a GitHub issue or an e-mail.
+//
+// Reports are cut to a fixed size, and known secrets in logs are replaced. An
+// issue never contains the contact address. The e-mail does, as reply address.
+
 import {HttpError, jsonResponse, readJson} from "./license.js";
 
 const RESEND_EMAIL_ENDPOINT = "https://api.resend.com/emails";
@@ -73,6 +78,8 @@ export async function createReportIssue(env, report) {
   return {kind: "github", id: String(parsed.number || parsed.id || ""), url: parsed.html_url || ""};
 }
 
+// Billing and privacy requests have their own recipients, if configured. Their
+// subject does not repeat anything the sender wrote.
 export async function sendReportEmail(env, report) {
   const category = report.kind === "support" ? report.metadata.category : "";
   const queue = category === "billing" ? {to: env.REPORT_BILLING_TO, label: "Billing"}
@@ -113,6 +120,8 @@ export function resendConfigured(env) {
   );
 }
 
+// `present` without `enabled` means that the settings are incomplete, which the
+// caller reports instead of ignoring.
 export function githubConfig(env) {
   const token = String(env.REPORT_GITHUB_TOKEN || env.GITHUB_REPORT_TOKEN || "").trim();
   const repo = normalizeRepo(env.REPORT_GITHUB_REPO || env.GITHUB_REPORT_REPO || "");
@@ -195,6 +204,8 @@ function issueTitle(report) {
   return `[${report.kind}] Mountlet ${version} on ${platform}`;
 }
 
+// People often repeat their address in the message or it appears in a log, so
+// it is removed from the whole text.
 function issueBody(report) {
   const withoutContact = (value) => report.contact
     ? value.replace(new RegExp(report.contact.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "[contact removed]")
@@ -243,6 +254,7 @@ function normalizeRepo(value) {
   return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? repo : "";
 }
 
+// The zero-width space keeps a fence inside the log from ending the block.
 function fenced(language, value) {
   return `\`\`\`${language}\n${String(value || "").replaceAll("```", "`\u200b``")}\n\`\`\``;
 }

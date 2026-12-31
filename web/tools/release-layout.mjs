@@ -1,3 +1,6 @@
+// Names, storage keys and order of releases. It only computes; the upload is in
+// upload-release-r2.mjs.
+
 import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 
@@ -36,6 +39,7 @@ export function normalizeFileQualifier(value) {
   return qualifier;
 }
 
+// Stops a build whose tag and version differ. Branch builds are not checked.
 export function validateReleaseRef(version, environment = process.env) {
   if (environment.GITHUB_REF_TYPE !== "tag") return;
   const tagVersion = normalizeVersion(environment.GITHUB_REF_NAME || "");
@@ -55,6 +59,8 @@ export function releaseObjectKey(prefix, version, artifact, qualifier = "") {
   return `${String(prefix || "releases").replace(/^\/+|\/+$/g, "")}/v${normalized}/${artifact.platform}/${artifact.architecture}/${artifact.variant}/${releaseFileName(normalized, artifact, qualifier)}`;
 }
 
+// The highest version is the latest one, even if an older version is published
+// after it.
 export function updatedReleaseIndex(existing, release, retention = 5) {
   const keep = Math.max(1, Number(retention) || 5);
   const previous = Array.isArray(existing?.releases) ? existing.releases : [];
@@ -70,6 +76,8 @@ export function updatedReleaseIndex(existing, release, retention = 5) {
   };
 }
 
+// Follows semantic versioning: 0.7.0 is newer than 0.7.0-beta.2, and build
+// details after "+" do not count.
 export function compareVersions(leftValue, rightValue) {
   const left = versionParts(leftValue);
   const right = versionParts(rightValue);
@@ -103,6 +111,7 @@ function compareVersionPart(left, right) {
   return left.localeCompare(right);
 }
 
+// Files that only retired releases used.
 export function removedObjectKeys(existing, next) {
   const nextKeys = new Set((next?.releases || []).flatMap((release) => Object.values(release.files || {}).map((file) => file.objectKey)));
   return [...new Set((existing?.releases || []).flatMap((release) => Object.values(release.files || {}).map((file) => file.objectKey)))]

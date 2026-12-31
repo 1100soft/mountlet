@@ -1,3 +1,8 @@
+// Stripe webhook: creates licenses after a checkout and follows subscriptions.
+//
+// Stripe repeats an event until it gets a success reply, so the same checkout
+// can arrive more than once.
+
 import {
   generateLicenseKey,
   handleError,
@@ -13,6 +18,7 @@ import {ENV_NAMES} from "../../_lib/site-config.js";
 
 export async function onRequestPost({request, env}) {
   try {
+    // The signature covers the exact text, so it is checked before parsing.
     const rawBody = await request.text();
     if (!(await verifyStripeSignature(rawBody, request.headers.get("stripe-signature") || "", env))) {
       return jsonResponse({error: "Invalid Stripe signature."}, 401);
@@ -125,9 +131,11 @@ async function checkoutQuantity(env, session) {
       }
     }
   }
+  // For checkouts without a device count and without readable items.
   return 3;
 }
 
+// An empty period keeps the stored date.
 async function updateSubscriptionFromInvoice(env, invoice) {
   const subscriptionId = String(invoice.subscription || "");
   if (!subscriptionId) {
@@ -191,6 +199,7 @@ async function verifyStripeSignature(rawBody, header, env) {
     return false;
   }
   const timestamp = Number(values.t);
+  // Five minutes, against an old message that is sent again.
   if (!Number.isFinite(timestamp) || Math.abs(Date.now() / 1000 - timestamp) > 300) {
     return false;
   }
@@ -207,6 +216,8 @@ async function verifyStripeSignature(rawBody, header, env) {
   return await timingSafeEqual(expected, values.v1);
 }
 
+// Takes the same time wherever the texts differ, so that the time says nothing
+// about the expected signature.
 async function timingSafeEqual(left, right) {
   if (left.length !== right.length) {
     await sha256Hex(`${left}:${right}`);

@@ -1,3 +1,9 @@
+// POST /api/checkout: opens a Stripe checkout for a new license or for more
+// devices.
+//
+// Prices are in cents and must match the ones shown by web/script.js. A new
+// license is created by the webhook, not here.
+
 import {handleError, HttpError, jsonResponse, loadActiveLicenseByKey, readJson, requireEnv} from "../_lib/license.js";
 import {ENV_NAMES} from "../_lib/site-config.js";
 
@@ -44,6 +50,8 @@ export async function onRequestPost({request, env}) {
       const deviceCount = Number.isFinite(requestedDevices)
         ? Math.min(50, Math.max(1, Math.floor(requestedDevices)))
         : 1;
+      // A subscription has a payment method already, so its price is changed
+      // directly and no checkout opens.
       if (license.billing_model && license.billing_model !== "lifetime") {
         const updated = await addSubscriptionDevices(env, license, deviceCount);
         return jsonResponse({
@@ -66,6 +74,7 @@ export async function onRequestPost({request, env}) {
         }],
         successUrl,
         cancelUrl,
+        // The webhook reads these values to complete the purchase.
         metadata: {
           kind,
           license_id: license.id,
@@ -157,7 +166,10 @@ async function addSubscriptionDevices(env, license, deviceCount) {
   if (!item?.id || !productId) {
     throw new HttpError(409, "This subscription cannot be updated automatically.");
   }
+  // An archived product cannot get a new price.
   await ensureStripeProductActive(env, productId);
+  // The subscription has one item whose price covers all devices, so the new
+  // price is for the total and not only for the added ones.
   const maxDevices = Math.min(50, Number(license.max_devices || 1) + deviceCount);
   const extraDevices = Math.max(0, maxDevices - 1);
   const unitAmount = plan.baseCents + extraDevices * plan.extraDeviceCents;
@@ -214,6 +226,7 @@ async function updateStripeSubscriptionItem(env, itemId, {productId, interval, u
   body.set("price_data[unit_amount]", String(unitAmount));
   body.set("price_data[recurring][interval]", interval);
   body.set("quantity", "1");
+  // Charge the difference now, and change nothing if the payment fails.
   body.set("proration_behavior", "always_invoice");
   body.set("payment_behavior", "error_if_incomplete");
   const response = await fetch(`https://api.stripe.com/v1/subscription_items/${itemId}`, {

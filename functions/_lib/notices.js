@@ -1,3 +1,10 @@
+// Notices for the app and the website: input checks, visibility and storage.
+//
+// A notice is a draft, published or archived. Archived notices stay visible in
+// the archive. The audience separates production, preview and local builds,
+// and a stored notice without one counts as preview. A new one gets the audience
+// of the site that creates it.
+
 import {HttpError} from "./license.js";
 
 export const NOTICE_LEVELS = new Set(["info", "important", "critical"]);
@@ -37,6 +44,7 @@ export async function ensureNoticeSchema(env) {
         "ALTER TABLE notices ADD COLUMN audience TEXT NOT NULL DEFAULT 'preview'"
       ).run();
     } catch (error) {
+      // Another request may have added the column since the check above.
       if (!String(error?.message || error).toLowerCase().includes("duplicate column")) {
         throw error;
       }
@@ -62,6 +70,8 @@ export async function inspectNoticeSchema(env) {
   }
 }
 
+// With `partial`, absent fields stay absent, so an update keeps their stored
+// values. Otherwise they get their defaults.
 export function normalizeNoticeInput(value, {partial = false} = {}) {
   const source = value && typeof value === "object" ? value : {};
   const result = {};
@@ -121,6 +131,8 @@ export function normalizeNoticeInput(value, {partial = false} = {}) {
   return result;
 }
 
+// Reads both a database row (`starts_at`) and a notice from the settings
+// (`startsAt`).
 export function publicNotice(row) {
   const status = String(row.status || "published").toLowerCase();
   return {
@@ -148,6 +160,7 @@ export function adminNotice(row) {
   };
 }
 
+// An empty or unreadable time sets no limit.
 export function noticeIsActive(notice, now = Date.now()) {
   const startsAt = Date.parse(String(notice.startsAt || notice.starts_at || ""));
   const endsAt = Date.parse(String(notice.endsAt || notice.ends_at || ""));
@@ -168,6 +181,7 @@ export async function listPublicNotices(env, audience = "production") {
       .filter((notice) => notice.audience === "all" || notice.audience === audience)
       .filter((notice) => notice.archived || noticeIsActive(notice));
   } catch (error) {
+    // A new database has no such table until the first admin request.
     if (String(error?.message || error).toLowerCase().includes("no such table")) {
       return [];
     }
@@ -175,6 +189,7 @@ export async function listPublicNotices(env, audience = "production") {
   }
 }
 
+// The audience that belongs to the address of the request.
 export function noticeAudience(request, fallback = "production") {
   let hostname = "";
   try {
@@ -191,6 +206,8 @@ export function noticeAudience(request, fallback = "production") {
   return normalizeNoticeAudience(fallback, "production");
 }
 
+// The app names its build channel, because every build may ask the production
+// site. The website does not, and gets the audience of its address.
 export function requestedNoticeAudience(request) {
   try {
     const requested = new URL(request.url).searchParams.get("buildChannel");

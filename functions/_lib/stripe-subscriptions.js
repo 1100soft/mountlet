@@ -1,8 +1,17 @@
+// Keeps a subscription license in step with Stripe. The webhook stores changes
+// too, but these functions ask Stripe directly when a license is used.
+//
+// Order in an endpoint: load the license, refresh it, then assert that it is
+// usable.
+
 import {HttpError, nowIso, requireEnv} from "./license.js";
 import {ENV_NAMES} from "./site-config.js";
 
+// `past_due` is allowed while Stripe tries the payment again.
 const ALLOWED_SUBSCRIPTION_STATUSES = new Set(["active", "trialing", "past_due"]);
 
+// Returns lifetime and beta licenses unchanged, without a request. If Stripe
+// cannot be reached, this throws, and the caller reports an error.
 export async function refreshSubscriptionLicense(env, license) {
   if (!license?.stripe_subscription_id || license.billing_model === "lifetime") {
     return license;
@@ -59,6 +68,8 @@ export async function fetchStripeSubscription(env, subscriptionId) {
   return data;
 }
 
+// Stripe reports the end of the period on the subscription or on its first
+// item, depending on the API version.
 export function subscriptionPeriodEnd(subscription) {
   const itemPeriodEnd = Number(subscription?.items?.data?.[0]?.current_period_end || 0);
   const value = Number(subscription?.current_period_end || 0) || itemPeriodEnd;

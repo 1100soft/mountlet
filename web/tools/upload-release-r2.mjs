@@ -1,3 +1,11 @@
+// Publishes the installers of one release to the download storage (R2).
+//
+// Order: check every file, upload the installers, write the index, delete files
+// of retired releases. The website follows the index, so an upload that stops
+// halfway changes nothing for visitors. A published file is never replaced.
+//
+// Without --remote it uses Wrangler's local storage.
+
 import {spawnSync} from "node:child_process";
 import {createHash, createHmac} from "node:crypto";
 import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from "node:fs";
@@ -84,6 +92,8 @@ const removals = [...new Set([
   ...removedObjectKeys(existing, index),
   ...(existing ? [] : legacyObjectKeys),
 ])];
+// The index remembers what is left to delete, so that the next upload can finish
+// it if this one fails.
 if (removals.length) index.pendingDeletion = removals;
 
 for (const upload of uploads) {
@@ -168,6 +178,8 @@ async function readReleaseIndex(bucketName) {
 async function putObject(bucketName, key, body, contentType, immutable = false) {
   if (useRemote) {
     const response = await s3Request("PUT", bucketName, key, {body, contentType, immutable});
+    // The object appeared after the check, perhaps by a repeated job. The same
+    // content is fine.
     if (immutable && response.status === 412) {
       const current = await s3Request("GET", bucketName, key);
       if (!current.ok || sha256Hex(Buffer.from(await current.arrayBuffer())) !== sha256Hex(body)) fail(`Immutable R2 object conflict: ${key}`);
@@ -217,6 +229,8 @@ function runWrangler(args) {
   if (result.status !== 0) process.exit(result.status || 1);
 }
 
+// Signs the request with AWS Signature Version 4, which R2 uses for its S3
+// interface. `immutable` lets the storage refuse to replace an object.
 async function s3Request(method, bucketName, key, {body = null, contentType = "", immutable = false} = {}) {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || "";
   const accessKeyId = process.env.CLOUDFLARE_R2_ACCESS_KEY_ID || "";

@@ -1,3 +1,8 @@
+// POST /api/license/devices: the active devices of a license, and a new token for
+// the calling one. The app uses it to renew its token.
+//
+// The new token is empty if the device was deactivated meanwhile.
+
 import {handleError, jsonResponse, readJson, signLicenseToken, tokenPayload, verifyLicenseToken} from "../../_lib/license.js";
 import {assertLicenseUsable, refreshSubscriptionLicense} from "../../_lib/stripe-subscriptions.js";
 
