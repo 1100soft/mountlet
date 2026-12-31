@@ -1,6 +1,6 @@
 # Mountlet refactoring and annotation plan
 
-**Status: approved 30 December 2026, in progress.** Starts from `ddf9ff8`. Progress goes in [progress.md](progress.md).
+**Status: finished 31 December 2026, not yet in `wip`.** See the [result](report.md). Starts from `ddf9ff8`. Progress goes in [progress.md](progress.md).
 
 ## 1. Goal and scope
 

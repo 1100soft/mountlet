@@ -2,7 +2,8 @@
 
 Rules and module descriptions are in the [plan](README.md). Keep entries to 15 lines. Details belong in the commit.
 
-**Next step:** platform gate 4.
+**Next step:** all modules are done. The user tries [section 7](README.md#7-what-you-check-yourself), and then decides
+when `wip` takes the branch.
 
 | Module | Status | Commit |
 | --- | --- | --- |
@@ -26,7 +27,7 @@ Rules and module descriptions are in the [plan](README.md). Keep entries to 15 l
 | M17 | Verified | The commit that adds `focus.ts` |
 | M18 | Verified | The commit that adds `startup.ts` |
 | M19 | Verified | The commit that adds `provider_fields.ts` |
-| M20 | In progress | The commit that adds `report.md`, and those before it since M19 |
+| M20 | Verified | The commit that adds `report.md`, and those before it since M19 |
 
 Status is one of: not started, in progress, verified, integrated.
 
@@ -344,7 +345,7 @@ port. Without a scenario: the highlight of the tutorial came back after skipping
 Not yet observed: adding a real remote.
 Next: M20.
 
-## M20, 31 December 2026
+## M20, verified, 31 December 2026
 
 Changed: the files without a module of their own were reviewed and simplified, in the page and in Rust. The website and
 its API got comments. `AGENTS.md` has ownership rules. New: [report.md](report.md).
@@ -359,6 +360,10 @@ folders with `#` or `%` opened wrongly; a deactivated device could activate itse
 the process table; two quick clicks saved settings twice; `npm run docs:vars` stopped with an error.
 Not yet observed: section 7 of the plan, and notifications, terminals and file dialogs on Windows and macOS.
 Next: platform gate 4.
+
+## Platform gate 4 (M20), passed, 31 December 2026
+
+Run 52889767236 (`de4dc05`): all eight packages passed at the first attempt.
 
 ## Open bugs
 
