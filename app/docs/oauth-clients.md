@@ -175,6 +175,20 @@ This client only provides access to app-created media; it does not restore acces
 to the user's whole Google Photos library. Source:
 https://rclone.org/googlephotos/#making-your-own-client-id.
 
+Google asks for a video of each permission in use. On Linux with KDE, record it
+from `app/` with:
+
+```bash
+python3 scripts/google-demo/record.py --rehearse --output /tmp/rehearsal.mp4
+python3 scripts/google-demo/record.py
+```
+
+The first command uses a local folder in place of Google and checks every step.
+Run it after a change of the interface. The second needs a test account without
+private photos and the client values in `.dev.vars`. It films a separate Mountlet
+on a nested screen, asks you to sign in there, and says in the terminal when it
+needs you.
+
 ### Dropbox
 
 1. Open https://www.dropbox.com/developers/apps and click **Create app**.

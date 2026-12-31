@@ -168,3 +168,6 @@ Prices are in both `web/script.js` and `functions/api/checkout.js`. The license 
 `app/scripts/gate.mjs` runs all app checks. See
 [Local checks on Linux](../app/DEVELOPMENT.md#local-checks-on-linux). Website checks are separate:
 [web/README.md](../web/README.md).
+
+`app/scripts/google-demo/record.py` records the video that Google asks for before it verifies the Google Photos
+permissions. See [OAuth clients](../app/docs/oauth-clients.md#google-photos).
