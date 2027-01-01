@@ -1,10 +1,10 @@
-# The outside of the sandbox for `record.py`: the nested screen, the proxies, and starting,
-# clicking and filming what is on that screen. The real desktop is never filmed.
+# The outside of the sandbox for `record.py`: an invisible screen, the way to Google, and
+# starting, clicking and filming what is on that screen. The real desktop is never filmed, and
+# its pointer and keyboard layout have no effect here.
 
 import json
 import os
 import pathlib
-import re
 import shutil
 import socket
 import subprocess
@@ -15,16 +15,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
 WIDTH, HEIGHT = 1920, 1080
 
-# The app gets no connection to mountlet.app, so that a recording does not use a license or
-# a trial there.
-GOOGLE = ("google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "ggpht.com", "youtube.com")
-# A sign-in also visits the Google address of the country.
-COUNTRY = re.compile(r"(.+\.)?google\.(com?\.)?[a-z]{2}")
-WEBSITE = ("mountlet.app",)
+# The app can reach only Google. Without mountlet.app a recording uses no license or trial.
+GOOGLE = ("google.com", "googleapis.com", "googleusercontent.com")
+# rclone waits here for Google's answer to the sign-in. Its client accepts no other port.
+SIGN_IN_PORT = 53682
 
 
 def allowed(host, domains):
-    return bool(COUNTRY.fullmatch(host)) or any(host == domain or host.endswith(f".{domain}") for domain in domains)
+    return any(host == domain or host.endswith(f".{domain}") for domain in domains)
 
 
 def serve_proxy(path, domains):
@@ -77,6 +75,47 @@ def serve_proxy(path, domains):
     threading.Thread(target=accept, daemon=True).start()
 
 
+def serve_sign_in(path):
+    """Leads the answer of the browser to rclone in the sandbox. Nothing else listens there."""
+    def listen():
+        try:
+            return socket.create_server(("127.0.0.1", SIGN_IN_PORT))
+        except OSError:
+            return None
+
+    try:
+        # Linux keeps a port for a minute after any program had it by chance for a connection.
+        server = wait_for(listen, 70, "the port")
+    except SystemExit:
+        raise SystemExit(f"Port {SIGN_IN_PORT} is in use. Finish or cancel the open sign-in in Mountlet or rclone, then try again.") from None
+
+    def copy(source, sink):
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+            sink.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def accept():
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            upstream = socket.socket(socket.AF_UNIX)
+            try:
+                upstream.connect(str(path))
+            except OSError:
+                client.close()
+                continue
+            for ends in ((client, upstream), (upstream, client)):
+                threading.Thread(target=copy, args=ends, daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    return server
+
+
 def wait_for(condition, seconds, what):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -87,13 +126,13 @@ def wait_for(condition, seconds, what):
 
 
 class Stage:
-    def __init__(self, options, binary, browser, photos):
+    def __init__(self, options, binary, home):
         self.display = next(n for n in range(90, 120) if not pathlib.Path(f"/tmp/.X11-unix/X{n}").exists())
         self.options = {**options, "display": self.display}
         self.environment = {**os.environ, "DISPLAY": f":{self.display}"}
-        self.binary, self.browser, self.photos = binary, browser, photos
-        self.started = 0
-        self.screen = self.sandbox = self.output = None
+        self.binary, self.home = binary, home
+        self.started = self.answered = 0
+        self.screen = self.sandbox = self.output = self.sign_in = None
 
     def __enter__(self):
         try:
@@ -108,10 +147,10 @@ class Stage:
 
     def open(self):
         self.screen = subprocess.Popen(
-            ["Xephyr", f":{self.display}", "-screen", f"{WIDTH}x{HEIGHT}", "-title", "Mountlet demo recording", "-nolisten", "tcp"],
+            ["Xvfb", f":{self.display}", "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         display_socket = pathlib.Path(f"/tmp/.X11-unix/X{self.display}")
-        wait_for(display_socket.exists, 10, "the nested screen")
+        wait_for(display_socket.exists, 10, "the invisible screen")
         # The official isolated runner: no home folder, network, FUSE or real processes.
         self.sandbox = subprocess.Popen(
             ["node", str(SCRIPTS / "run-isolated.mjs"), "exec", "sh", "-c",
@@ -127,17 +166,28 @@ class Stage:
         for name in ("stage.py", "fake_rclone.py"):
             shutil.copy(HERE / name, self.output / name)
         shutil.copy(self.binary, self.output / "mountlet")
-        shutil.copytree(self.browser, self.output / "browser")
-        shutil.copytree(self.photos, self.output / "photos")
+        shutil.copytree(self.home, self.output / "home")
         (self.output / "options.json").write_text(json.dumps(self.options))
-        # A second name for the socket of the nested screen, which the sandbox can reach.
+        # A second name for the socket of the screen, which the sandbox can reach.
         os.link(display_socket, self.output / "screen")
         serve_proxy(self.output / "app-proxy", GOOGLE)
-        serve_proxy(self.output / "browser-proxy", GOOGLE + WEBSITE)
+        self.sign_in = serve_sign_in(self.output / "sign-in")
         (self.output / "ready").touch()
         wait_for((self.output / "started").exists, 30, "the sandbox")
 
+    def sign_in_address(self, seconds):
+        """The address that rclone wants to open. The sandbox can ask for no other address."""
+        request = self.output / "open-address"
+        wait_for(request.exists, seconds, "the sign-in of Mountlet")
+        address = request.read_text().strip()
+        request.unlink()
+        if not address.startswith((f"http://127.0.0.1:{SIGN_IN_PORT}/", f"http://localhost:{SIGN_IN_PORT}/")):
+            raise SystemExit("Mountlet wants to open an unexpected address.")
+        return address
+
     def close(self):
+        if self.sign_in:
+            self.sign_in.close()
         if self.output:
             (self.output / "stop").touch()
         for process in (self.sandbox, self.screen):
@@ -151,7 +201,7 @@ class Stage:
                 self.sandbox.wait(5)
             except subprocess.TimeoutExpired:
                 os.killpg(self.sandbox.pid, 9)
-        # It holds the client IDs, and the browser wrote its sign-in inside the sandbox only.
+        # It holds the client IDs and the access to the account.
         if self.output:
             shutil.rmtree(self.output, ignore_errors=True)
 
@@ -163,6 +213,15 @@ class Stage:
         unfinished.write_text(json.dumps(command))
         unfinished.rename(request)
         self.started += 1
+
+    def rclone(self, *arguments):
+        """What rclone in the sandbox prints, with the sign-in of Mountlet. None if it fails."""
+        answer = self.output / f"answer-{self.answered}"
+        self.answered += 1
+        self.start("sh", "-c", 'if rclone "$@" > "$0.part"; then mv "$0.part" "$0"; else touch "$0.failed"; fi', f"/output/{answer.name}", *arguments)
+        failed = answer.with_name(f"{answer.name}.failed")
+        wait_for(lambda: answer.exists() or failed.exists(), 60, "rclone")
+        return answer.read_text() if answer.exists() else None
 
     def tool(self, *arguments, check=True):
         result = subprocess.run(["xdotool", *map(str, arguments)], env=self.environment, capture_output=True, text=True)

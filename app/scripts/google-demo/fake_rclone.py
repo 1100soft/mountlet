@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# Stands in for rclone in a rehearsal: a folder takes the place of Google Photos, and a local
+# Stands in for rclone in a rehearsal: a folder takes the place of Google, and a local
 # page takes the place of Google's sign-in.
 
 import http.server
@@ -11,7 +11,7 @@ import sys
 
 CLOUD = pathlib.Path("/output/cloud")
 SIGNED_IN = pathlib.Path("/tmp/signed-in")
-PAGE = b"<title>Rehearsal</title><h1>REHEARSAL - not Google</h1><p>The real sign-in appears here.</p>"
+PAGE = b"<title>Sign in - Rehearsal</title><h1>REHEARSAL - not Google</h1><p>The real sign-in appears here.</p>"
 
 arguments = sys.argv[1:]
 
@@ -36,8 +36,6 @@ def sign_in():
     # `record.py` ends the wait, as the person would by allowing access.
     while not pathlib.Path("/output/allowed").exists():
         server.handle_request()
-    for name in ("album", "feature", "media", "shared-album", "upload"):
-        (CLOUD / name).mkdir(parents=True, exist_ok=True)
     SIGNED_IN.touch()
 
 

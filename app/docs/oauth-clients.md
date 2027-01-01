@@ -140,7 +140,8 @@ approval, increase quota, or eliminate provider throttling.
    Click **Add secret** for each. Do not put these in the Variables tab.
 9. Test sign-in, then use **Audience → Publish app** and submit verification
    through Google's verification interface. Prepare a video showing Mountlet's
-   sign-in and use of the requested scope. Under **What features will you use?**,
+   sign-in and use of the requested scope; see
+   [Verification videos for Google](#verification-videos-for-google). Under **What features will you use?**,
    select **Drive sync client**. `drive` is a restricted scope, so the review may
    also require a security assessment, and Google repeats it every year.
    Publishing alone does not complete verification.
@@ -179,19 +180,36 @@ This client only provides access to app-created media; it does not restore acces
 to the user's whole Google Photos library. Source:
 https://rclone.org/googlephotos/#making-your-own-client-id.
 
+
+### Verification videos for Google
+
 Google asks for a video of each permission in use. On Linux with KDE, record it
 from `app/` with:
 
 ```bash
-python3 scripts/google-demo/record.py --rehearse --output /tmp/rehearsal.mp4
-python3 scripts/google-demo/record.py
+python3 scripts/google-demo/record.py sign-in
+python3 scripts/google-demo/record.py photos
 ```
 
-The first command uses a local folder in place of Google and checks every step.
-Run it after a change of the interface. The second needs a test account without
-private photos and the client values in `.dev.vars`. It films a separate Mountlet
-on a nested screen, asks you to sign in there, and says in the terminal when it
-needs you.
+Use `drive` instead of `photos` for the Google Drive permission. The client values
+must be in `.dev.vars`.
+
+1. `sign-in` opens Google Chrome with a profile of its own. Sign in to an account
+   that shows nothing private, then close the window. To use a passkey, first add
+   the extension of your password manager. This is necessary only once.
+2. The recording needs nobody. It runs a separate Mountlet on an invisible screen,
+   allows the access in that account, films every step, and checks each result in
+   Google. It stops if a step has no effect.
+3. Watch the video in full before you send it.
+
+With `--rehearse`, a local folder takes the place of Google. Use it after a change
+of the interface.
+
+Each recording leaves its files in the account: an album with the time in its name,
+or the folder `Project files` in Google Drive, which you must delete before the next
+recording of Drive. The profile of the browser stays in
+`~/.cache/mountlet-demo-browser`, with the sign-in to Google. Delete that folder
+after the last recording.
 
 ### Dropbox
 

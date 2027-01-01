@@ -1,12 +1,13 @@
 # The inside of the sandbox for `record.py`: a window manager, Mountlet with an empty home
-# folder, a browser and a file manager, all on the nested screen.
+# folder and a file manager, all on the screen of `record.py`.
 #
-# The sandbox has no network. Two relays lead to the proxies of `record.py`, which let only
-# Google through, and for the browser also the website of Mountlet.
+# The sandbox has no network. One relay leads to the proxy of `record.py`, which lets only
+# Google through. The other lets the browser outside answer rclone after the sign-in.
 
 import json
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import threading
@@ -18,9 +19,7 @@ TOOLS = pathlib.Path("/tmp/tools")
 options = json.loads((OUTPUT / "options.json").read_text())
 
 
-def relay(port, target):
-    server = socket.create_server(("127.0.0.1", port))
-
+def relay(server, connect):
     def copy(source, sink):
         try:
             while data := source.recv(65536):
@@ -36,9 +35,8 @@ def relay(port, target):
     def accept():
         while True:
             client, _ = server.accept()
-            upstream = socket.socket(socket.AF_UNIX)
             try:
-                upstream.connect(str(target))
+                upstream = connect()
             except OSError:
                 client.close()
                 continue
@@ -46,6 +44,12 @@ def relay(port, target):
                 threading.Thread(target=copy, args=ends, daemon=True).start()
 
     threading.Thread(target=accept, daemon=True).start()
+
+
+def connect_to_proxy():
+    upstream = socket.socket(socket.AF_UNIX)
+    upstream.connect(str(OUTPUT / "app-proxy"))
+    return upstream
 
 
 def write(path, text, mode=0o600):
@@ -58,19 +62,20 @@ def prepare_home():
     write(HOME / ".config/rclone/rclone.conf", options["rclone_config"])
     write(HOME / ".config/mountlet/config.toml", options["settings"])
     write(HOME / ".config/kwinrc", "[Desktops]\nNumber=1\n[Compositing]\nEnabled=false\n[org.kde.kdecoration2]\nButtonsOnLeft=\n")
+    # Mountlet would otherwise open where there is space, which depends on what starts first.
+    x, y, width, height = options["mountlet"]
+    write(HOME / ".config/kwinrulesrc", "[General]\ncount=1\nrules=1\n[1]\nDescription=Mountlet\ntitle=Mountlet\ntitlematch=1\ntypes=1\n"
+          f"position={x},{y}\npositionrule=2\nsize={width},{height}\nsizerule=2\n")
     write(HOME / ".config/dolphinrc", "[General]\nShowFullPath=false\nRememberOpenedTabs=false\nShowStatusBar=false\n[MainWindow]\nMenuBar=Disabled\n")
-    photos = HOME / "Demo photos"
-    photos.mkdir()
-    for image in (OUTPUT / "photos").iterdir():
-        (photos / image.name).write_bytes(image.read_bytes())
-    browser = f"""#!/bin/sh
-exec /output/browser/chrome --no-sandbox --test-type --no-first-run --no-default-browser-check \\
-  --password-store=basic --disable-features=Translate --simulate-outdated-no-au='Tue, 31 Dec 2099 23:59:59 GMT' --lang=en-US --proxy-server=http://127.0.0.1:3129 \\
-  --proxy-bypass-list='127.0.0.1' --user-data-dir={HOME}/browser --window-position=0,0 --window-size=1920,1080 "$@"
-"""
-    # rclone opens the sign-in page with xdg-open.
-    for name in ("browser", "xdg-open"):
-        write(TOOLS / name, browser, 0o755)
+    shutil.copytree(OUTPUT / "home", HOME, dirs_exist_ok=True)
+    # rclone opens the sign-in page with xdg-open, and Mountlet opens files with it.
+    write(TOOLS / "xdg-open", """#!/bin/sh
+case "$1" in
+  http*) printf %s "$1" > /output/open-address.new && mv /output/open-address.new /output/open-address ;;
+  *.txt) exec kwrite "$1" ;;
+  *) exec display -title %f -geometry +360+140 "$1" ;;
+esac
+""", 0o755)
     if options["rehearsal"]:
         write(TOOLS / "rclone", (OUTPUT / "fake_rclone.py").read_text(), 0o755)
 
@@ -78,8 +83,8 @@ exec /output/browser/chrome --no-sandbox --test-type --no-first-run --no-default
 def main():
     os.makedirs("/tmp/.X11-unix", exist_ok=True)
     os.symlink("/output/screen", f"/tmp/.X11-unix/X{options['display']}")
-    relay(3128, OUTPUT / "app-proxy")
-    relay(3129, OUTPUT / "browser-proxy")
+    relay(socket.create_server(("127.0.0.1", 3128)), connect_to_proxy)
+    relay(socket.create_server(str(OUTPUT / "sign-in"), family=socket.AF_UNIX), lambda: socket.create_connection(("127.0.0.1", 53682)))
     prepare_home()
     os.environ.update(
         DISPLAY=f":{options['display']}",

@@ -169,5 +169,7 @@ Prices are in both `web/script.js` and `functions/api/checkout.js`. The license 
 [Local checks on Linux](../app/DEVELOPMENT.md#local-checks-on-linux). Website checks are separate:
 [web/README.md](../web/README.md).
 
-`app/scripts/google-demo/record.py` records the video that Google asks for before it verifies the Google Photos
-permissions. See [OAuth clients](../app/docs/oauth-clients.md#google-photos).
+`app/scripts/google-demo/record.py` records the videos that Google asks for before it verifies the Google Photos and
+Google Drive permissions. The scenes are in `photos.py` and `drive.py`, what they share is in `recording.py`, and
+`browser.py` controls the browser. See
+[OAuth clients](../app/docs/oauth-clients.md#verification-videos-for-google).
