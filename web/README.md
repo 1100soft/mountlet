@@ -541,7 +541,8 @@ Troubleshooting a missing report:
 
 ## Demo video
 
-The homepage plays `assets/mountlet-demo.mp4` on request. The recording uses the
+The homepage automatically plays `assets/mountlet-demo.mp4` silently in a loop,
+with playback controls. The recording uses the
 real Mountlet UI in dark theme and multiple-window mode, with separate local
 fixture folders for two Google accounts, Dropbox, OneDrive and iCloud. The
 steady overview shows account switching, copying and moving across providers,
