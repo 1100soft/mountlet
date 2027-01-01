@@ -538,3 +538,24 @@ Troubleshooting a missing report:
   retrying; check for the original issue first to avoid duplicates.
 - Keep the project label on optional-label retries. Verify a live submission's
   repository and exact resolved label after redeployment, not just its HTTP status.
+
+## Demo video
+
+The homepage plays `assets/mountlet-demo.mp4` on request. The recording uses the
+real Mountlet UI in dark theme and multiple-window mode, with local fixture
+files standing in for the two cloud accounts. Animated camera moves focus on
+folder navigation, account switching, cross-account search and offline access.
+It has no account access, network relay, audio or captions, and checks the
+visible UI and saved offline file before it finishes.
+
+On Linux with KDE, Xvfb, xdotool, ImageMagick, FFmpeg, Tesseract, and the normal
+app build tools, regenerate it from `app/`:
+
+```bash
+python3 scripts/homepage-demo/record.py
+ffmpeg -y -ss 1 -i ../web/assets/mountlet-demo.mp4 -frames:v 1 ../web/assets/mountlet-demo-poster.webp
+```
+
+The script builds Mountlet by default. Use `--skip-build` to reuse the last
+demo build after a recording-only change. Review the resulting video before
+publishing.

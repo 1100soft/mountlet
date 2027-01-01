@@ -170,8 +170,9 @@ class Stage:
         (self.output / "options.json").write_text(json.dumps(self.options))
         # A second name for the socket of the screen, which the sandbox can reach.
         os.link(display_socket, self.output / "screen")
-        serve_proxy(self.output / "app-proxy", GOOGLE)
-        self.sign_in = serve_sign_in(self.output / "sign-in")
+        if not self.options.get("offline_demo"):
+            serve_proxy(self.output / "app-proxy", GOOGLE)
+            self.sign_in = serve_sign_in(self.output / "sign-in")
         (self.output / "ready").touch()
         wait_for((self.output / "started").exists, 30, "the sandbox")
 

@@ -173,3 +173,6 @@ Prices are in both `web/script.js` and `functions/api/checkout.js`. The license 
 Google Drive permissions. The scenes are in `photos.py` and `drive.py`, what they share is in `recording.py`, and
 `browser.py` controls the browser. See
 [OAuth clients](../app/docs/oauth-clients.md#verification-videos-for-google).
+
+`app/scripts/homepage-demo/record.py` records the homepage product demo with disposable sample
+remotes, using the isolated desktop from `google-demo/`. See [Website demo video](../web/README.md#demo-video).

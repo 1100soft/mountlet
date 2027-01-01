@@ -63,9 +63,18 @@ def prepare_home():
     write(HOME / ".config/mountlet/config.toml", options["settings"])
     write(HOME / ".config/kwinrc", "[Desktops]\nNumber=1\n[Compositing]\nEnabled=false\n[org.kde.kdecoration2]\nButtonsOnLeft=\n")
     # Mountlet would otherwise open where there is space, which depends on what starts first.
-    x, y, width, height = options["mountlet"]
-    write(HOME / ".config/kwinrulesrc", "[General]\ncount=1\nrules=1\n[1]\nDescription=Mountlet\ntitle=Mountlet\ntitlematch=1\ntypes=1\n"
-          f"position={x},{y}\npositionrule=2\nsize={width},{height}\nsizerule=2\n")
+    frames = [("Mountlet", 1, options["mountlet"])]
+    if options.get("browser_frame"):
+        frames.append(("Mountlet Files", 2, options["browser_frame"]))
+    rule_ids = ",".join(str(number) for number in range(1, len(frames) + 1))
+    rules = f"[General]\ncount={len(frames)}\nrules={rule_ids}\n"
+    for number, (title, match, (x, y, width, height)) in enumerate(frames, 1):
+        rules += (f"[{number}]\nDescription={title}\ntitle={title}\ntitlematch={match}\ntypes=1\n"
+                  f"position={x},{y}\npositionrule=2\nsize={width},{height}\nsizerule=2\n")
+    write(HOME / ".config/kwinrulesrc", rules)
+    if options.get("dark_desktop"):
+        scheme = pathlib.Path("/usr/share/color-schemes/BreezeDark.colors")
+        write(HOME / ".config/kdeglobals", "[General]\nColorScheme=BreezeDark\n" + scheme.read_text())
     write(HOME / ".config/dolphinrc", "[General]\nShowFullPath=false\nRememberOpenedTabs=false\nShowStatusBar=false\n[MainWindow]\nMenuBar=Disabled\n")
     shutil.copytree(OUTPUT / "home", HOME, dirs_exist_ok=True)
     # rclone opens the sign-in page with xdg-open, and Mountlet opens files with it.
@@ -83,8 +92,9 @@ esac
 def main():
     os.makedirs("/tmp/.X11-unix", exist_ok=True)
     os.symlink("/output/screen", f"/tmp/.X11-unix/X{options['display']}")
-    relay(socket.create_server(("127.0.0.1", 3128)), connect_to_proxy)
-    relay(socket.create_server(str(OUTPUT / "sign-in"), family=socket.AF_UNIX), lambda: socket.create_connection(("127.0.0.1", 53682)))
+    if not options.get("offline_demo"):
+        relay(socket.create_server(("127.0.0.1", 3128)), connect_to_proxy)
+        relay(socket.create_server(str(OUTPUT / "sign-in"), family=socket.AF_UNIX), lambda: socket.create_connection(("127.0.0.1", 53682)))
     prepare_home()
     os.environ.update(
         DISPLAY=f":{options['display']}",
