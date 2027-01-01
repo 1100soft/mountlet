@@ -3,7 +3,7 @@
 
 window.MOUNTLET_SITE_CONFIG = {
   source: {
-    repository: "https://github.com/eric-holt/mountlet"
+    repository: "https://github.com/1100soft/mountlet"
   },
   checkout: {
     license: "https://buy.stripe.com/replace-license-link"

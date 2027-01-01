@@ -393,7 +393,7 @@ bring a window to the front. Not tried on Wayland, or with a mounted remote.
 
 Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
 
-Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 16, 17 and 18 are fixed.
+Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 16, 17, 18 and 25 are fixed.
 
 4. `save_app_settings_file` drops unknown sections and comments from `config.toml`. `write_mount_settings` does the same
    to `mounts.toml`.
@@ -417,8 +417,6 @@ Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 16, 17 and 18 are fi
 23. Website: the Stripe webhook stores a license and its payment in two steps. If the second fails, Stripe sends the event
     again and a second license is created, or devices are added twice. `DB.batch` would join them. Found by reading.
 24. Saving a folder for offline use can replace a file that is edited while the download runs.
-25. Website: the source link in `web/config.js` and `public-vars.js` names `eric-holt/mountlet`, but the repository is
-    `1100soft/mountlet`. It works only as long as GitHub redirects.
 
 ## Entry format
 
