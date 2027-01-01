@@ -1,5 +1,4 @@
-# What the recordings of all Google services share: filming a scene with its caption, moving
-# around in Mountlet, the sign-in, and joining the scenes to a video.
+# Shared scene recording, and the Google-verification actions and captioned video assembly.
 #
 # The positions are of Mountlet at 140 % on the screen of the stage. After a change of the
 # interface, run a rehearsal: it stops at the first step that has no effect.
@@ -62,13 +61,13 @@ class Recording:
             self.fill_cloud(stage.output / "cloud")
 
     @contextlib.contextmanager
-    def scene(self, caption):
+    def scene(self, caption, lead=1, tail=1.5):
         path = self.folder / f"scene-{len(self.scenes)}.mkv"
         camera = self.stage.film(path)
-        time.sleep(1)
+        time.sleep(lead)
         try:
             yield
-            time.sleep(1.5)
+            time.sleep(tail)
         finally:
             camera.communicate(b"q")
         if camera.returncode or not path.stat().st_size:

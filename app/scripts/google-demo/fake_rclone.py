@@ -1,6 +1,6 @@
 #!/usr/bin/python3
-# Stands in for rclone in a rehearsal: a folder takes the place of Google, and a local
-# page takes the place of Google's sign-in.
+# Stands in for rclone on the recording stage: local folders represent cloud accounts,
+# and a local page represents Google sign-in during verification rehearsals.
 
 import http.server
 import json
@@ -52,8 +52,7 @@ if not offline_demo and any(re.match(r"[^/:]+:", part) for part in arguments) an
 # The homepage sample accounts have separate storage totals as well as separate files.
 if offline_demo and "about" in arguments:
     remote = next((part.split(":", 1)[0] for part in arguments if re.match(r"[^/:]+:", part)), "")
-    used, total = {"Work__Google Drive": (2_400_000_000, 15_000_000_000),
-                   "Personal__Dropbox": (740_000_000, 2_000_000_000)}[remote]
+    used, total = offline_demo[remote]
     print(json.dumps({"used": used, "total": total, "free": total - used}))
     sys.exit(0)
 
