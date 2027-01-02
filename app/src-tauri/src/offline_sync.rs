@@ -15,10 +15,11 @@ use crate::rclone_process::run_rclone;
 use crate::remote_paths::checked_remote_path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// A file that changed on both sides. The times are in seconds since 1970.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,12 +90,54 @@ pub(crate) fn cloud_changes(
     })
 }
 
-/// Remotes with a copy that was edited on this computer.
+/// Remotes with a copy that was edited on this computer. Leaves out files for some time after
+/// they could not be synced.
 #[tauri::command]
 pub(crate) async fn changed_offline_remotes() -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(edited_remotes)
         .await
         .map_err(|error| error.to_string())?
+}
+
+/// A file that could not be synced.
+struct Retry {
+    after: Instant,
+    wait: Duration,
+    /// An edit since then is a reason to try again at once.
+    stamp: Option<(u64, u64)>,
+}
+
+/// By remote and path. The page looks for edits every two seconds, and would otherwise start
+/// rclone each time for a file that cannot be synced.
+static RETRIES: Mutex<BTreeMap<(String, String), Retry>> = Mutex::new(BTreeMap::new());
+
+fn stamp(local: &Path) -> Option<(u64, u64)> {
+    local.metadata().ok().map(|metadata| file_stamp(&metadata))
+}
+
+/// Waits for 10 seconds at first, and up to 5 minutes after more failures.
+fn note_result(remote_id: &str, path: &str, local: &Path, failed: bool) {
+    let Ok(mut retries) = RETRIES.lock() else {
+        return;
+    };
+    let key = (remote_id.to_string(), path.to_string());
+    let last = retries.remove(&key);
+    if failed {
+        let wait = last.map_or(10, |last| (last.wait.as_secs() * 2).min(300));
+        let wait = Duration::from_secs(wait);
+        let after = Instant::now() + wait;
+        let stamp = stamp(local);
+        retries.insert(key, Retry { after, wait, stamp });
+    }
+}
+
+fn has_to_wait(remote_id: &str, path: &str, local: &Path) -> bool {
+    let key = (remote_id.to_string(), path.to_string());
+    RETRIES.lock().is_ok_and(|retries| {
+        retries
+            .get(&key)
+            .is_some_and(|retry| Instant::now() < retry.after && retry.stamp == stamp(local))
+    })
 }
 
 pub(crate) fn edited_remotes() -> Result<Vec<String>, String> {
@@ -107,6 +150,7 @@ pub(crate) fn edited_remotes() -> Result<Vec<String>, String> {
                     .join(path)
                     .metadata()
                     .is_ok_and(|metadata| offline_record_changed(record, &metadata))
+                && !has_to_wait(&remote_id, path, &root.join(path))
         };
         if records.as_object().into_iter().flatten().any(is_edited) {
             edited.push(remote_id);
@@ -115,14 +159,23 @@ pub(crate) fn edited_remotes() -> Result<Vec<String>, String> {
     Ok(edited)
 }
 
-/// Syncs all copies of a remote. Returns the files that changed on both sides.
+/// The result of a sync for the page. Both can be there: a file that cannot be synced must
+/// not hide a conflict of another one.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncReport {
+    conflicts: Vec<OfflineConflict>,
+    failure: Option<Failure>,
+}
+
+/// Syncs all copies of a remote.
 #[tauri::command]
 pub(crate) async fn sync_offline(
     remote_id: String,
     state: tauri::State<'_, AppState>,
-) -> Result<Vec<OfflineConflict>, Failure> {
-    /// The background sync tries again every two seconds. Without this, one failing
-    /// file would fill the log and push out everything else.
+) -> Result<SyncReport, Failure> {
+    /// The background sync tries again and again. Without this, one failing file would fill
+    /// the log and push out everything else.
     static LAST_LOGGED: Mutex<Option<String>> = Mutex::new(None);
 
     checked_remote_path(&remote_id, "")?;
@@ -141,14 +194,17 @@ pub(crate) async fn sync_offline(
         }
         *last = message;
     }
-    failure.map_or(Ok(synced.conflicts), Err)
+    Ok(SyncReport {
+        conflicts: synced.conflicts,
+        failure,
+    })
 }
 
 /// What a sync left to do.
 #[derive(Default)]
 pub(crate) struct Synced {
     pub(crate) conflicts: Vec<OfflineConflict>,
-    /// Files that rclone could not copy, by path.
+    /// Files that could not be synced, by path.
     pub(crate) failures: Vec<(String, Failure)>,
 }
 
@@ -189,11 +245,12 @@ pub(crate) fn sync_remote(rclone: &str, config: &Path, remote_id: &str) -> Resul
             continue;
         }
         let baseline = record.get("local_sha256").and_then(Value::as_str);
-        match sync_file(rclone, config, remote_id, &path, baseline, &local) {
+        let result = sync_file(rclone, config, remote_id, &path, baseline, &local);
+        note_result(remote_id, &path, &local, result.is_err());
+        match result {
             Ok(conflict) => synced.conflicts.extend(conflict),
             // One file must not keep the others from being synced.
-            Err(failure @ Failure::Rclone { .. }) => synced.failures.push((path, failure)),
-            Err(failure) => return Err(failure),
+            Err(failure) => synced.failures.push((path, failure)),
         }
     }
     Ok(synced)

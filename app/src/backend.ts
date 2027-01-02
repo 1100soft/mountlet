@@ -387,8 +387,14 @@ export interface OfflineConflict {
   cloudModified: number;
 }
 
-export async function syncOffline(remoteId: string): Promise<OfflineConflict[]> {
-  return inTauri ? invoke<OfflineConflict[]>("sync_offline", { remoteId }) : [];
+/** Both can be there. `failure` is for the files that could not be synced. */
+export interface SyncReport {
+  conflicts: OfflineConflict[];
+  failure: Failure | null;
+}
+
+export async function syncOffline(remoteId: string): Promise<SyncReport> {
+  return inTauri ? invoke<SyncReport>("sync_offline", { remoteId }) : { conflicts: [], failure: null };
 }
 
 export async function changedOfflineRemotes(): Promise<string[]> {

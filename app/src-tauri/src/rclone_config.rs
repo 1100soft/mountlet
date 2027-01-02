@@ -172,6 +172,24 @@ fn edit_section(
     found.then(|| output.join("\n"))
 }
 
+/// Refuses a name that rclone does not accept. It could not use the remote then, and would
+/// report every command for it as an error.
+pub(crate) fn check_remote_name(name: &str) -> Result<(), String> {
+    let allowed = |character: char| {
+        character.is_alphanumeric() || matches!(character, '_' | '-' | '.' | '+' | '@' | ' ')
+    };
+    if name.is_empty()
+        || !name.chars().all(allowed)
+        || name.starts_with(['-', ' '])
+        || name.ends_with(['-', ' '])
+    {
+        return Err(
+            "Use a name with letters, numbers, spaces, and the characters _ - . + only. It cannot start or end with a dash.".into(),
+        );
+    }
+    Ok(())
+}
+
 /// Creates an empty file if there is none.
 pub(crate) fn create_rclone_config(config: &Path) -> Result<(), String> {
     if config.exists() {
@@ -267,6 +285,26 @@ mod tests {
     fn section_names_are_trimmed_as_in_rclone() {
         assert_eq!(section_name("[ Work Drive ]"), Some("Work Drive"));
         assert_eq!(section_name("key = [value]"), None);
+    }
+
+    #[test]
+    fn names_that_rclone_refuses_are_refused() {
+        for name in ["Work__Drive", "Büro 2__S3", "a.b+c-d", "a@b", "x  y"] {
+            assert!(check_remote_name(name).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            "-a",
+            " a",
+            "a ",
+            "a-",
+            "Work (old)",
+            "a&b",
+            "a[b]",
+            "a'b",
+        ] {
+            assert!(check_remote_name(name).is_err(), "{name}");
+        }
     }
 
     #[test]

@@ -204,13 +204,18 @@ pub(crate) fn run_rclone(
     operation: &str,
     arguments: &[impl AsRef<OsStr>],
 ) -> Result<(), Failure> {
-    let output = Command::new(rclone)
+    let mut command = Command::new(rclone);
+    command
         .arg("--config")
         .arg(config)
         .arg(operation)
-        .args(arguments)
-        .output()
-        .map_err(|error| error.to_string())?;
+        .args(arguments);
+    run_to_end(&mut command)
+}
+
+/// The same for a command that needs more than arguments.
+pub(crate) fn run_to_end(command: &mut std::process::Command) -> Result<(), Failure> {
+    let output = command.output().map_err(|error| error.to_string())?;
     if output.status.success() {
         Ok(())
     } else {

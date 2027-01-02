@@ -389,34 +389,28 @@ window**.
 Limits: on Wayland the desktop of a window is unknown, so **Current desktop** opens a new window, and KWin can refuse to
 bring a window to the front. Not tried on Wayland, or with a mounted remote.
 
+## The other open bugs, 2 January 2027
+
+- 4: `merge_settings` in `toml_text.rs` changes only the values, in both settings files.
+- 10: new remotes are written to `rclone.conf` without `rclone config create`. That also signed in, for most services a
+  second time. The wizard passes answers in the environment.
+- 11: references follow a rename and end with a deletion. One that leads nowhere no longer stops the card.
+- 14: a change during a refresh leads to another one, and the outdated listing is not used.
+- 15: the index has a row per folder that shows a file. An older index is converted when it is opened.
+- 19: the sync reports conflicts and the failure together. A file that failed waits 10 seconds, and up to 5 minutes.
+- 20: the log stays, and Mountlet empties it above 1 MB, every 10 minutes while it runs. This needs no new rclone.
+- 21: a Mac sends its old and its new fingerprint. The website has to be published before the app.
+- 23: `DB.batch` joins both steps. The new `web/tools/test-licenses.mjs` runs in the website workflow.
+- 24: downloads arrive in `offline/.incoming`, and files that were edited meanwhile stay.
+
+Checks: full gate (151 Rust tests, 51 page scenarios, smoke) and the website checks. The offline and sign-in tests also ran
+with a real rclone in the sandbox, which found that `--compare-dest` fails for a folder in which nothing is new.
+Not yet observed: activation on a Mac, and a new remote or a drive with a real service. Drives that are mounted now keep
+their old log until they are mounted again.
+
 ## Open bugs
 
-Fix the uncomplicated ones with the module that owns them, each in its own commit with a test.
-
-Numbers are not used again. 1, 2, 3, 5, 6, 7, 8, 9, 12, 13, 16, 17, 18 and 25 are fixed.
-
-4. `save_app_settings_file` drops unknown sections and comments from `config.toml`. `write_mount_settings` does the same
-   to `mounts.toml`.
-10. The wizard and `create_remote` pass passwords and client secrets to rclone as arguments, which other users of the
-    computer can read while rclone runs. rclone offers no simple other way.
-
-11. A remote can reuse the OAuth client of another Google remote, stored by name. After that remote is renamed or
-    deleted, creating the missing service of the card fails at every start with "no matching service configuration".
-14. A refresh that started before a file change can finish after it. The folder then shows the old state until the next
-    check, 30 seconds by default, because a folder has one refresh at a time (`start_refresh` in `folders.rs`).
-15. The search index has one row per path. Google Photos shows `media/all/x.jpg` in several date folders, so the folder
-    listed last takes the row from the others. Those then open incomplete until rclone answers.
-19. If one file cannot be synced, for example because it was deleted in the cloud by another device, the sync reports an
-    error and not the conflicts of other files. The background sync tries that file again every two seconds.
-20. The daemon of a drive writes its errors to a deleted log until the drive is released. The file has no size limit, and
-    two had grown to 29 MB. `--log-file-max-size` might help. Not tried: older versions of rclone do not have it.
-21. The license does not tell Macs apart: `machine.rs` reads the white space after the hardware ID, not the ID. Two Macs
-    with the same home folder therefore have the same machine hint. With the real ID, every licensed Mac would count as a
-    new device at its next renewal, so this needs a plan for the server. Found by reading, not seen on a Mac.
-
-23. Website: the Stripe webhook stores a license and its payment in two steps. If the second fails, Stripe sends the event
-    again and a second license is created, or devices are added twice. `DB.batch` would join them. Found by reading.
-24. Saving a folder for offline use can replace a file that is edited while the download runs.
+None. Numbers are not used again. 1 to 25 are fixed.
 
 ## Entry format
 

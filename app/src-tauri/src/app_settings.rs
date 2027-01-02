@@ -2,12 +2,12 @@
 //!
 //! Every read parses the file again, because people edit it too and the
 //! configuration sync replaces it. A value that is missing or invalid gets its
-//! default. Saving writes the whole file and loses comments and unknown keys.
+//! default. Saving changes the values, and keeps comments and unknown keys.
 
 use crate::paths::app_config_path;
 use crate::platform;
 use crate::start_at_login::apply_start_at_login;
-use crate::toml_text::{replace_settings_file, toml_string, unquote_toml};
+use crate::toml_text::{merge_settings, replace_settings_file, toml_string, unquote_toml};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -108,7 +108,12 @@ pub(crate) fn app_settings() -> AppSettings {
 
 pub(crate) fn save_app_settings_file(settings: &AppSettings) -> Result<(), String> {
     let path = app_config_path().ok_or("Mountlet configuration directory is unavailable")?;
-    replace_settings_file(&path, &render(settings))
+    let source = fs::read_to_string(&path).unwrap_or_default();
+    // A shortcut that is not among the changed ones has its default again.
+    let text = merge_settings(&source, &render(settings), |section, _| {
+        section == "shortcuts"
+    });
+    replace_settings_file(&path, &text)
 }
 
 /// Values by section and key, without their quotes.

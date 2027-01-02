@@ -494,7 +494,7 @@ test("a paste asks about names that are taken", { edits: true }, async page => {
 const editedCopies = () => {
   let edits = [{ remoteId: "alpha", path: "alpha-a.txt" }];
   window.fake.replies.unsynced_copies = () => edits;
-  window.fake.replies.sync_offline = () => { edits = []; return []; };
+  window.fake.replies.sync_offline = () => { edits = []; return { conflicts: [], failure: null }; };
 };
 
 test("removing offline files asks about edits that are only here", {}, async page => {
@@ -578,6 +578,21 @@ test("a remote that cannot be synced does not hold up the others", {}, async pag
   await page.settle();
   const synced = await page.run(() => window.fake.calls.filter(call => call.command === "sync_offline").map(call => call.args.remoteId));
   assert.deepEqual(synced.slice(0, 2), ["alpha", "beta"]);
+});
+
+test("a file that cannot be synced does not hide a conflict", {}, async page => {
+  await page.run(() => Object.assign(window.fake.replies, {
+    sync_offline: () => ({
+      conflicts: [{ remoteId: "alpha", path: "both.txt", localModified: 2, cloudModified: 1 }],
+      failure: { kind: null, message: "Fixture: gone.txt is missing" },
+    }),
+    resolve_offline_conflict: () => null,
+  }));
+  await page.run(() => window.fake.deliver("tray-command", "remote-action:sync:alpha"));
+  await page.shown(".owned-dialog, .modal-dialog", "both.txt changed both locally and in the cloud");
+  await page.run(() => document.querySelector(".modal-dialog .primary, .owned-dialog .primary").click());
+  await page.called("resolve_offline_conflict");
+  await page.shown(".owned-dialog, .modal-dialog", "Fixture: gone.txt is missing");
 });
 
 test("a failed move keeps the cut files", { edits: true }, async page => {

@@ -11,7 +11,7 @@ use crate::paths::home_relative;
 use crate::rclone_messages::Failure;
 use crate::rclone_process::ListedEntry;
 use crate::remote_paths::checked_remote_path;
-use rusqlite::{params, Connection, OpenFlags, ToSql, Transaction};
+use rusqlite::{params, Connection, OpenFlags, ToSql, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -20,7 +20,7 @@ use std::time::Duration;
 use tauri::Manager;
 
 /// `parent_path` is the folder that shows the entry. In Google Photos it can differ
-/// from the parent in `path`. `index_state` names the remotes that were indexed
+/// from the parent in `path`, and several folders can show the same file. `index_state` names the remotes that were indexed
 /// completely once.
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS entries (
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS entries (
     size INTEGER NOT NULL DEFAULT 0,
     modified TEXT NOT NULL DEFAULT '',
     updated_at REAL NOT NULL DEFAULT 0,
-    PRIMARY KEY (remote_name, path)
+    PRIMARY KEY (remote_name, path, parent_path)
 );
 CREATE INDEX IF NOT EXISTS idx_entries_parent ON entries(remote_name, parent_path);
 CREATE INDEX IF NOT EXISTS idx_entries_name ON entries(name_folded);
@@ -87,12 +87,45 @@ fn open_to_write(database: &Path) -> Result<Connection, String> {
     if let Some(folder) = database.parent() {
         fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     }
-    let connection = Connection::open(database).map_err(|error| error.to_string())?;
+    let mut connection = Connection::open(database).map_err(|error| error.to_string())?;
     // Older versions did not create all tables.
     connection
         .execute_batch(TABLES)
+        .and_then(|()| allow_several_folders(&mut connection))
         .map_err(|error| error.to_string())?;
     Ok(connection)
+}
+
+/// Older versions had one row for each path, so a Google Photos folder took the files from
+/// the others that show them too.
+fn allow_several_folders(connection: &mut Connection) -> rusqlite::Result<()> {
+    let is_old = |connection: &Connection| {
+        connection.query_row(
+            "SELECT count(*) = 2 FROM pragma_table_info('entries') WHERE pk > 0",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    if !is_old(connection)? {
+        return Ok(());
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Another thread can have done it while this one waited.
+    if is_old(&transaction)? {
+        transaction.execute_batch(&format!(
+            "ALTER TABLE entries RENAME TO old_entries;
+            DROP INDEX IF EXISTS idx_entries_parent;
+            DROP INDEX IF EXISTS idx_entries_name;
+            {TABLES}
+            INSERT INTO entries (remote_name, remote_display, provider, backend_type, path,
+                parent_path, name, name_folded, is_dir, size, modified, updated_at)
+            SELECT remote_name, remote_display, provider, backend_type, path,
+                parent_path, name, name_folded, is_dir, size, modified, updated_at
+            FROM old_entries;
+            DROP TABLE old_entries;"
+        ))?;
+    }
+    transaction.commit()
 }
 
 /// Splits a query at spaces. Quotes keep words together.
@@ -130,6 +163,9 @@ pub(crate) async fn search_index(request: SearchRequest) -> Result<Vec<SearchEnt
 
 /// Names that contain every word of the query, the best matches first. Returns one
 /// more than the limit if there are more, so that the page can say so.
+///
+/// A file that several folders show is found once, in the folder that was listed last. SQLite
+/// takes the other columns from the row with the `max`.
 pub(crate) fn search(request: &SearchRequest) -> rusqlite::Result<Vec<SearchEntry>> {
     let terms = search_terms(&request.query);
     if terms.is_empty() || request.limit == 0 {
@@ -155,9 +191,11 @@ pub(crate) fn search(request: &SearchRequest) -> rusqlite::Result<Vec<SearchEntr
             modified,
             CASE WHEN name_folded = ?1 THEN 'exact'
                 WHEN instr(name_folded, ?1) > 0 THEN 'phrase'
-                ELSE 'filename' END AS quality
+                ELSE 'filename' END AS quality,
+            max(updated_at)
         FROM entries
         WHERE {conditions}
+        GROUP BY remote_name, path
         ORDER BY CASE quality WHEN 'exact' THEN 0 WHEN 'phrase' THEN 1 ELSE 2 END,
             is_dir DESC, name_folded
         LIMIT ?3"
@@ -234,7 +272,8 @@ pub(crate) fn store_indexed_folder(
         for gone in known.iter().filter(|path| !present.contains(path.as_str())) {
             transaction.execute(
                 "DELETE FROM entries
-                WHERE remote_name = ?1 AND substr(path, 1, length(?2)) = ?2",
+                WHERE remote_name = ?1 AND (substr(path, 1, length(?2)) = ?2
+                    OR substr(parent_path || '/', 1, length(?2)) = ?2)",
                 [&remote.id, &format!("{gone}/")],
             )?;
         }
@@ -427,5 +466,40 @@ mod tests {
             ["alpha", "two words", "beta"]
         );
         assert!(search_terms(" \"\" ").is_empty());
+    }
+
+    #[test]
+    fn index_of_an_older_version_is_kept() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let old = TABLES.replace("path, parent_path)\n", "path)\n");
+        assert_ne!(old, TABLES);
+        connection.execute_batch(&old).unwrap();
+        let add = |connection: &Connection, folder: &str| {
+            connection.execute(
+                "INSERT INTO entries (remote_name, path, parent_path, name, name_folded, size)
+                VALUES ('a', 'media/all/x', ?1, 'X', 'x', 7)",
+                [folder],
+            )
+        };
+        add(&connection, "one").unwrap();
+        assert!(add(&connection, "two").is_err());
+        for _ in 0..2 {
+            allow_several_folders(&mut connection).unwrap();
+        }
+        add(&connection, "two").unwrap();
+        let found: (i64, i64) = connection
+            .query_row("SELECT count(*), sum(size) FROM entries", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(found, (2, 14));
+        let indexes: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name LIKE 'idx_%' AND tbl_name = 'entries'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexes, 2);
     }
 }

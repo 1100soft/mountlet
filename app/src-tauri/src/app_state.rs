@@ -7,7 +7,7 @@
 //! Never hold any of them while rclone runs or while waiting for the UI thread.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock as StdRwLock};
@@ -22,8 +22,9 @@ pub(crate) struct AppState {
     pub(crate) registration_order: StdRwLock<Vec<String>>,
     /// Listings by remote ID and folder path.
     pub(crate) folders: RwLock<HashMap<(String, String), Vec<FileEntry>>>,
-    /// Folders that rclone is listing now, so that each has one refresh at most.
-    pub(crate) folder_refreshes: Mutex<HashSet<(String, String)>>,
+    /// Folders that rclone is listing now, so that each has one refresh at most. True if the
+    /// folder changed since, so that its listing is out of date.
+    pub(crate) folder_refreshes: Mutex<HashMap<(String, String), bool>>,
     /// Selected row by remote ID and folder path.
     pub(crate) selections: RwLock<HashMap<(String, String), usize>>,
     /// Path or name of the rclone program.

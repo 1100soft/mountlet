@@ -1,12 +1,13 @@
 //! Settings per remote in `mounts.toml`: position, folders, flags and automatic
 //! mounting.
 //!
-//! People edit this file too. [`save_remote_order_file`] therefore changes only
-//! the order lines. Saving the settings of a remote writes the whole file again
-//! and loses comments and unknown keys.
+//! People edit this file too. A change therefore keeps comments, unknown keys and
+//! the other remotes as they are.
 
 use crate::paths::mountlet_config_dir;
-use crate::toml_text::{parse_toml_string, replace_settings_file, toml_string};
+use crate::toml_text::{
+    merge_settings, parse_toml_string, remove_section, replace_settings_file, toml_string,
+};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
@@ -89,63 +90,86 @@ fn parse(text: &str) -> HashMap<String, RemoteMountSettings> {
     all
 }
 
+/// The same line without its brackets.
+fn section(remote_id: &str) -> String {
+    format!("remotes.{}", toml_string(remote_id))
+}
+
 /// Saves the settings of a remote, also under a new name. It keeps its position.
 pub(crate) fn update_mount_section(
     remote_id: &str,
     new_remote_id: &str,
     settings: &RemoteMountSettings,
 ) -> Result<(), String> {
-    let mut all = mount_settings();
-    let order = all
-        .remove(remote_id)
-        .and_then(|value| value.order)
-        .or(settings.order);
-    let mut replacement = settings.clone();
-    replacement.order = order;
-    all.insert(new_remote_id.into(), replacement);
-    write_mount_settings(&all)
+    let path = mounts_path()?;
+    let source = fs::read_to_string(&path).unwrap_or_default();
+    replace_settings_file(
+        &path,
+        &with_settings(&source, remote_id, new_remote_id, settings),
+    )
+}
+
+fn with_settings(
+    source: &str,
+    remote_id: &str,
+    new_remote_id: &str,
+    settings: &RemoteMountSettings,
+) -> String {
+    let (old, new) = (section(remote_id), section(new_remote_id));
+    let mut source = source.to_string();
+    if old != new {
+        // Settings of an earlier remote with this name.
+        source = remove_section(&source, &new);
+        source = source
+            .split_inclusive('\n')
+            .map(|line| {
+                if line.trim() == format!("[{old}]") {
+                    line.replace(&old, &new)
+                } else {
+                    line.into()
+                }
+            })
+            .collect();
+    }
+    let mut settings = settings.clone();
+    let saved = parse(&source).remove(new_remote_id);
+    settings.order = saved.and_then(|saved| saved.order).or(settings.order);
+    merge_settings(
+        &source,
+        &render(new_remote_id, &settings),
+        |section, key| section == new && matches!(key, "order" | "auto_mount"),
+    )
 }
 
 pub(crate) fn remove_mount_section(remote_id: &str) -> Result<(), String> {
-    let mut all = mount_settings();
-    all.remove(remote_id);
-    write_mount_settings(&all)
-}
-
-pub(crate) fn write_mount_settings(
-    all: &HashMap<String, RemoteMountSettings>,
-) -> Result<(), String> {
-    replace_settings_file(&mounts_path()?, &render(all))
-}
-
-fn render(all: &HashMap<String, RemoteMountSettings>) -> String {
-    let mut remotes = all.iter().collect::<Vec<_>>();
-    remotes.sort_by_key(|(name, settings)| (settings.order.unwrap_or(i64::MAX), *name));
-    let mut text = HEADER.to_string();
-    for (name, settings) in remotes {
-        let mut lines = vec![
-            String::new(),
-            format!("[remotes.{}]", toml_string(name)),
-            format!("enabled = {}", settings.enabled),
-        ];
-        lines.extend(settings.order.map(|order| format!("order = {order}")));
-        lines.extend([
-            format!(
-                "mount_path = {}",
-                toml_string(settings.mount_path.as_deref().unwrap_or(""))
-            ),
-            format!("remote_path = {}", toml_string(&settings.remote_path)),
-            format!(
-                "mount_flags = {}",
-                toml_string(&join_shell_words(&settings.mount_flags))
-            ),
-        ]);
-        lines.extend(settings.auto_mount.map(|on| format!("auto_mount = {on}")));
-        text.push_str(&lines.join("\n"));
-        text.push('\n');
+    let path = mounts_path()?;
+    match fs::read_to_string(&path) {
+        Ok(source) => replace_settings_file(&path, &remove_section(&source, &section(remote_id))),
+        Err(_) => Ok(()),
     }
-    text.pop(); // The file ends without a line break.
-    text
+}
+
+/// A file with one remote.
+fn render(name: &str, settings: &RemoteMountSettings) -> String {
+    let mut lines = vec![
+        String::new(),
+        format!("[{}]", section(name)),
+        format!("enabled = {}", settings.enabled),
+    ];
+    lines.extend(settings.order.map(|order| format!("order = {order}")));
+    lines.extend([
+        format!(
+            "mount_path = {}",
+            toml_string(settings.mount_path.as_deref().unwrap_or(""))
+        ),
+        format!("remote_path = {}", toml_string(&settings.remote_path)),
+        format!(
+            "mount_flags = {}",
+            toml_string(&join_shell_words(&settings.mount_flags))
+        ),
+    ]);
+    lines.extend(settings.auto_mount.map(|on| format!("auto_mount = {on}")));
+    format!("{HEADER}{}\n", lines.join("\n"))
 }
 
 /// Saves the positions after the person moved a remote. `order` names all remotes.
@@ -285,8 +309,28 @@ mod tests {
             let flags = split_shell_words(text);
             let mut settings = RemoteMountSettings::default();
             settings.mount_flags.clone_from(&flags);
-            let saved = render(&HashMap::from([("A".to_string(), settings)]));
+            let saved = render("A", &settings);
             assert_eq!(parse(&saved)["A"].mount_flags, flags, "{saved}");
         }
+    }
+
+    #[test]
+    fn saving_one_remote_keeps_the_rest_of_the_file() {
+        let source = "# mine\n[remotes.\"A\"]\norder = 3\norder = 1\n# slow\nmount_path = \"\"\nfuture = 1\nauto_mount = true\n\n# second\n[remotes.\"B\"]\nenabled=false\n";
+        let settings = parse(source).remove("A").unwrap();
+        let changed = RemoteMountSettings {
+            auto_mount: None,
+            order: None,
+            remote_path: "docs".into(),
+            ..settings
+        };
+        assert_eq!(
+            with_settings(source, "A", "C", &changed),
+            "# mine\n[remotes.\"C\"]\norder = 1\n# slow\nmount_path = \"\"\nfuture = 1\nenabled = true\nremote_path = \"docs\"\nmount_flags = \"\"\n\n# second\n[remotes.\"B\"]\nenabled=false\n"
+        );
+        // The name of a remote that was deleted outside Mountlet is free again.
+        let renamed = with_settings(source, "A", "B", &changed);
+        assert_eq!(parse(&renamed).len(), 1);
+        assert!(parse(&renamed)["B"].enabled);
     }
 }

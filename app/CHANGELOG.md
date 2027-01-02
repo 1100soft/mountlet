@@ -11,6 +11,19 @@
   clear that daemon's directory cache without remounting.
 - Show actionable mount startup failures from the rclone daemon log.
 - Sort the file browser by Name, Size, or Modified.
+- Keep comments and unknown entries when saving `config.toml` and `mounts.toml`.
+- Add remotes without showing passwords to other users of the computer, and
+  refuse names that rclone cannot use.
+- Keep a Google card working after the remote whose OAuth client it reuses is
+  renamed or deleted.
+- Show a change at once when the folder was being refreshed meanwhile, and keep
+  Google Photos files in every date folder that shows them.
+- Ask about conflicts also when another file cannot be synced, and try such a
+  file less often. Keep edits that are made while a file downloads.
+- Limit the size of the error log of a mounted drive.
+- Recognize a Mac by its hardware ID. Publish the website first: its license
+  server moves activated Macs to the new ID. Without that, each would use
+  another device slot.
 
 ## 0.7.8
 

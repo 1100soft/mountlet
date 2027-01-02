@@ -1,7 +1,9 @@
 // Stripe webhook: creates licenses after a checkout and follows subscriptions.
 //
 // Stripe repeats an event until it gets a success reply, so the same checkout
-// can arrive more than once.
+// can arrive more than once. A purchase and its payment are therefore stored
+// together or not at all: `payments` has each checkout once, which also stops the
+// second of two events that arrive at the same time.
 
 import {
   generateLicenseKey,
@@ -46,10 +48,9 @@ export async function onRequestPost({request, env}) {
       return jsonResponse({ok: true, duplicate: true});
     }
     if (metadata.kind === "add_devices" && metadata.license_id) {
-      await env.DB.prepare("UPDATE licenses SET max_devices = max_devices + ?, updated_at = ? WHERE id = ?")
-        .bind(quantity, now, metadata.license_id)
-        .run();
-      await env.DB.prepare(
+      const addDevices = env.DB.prepare("UPDATE licenses SET max_devices = max_devices + ?, updated_at = ? WHERE id = ?")
+        .bind(quantity, now, metadata.license_id);
+      const addPayment = env.DB.prepare(
         "INSERT INTO payments (id, stripe_session_id, stripe_customer_id, license_id, kind, quantity, license_key, created_at) VALUES (?, ?, ?, ?, 'add_devices', ?, '', ?)"
       ).bind(
         randomId("pay"),
@@ -58,7 +59,8 @@ export async function onRequestPost({request, env}) {
         metadata.license_id,
         quantity,
         now
-      ).run();
+      );
+      await env.DB.batch([addDevices, addPayment]);
       return jsonResponse({ok: true, kind: "add_devices"});
     }
 
@@ -73,7 +75,7 @@ export async function onRequestPost({request, env}) {
       : await fetchStripeSubscription(env, String(session.subscription || ""));
     const subscriptionStatus = String(subscription?.status || "");
     const expiresAt = subscriptionPeriodEnd(subscription);
-    await env.DB.prepare(
+    const addLicense = env.DB.prepare(
       "INSERT INTO licenses (id, license_key_hash, status, plan, license_kind, billing_model, max_devices, stripe_subscription_id, subscription_status, expires_at, created_at, updated_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).bind(
       licenseId,
@@ -87,8 +89,8 @@ export async function onRequestPost({request, env}) {
       expiresAt,
       now,
       now
-    ).run();
-    await env.DB.prepare(
+    );
+    const addPayment = env.DB.prepare(
       "INSERT INTO payments (id, stripe_session_id, stripe_customer_id, license_id, kind, quantity, license_key, created_at) VALUES (?, ?, ?, ?, 'new_license', ?, ?, ?)"
     ).bind(
       randomId("pay"),
@@ -98,7 +100,8 @@ export async function onRequestPost({request, env}) {
       maxDevices,
       licenseKey,
       now
-    ).run();
+    );
+    await env.DB.batch([addLicense, addPayment]);
     const email = await sendLicenseEmail(env, request.url, {
       to: checkoutEmail(session),
       licenseKey,

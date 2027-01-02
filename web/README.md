@@ -463,6 +463,16 @@ curl -H "Authorization: Bearer $LICENSE_ADMIN_TOKEN" \
   https://<site>/api/license/admin/payments
 ```
 
+## Devices
+
+The app sends a fingerprint, and the server recognizes the device by it. Up to version 0.7.8,
+the fingerprint of a Mac did not contain its hardware ID. Newer versions also send the old one
+as `previousFingerprint`, and `activate` moves the device to the new one. Deploy this before a
+release of the app that sends it. Otherwise each activated Mac takes another slot at its next
+renewal.
+
+`npm run web:license:test` tests this and the Stripe webhook with a SQLite database in memory.
+
 ## Beta Keys
 
 Beta keys use the same activation and device-count system as paid keys, but

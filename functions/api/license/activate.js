@@ -3,6 +3,10 @@
 //
 // A device is recognized by the hash of its fingerprint. An active device
 // keeps its slot, and a deactivated one needs a free slot again.
+//
+// Up to version 0.7.8, the fingerprint of a Mac did not contain its hardware ID.
+// `previousFingerprint` is that old one. A device that has it gets the new one, so
+// that it stays the same device. Another Mac with the same old one is then new.
 
 import {
   activeDeviceCount,
@@ -26,9 +30,16 @@ export async function onRequestPost({request, env}) {
     assertLicenseUsable(license);
     const hash = await deviceHash(body.deviceFingerprint);
     const now = nowIso();
-    let device = await env.DB.prepare(
+    const findDevice = (wanted) => env.DB.prepare(
       "SELECT * FROM devices WHERE license_id = ? AND device_hash = ?"
-    ).bind(license.id, hash).first();
+    ).bind(license.id, wanted).first();
+    let device = await findDevice(hash);
+    if (!device && body.previousFingerprint) {
+      device = await findDevice(await deviceHash(body.previousFingerprint));
+      if (device) {
+        await env.DB.prepare("UPDATE devices SET device_hash = ? WHERE id = ?").bind(hash, device.id).run();
+      }
+    }
     if (device && !device.deactivated_at) {
       await env.DB.prepare(
         "UPDATE devices SET device_label = ?, platform = ?, app_version = ?, last_seen_at = ? WHERE id = ?"

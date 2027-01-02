@@ -46,7 +46,12 @@ pub(crate) async fn toggle(state: &AppState, remote_id: String) -> Result<bool, 
         .and_then(|pids| pids.get(&remote_id).copied());
     let result = tauri::async_runtime::spawn_blocking(move || {
         if mounted {
-            release(&remote, &path, process)
+            let released = release(&remote, &path, process);
+            #[cfg(not(target_os = "windows"))]
+            if let (Ok(()), Ok(logs)) = (&released, log_folder()) {
+                let _ = fs::remove_file(log_file(&logs, &remote_source(&remote.id)));
+            }
+            released
                 .map(|()| None)
                 .map_err(|details| format!("Unmount failed:\n{details}").into())
         } else {
@@ -89,7 +94,11 @@ fn mount(
     let mut command = Command::new(rclone);
     command.arg("--config").arg(config);
     let flags = mount_flags(config, &remote.id, &remote.provider);
-    let process = start_mount(command, &remote_source(&remote.id), path, &flags)?;
+    let source = remote_source(&remote.id);
+    #[cfg(target_os = "windows")]
+    let process = start_mount(command, &source, path, &flags)?;
+    #[cfg(not(target_os = "windows"))]
+    let process = start_mount(command, &source, path, &flags, &log_folder()?)?;
     if wait_until(path, true, Duration::from_secs(10)) {
         Ok(process)
     } else {
@@ -146,28 +155,76 @@ fn start_mount(
     Ok(Some(process.id()))
 }
 
+/// Where the daemons write their errors, one file per remote. Private, because a log can
+/// name files of the person.
+#[cfg(not(target_os = "windows"))]
+fn log_folder() -> Result<PathBuf, String> {
+    Ok(crate::paths::mountlet_state_dir()
+        .ok_or("Mountlet state directory is unavailable")?
+        .join("mount-logs"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn log_file(logs: &Path, source: &str) -> PathBuf {
+    let remote_id = source.split(':').next().unwrap_or_default();
+    logs.join(format!("{}.log", crate::paths::mount_slug(remote_id)))
+}
+
+/// Keeps the logs of the daemons small, as long as Mountlet runs. Does not return.
+///
+/// A daemon writes to its log until the drive is released, which can be weeks. Older
+/// versions of rclone have no limit of their own.
+pub(crate) fn limit_log_sizes() {
+    #[cfg(not(target_os = "windows"))]
+    if let Ok(logs) = log_folder() {
+        loop {
+            empty_large_logs(&logs);
+            std::thread::sleep(Duration::from_secs(600));
+        }
+    }
+}
+
+/// rclone opens its log for appending, so it goes on at the new end.
+#[cfg(not(target_os = "windows"))]
+fn empty_large_logs(logs: &Path) {
+    const LIMIT: u64 = 1024 * 1024;
+    for entry in fs::read_dir(logs).into_iter().flatten().flatten() {
+        if entry
+            .metadata()
+            .is_ok_and(|file| file.is_file() && file.len() > LIMIT)
+        {
+            let _ = fs::OpenOptions::new()
+                .write(true)
+                .open(entry.path())
+                .and_then(|log| log.set_len(0));
+        }
+    }
+}
+
 /// Starts the daemon and waits until rclone reports that it runs.
 ///
 /// If the daemon stops, rclone only reports its exit code. The reason is in the log
-/// of the daemon, so that has to be read too. The log is deleted afterwards. The
-/// daemon still writes to it, so its space is free again when the drive is released.
+/// of the daemon, so that has to be read too. The log stays while the daemon runs: in a
+/// deleted file, nothing could limit its size.
 #[cfg(not(target_os = "windows"))]
 fn start_mount(
     mut command: std::process::Command,
     source: &str,
     path: &Path,
     flags: &[String],
+    logs: &Path,
 ) -> Result<Option<u32>, Failure> {
-    use std::os::unix::fs::DirBuilderExt;
-    let folder =
-        std::env::temp_dir().join(format!("mountlet-mount-{:016x}", rand::random::<u64>()));
-    // Private, because the log can name files of the person.
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     fs::DirBuilder::new()
+        .recursive(true)
         .mode(0o700)
-        .create(&folder)
+        .create(logs)
+        .and_then(|()| fs::set_permissions(logs, fs::Permissions::from_mode(0o700)))
         .map_err(|error| error.to_string())?;
-    let log = folder.join("rclone.log");
-    let errors = folder.join("errors.txt");
+    let log = log_file(logs, source);
+    let errors = log.with_extension("start");
+    // A daemon that has not ended yet can still write to the old file.
+    let _ = fs::remove_file(&log);
     let status = fs::File::create(&errors).and_then(|errors| {
         command
             .arg("--log-file")
@@ -190,10 +247,12 @@ fn start_mount(
             .unwrap_or_default()
     };
     let details = format!("{}\n{}", read(&errors), read(&log));
-    let _ = fs::remove_dir_all(&folder);
-    if status.map_err(|error| error.to_string())?.success() {
+    let _ = fs::remove_file(&errors);
+    if status.as_ref().is_ok_and(|status| status.success()) {
         return Ok(None);
     }
+    let _ = fs::remove_file(&log);
+    status.map_err(|error| error.to_string())?;
     Err(Failure::from_rclone(
         crate::redaction::redact_sensitive_text(&details).trim(),
     ))
@@ -601,15 +660,39 @@ mod tests {
             command.args(["-c", text]);
             command
         };
+        let logs = env::temp_dir().join(format!("mountlet-logs-{}", std::process::id()));
         let started = std::time::Instant::now();
-        let result = start_mount(script("sleep 20 & exit 0"), "a:", Path::new("/a"), &[]);
+        let running = script("sleep 20 & exit 0");
+        let result = start_mount(running, "a:", Path::new("/a"), &[], &logs);
         assert_eq!(result, Ok(None));
         assert!(started.elapsed() < Duration::from_secs(10));
 
         // What rclone says before it stops still counts.
         let failing = script("sleep 20 & echo 'ERROR : empty token' >&2; exit 1");
-        let failure = start_mount(failing, "a:", Path::new("/a"), &[]).unwrap_err();
+        let failure = start_mount(failing, "a:", Path::new("/a"), &[], &logs).unwrap_err();
         assert_eq!(failure.kind(), Some(FailureKind::SignInRequired));
         assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(fs::read_dir(&logs).unwrap().count(), 0);
+        fs::remove_dir_all(logs).unwrap();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn log_of_a_running_daemon_stays_small() {
+        use std::io::Write;
+        let logs = env::temp_dir().join(format!("mountlet-limit-{}", std::process::id()));
+        let mut command = Command::new("sh");
+        // `$1` is the file that follows `--log-file`.
+        command.args(["-c", "echo first > \"$1\""]);
+        start_mount(command, "My drive:docs", Path::new("/a"), &[], &logs).unwrap();
+        let log = logs.join("My_drive.log");
+        let mut daemon = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        empty_large_logs(&logs);
+        assert_eq!(fs::read(&log).unwrap(), b"first\n");
+        daemon.write_all(&vec![b'x'; 2 * 1024 * 1024]).unwrap();
+        empty_large_logs(&logs);
+        daemon.write_all(b"next").unwrap();
+        assert_eq!(fs::read(&log).unwrap(), b"next");
+        fs::remove_dir_all(logs).unwrap();
     }
 }

@@ -13,7 +13,7 @@ use crate::mount_settings::*;
 use crate::offline_manifest::*;
 use crate::paths::{app_config_path, mountlet_config_dir};
 use crate::rclone_config::{read_rclone_section, write_rclone_section};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::{env, fs};
 
@@ -191,7 +191,9 @@ fn mount_settings_keep_their_exact_file_format() {
         assert_eq!(settings["Photos"].auto_mount, Some(false));
         assert_eq!(settings["Later"].auto_mount, None);
         assert_eq!(settings["Later"].order, None);
-        write_mount_settings(&settings).unwrap();
+        for (name, settings) in &settings {
+            update_mount_section(name, name, settings).unwrap();
+        }
         assert_eq!(fs::read_to_string(&path).unwrap(), MOUNT_SETTINGS);
         assert!(no_temporary_files(path.parent().unwrap()));
 
@@ -416,8 +418,7 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
             let folder = home.join("files/docs");
             write(&folder.join("sub/a.txt"), "hello");
 
-            let nothing = HashSet::new();
-            record_download("drive", "docs", &folder, true, &nothing).unwrap();
+            record_download("drive", "docs", &folder, true, Downloaded::default()).unwrap();
             let saved = read();
             assert_eq!(saved["version"], 1);
             assert_eq!(saved["future"], "kept");
@@ -445,7 +446,7 @@ fn offline_manifest_keeps_unrelated_records_and_protection() {
                 "docs/sub/a.txt",
                 &folder.join("sub/a.txt"),
                 false,
-                &nothing,
+                Downloaded::default(),
             )
             .unwrap();
             assert_eq!(
@@ -603,6 +604,36 @@ fn index_keeps_size_and_time() {
     });
 }
 
+#[test]
+fn a_photo_stays_in_every_folder_that_shows_it() {
+    use metadata_index::{indexed_folder, search, store_indexed_folder, SearchRequest};
+    in_private_home("a_photo_stays_in_every_folder_that_shows_it", |_| {
+        let mut remote = test_samples::sample_state()
+            .remote_list()
+            .unwrap()
+            .remove(0);
+        remote.id = "a".into();
+        let photo = [listed("media/all/x.jpg", false, 1)];
+        let (year, month) = ("media/by-year/2026", "media/by-month/2026/2026-01");
+        for folder in [year, month] {
+            store_indexed_folder(&remote, folder, &photo).unwrap();
+        }
+        let count = |folder: &str| indexed_folder("a", folder).unwrap().len();
+        assert_eq!((count(year), count(month)), (1, 1));
+        let found = search(&SearchRequest {
+            query: "x.jpg".into(),
+            remote_id: None,
+            limit: 10,
+        });
+        assert_eq!(found.unwrap().len(), 1);
+        // A folder that is gone no longer shows it.
+        let years = "media/by-year";
+        store_indexed_folder(&remote, years, &[listed(year, true, 0)]).unwrap();
+        store_indexed_folder(&remote, years, &[]).unwrap();
+        assert_eq!((count(year), count(month)), (0, 1));
+    });
+}
+
 /// A stand-in for rclone that treats `cloud/<remote>` in the home folder as the remote.
 #[cfg(unix)]
 fn folder_rclone(home: &Path) -> String {
@@ -695,6 +726,48 @@ fn edits_survive_dragging_and_saving_offline() {
         write(&home.join("cloud/docs/b.txt"), "newer in the cloud");
         save_offline(&rclone, &config, "drive", "docs", true).unwrap();
         assert_eq!(read("b.txt"), "newer in the cloud");
+
+        // With an edit in one file, the others still get the present version.
+        append(&docs.join("a.txt"), " 2");
+        write(&home.join("cloud/docs/b.txt"), "newest");
+        save_offline(&rclone, &config, "drive", "docs", true).unwrap();
+        assert_eq!(read("a.txt"), "cloud and an edit 2");
+        assert_eq!(read("b.txt"), "newest");
+
+        // Files that are edited, or opened for the first time, during the download.
+        write(&home.join("cloud/docs/new.txt"), "new");
+        write(
+            &home.join("meanwhile"),
+            "cd \"$HOME/Mountlet/offline/drive/docs\"; printf ' 1' >> b.txt; printf mine > new.txt",
+        );
+        save_offline(&rclone, &config, "drive", "docs", true).unwrap();
+        assert_eq!([read("b.txt"), read("new.txt")], ["newest 1", "mine"]);
+        let synced = offline_sync::sync_remote(&rclone, &config, "drive").unwrap();
+        assert!(synced.conflicts.is_empty() && synced.failures.is_empty());
+        for (name, text) in [
+            ("a", "cloud and an edit 2"),
+            ("b", "newest 1"),
+            ("new", "mine"),
+        ] {
+            let cloud = home.join(format!("cloud/docs/{name}.txt"));
+            assert_eq!(fs::read_to_string(cloud).unwrap(), text);
+        }
+
+        // An old version that Mountlet has no record of is not taken for an edit.
+        write(&home.join("cloud/old/a.txt"), "present");
+        write(&home.join("cloud/old/b\\c.txt"), "other");
+        let old = home.join("Mountlet/offline/drive/old/a.txt");
+        write(&old, "old");
+        drag("old", true);
+        assert!(offline_records("drive").contains_key("old/b\\c.txt"));
+        offline_sync::sync_remote(&rclone, &config, "drive").unwrap();
+        assert_eq!(fs::read_to_string(old).unwrap(), "present");
+
+        // What an interrupted download left is removed, and nothing else stays.
+        let incoming = home.join("Mountlet/offline/.incoming");
+        write(&incoming.join("1-old/docs/a.txt"), "old");
+        save_offline(&rclone, &config, "drive", "docs", true).unwrap();
+        assert_eq!(fs::read_dir(incoming).unwrap().count(), 0);
     });
 }
 
@@ -717,7 +790,7 @@ fn edits_during_a_sync_are_not_lost() {
         for file in [&cloud, &local] {
             write(file, "text");
         }
-        record_download("drive", "a.txt", &local, true, &HashSet::new()).unwrap();
+        record_download("drive", "a.txt", &local, true, Downloaded::default()).unwrap();
 
         // During the comparison with an unchanged cloud.
         edit_meanwhile(" 1");
@@ -763,6 +836,40 @@ fn edits_during_a_sync_are_not_lost() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_synced_hides_nothing_and_waits() {
+    in_private_home(
+        "a_file_that_cannot_be_synced_hides_nothing_and_waits",
+        |home| {
+            let rclone = folder_rclone(home);
+            let config = home.join("rclone.conf");
+            let offline = home.join("Mountlet/offline/drive");
+            for name in ["gone.txt", "both.txt"] {
+                write(&home.join("cloud").join(name), "text");
+                write(&offline.join(name), "text");
+                let copy = offline.join(name);
+                record_download("drive", name, &copy, true, Downloaded::default()).unwrap();
+                append(&copy, " here");
+            }
+            fs::remove_file(home.join("cloud/gone.txt")).unwrap();
+            append(&home.join("cloud/both.txt"), " there");
+            let edited = || offline_sync::edited_remotes().unwrap();
+            assert_eq!(edited(), ["drive"]);
+            let synced = offline_sync::sync_remote(&rclone, &config, "drive").unwrap();
+            assert_eq!(synced.conflicts.len(), 1);
+            assert_eq!(synced.failures.len(), 1);
+
+            offline_sync::resolve(&rclone, &config, &synced.conflicts[0], "newer").unwrap();
+            assert!(edited().is_empty());
+            // The edit is not forgotten, and a new one is tried at once.
+            assert_eq!(recorded_files("drive", "", has_edits).unwrap().len(), 1);
+            append(&offline.join("gone.txt"), " again");
+            assert_eq!(edited(), ["drive"]);
+        },
+    );
+}
+
 #[test]
 fn clearing_the_cache_keeps_what_is_not_in_the_cloud() {
     in_private_home(
@@ -773,7 +880,7 @@ fn clearing_the_cache_keeps_what_is_not_in_the_cloud() {
             for name in names {
                 write(&docs.join(name), "cloud");
             }
-            record_download("drive", "docs", &docs, false, &HashSet::new()).unwrap();
+            record_download("drive", "docs", &docs, false, Downloaded::default()).unwrap();
             append(&docs.join("edited.txt"), " and an edit");
             // The same content with a new time is not an edit.
             write(&docs.join("touched.txt"), "cloud");
@@ -810,7 +917,7 @@ fn local_copies_follow_changes_in_the_cloud() {
         }
         for folder in ["docs", "docsx"] {
             let copy = offline.join(folder);
-            record_download("drive", folder, &copy, true, &HashSet::new()).unwrap();
+            record_download("drive", folder, &copy, true, Downloaded::default()).unwrap();
         }
         let files = || -> Vec<String> {
             let mut files: Vec<_> = recorded_files("drive", "", |_, _| true)
@@ -950,7 +1057,7 @@ fn edits_are_found_before_copies_are_removed() {
             for name in ["same.txt", "edited.txt"] {
                 write(&copy.join(name), "cloud");
             }
-            record_download(remote, folder, &copy, protect, &HashSet::new()).unwrap();
+            record_download(remote, folder, &copy, protect, Downloaded::default()).unwrap();
             append(&copy.join("edited.txt"), " and an edit");
         }
         let found = |remote, paths: Option<&[&str]>, with_cache| -> Vec<String> {
