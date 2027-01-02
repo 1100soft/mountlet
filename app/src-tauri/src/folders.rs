@@ -13,6 +13,7 @@ use crate::rclone_messages::{Failure, FailureKind};
 use crate::rclone_process::{output_within, ListedEntry};
 use crate::remote_paths::checked_remote_path;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
@@ -119,7 +120,7 @@ fn start_refresh(
     let started = state
         .folder_refreshes
         .lock()
-        .is_ok_and(|mut pending| pending.insert(key.clone()));
+        .is_ok_and(|mut pending| begin_refresh(&mut pending, &key));
     if !started {
         return;
     }
@@ -129,28 +130,35 @@ fn start_refresh(
         .map(|remote| remote.provider.clone())
         .unwrap_or_default();
     tauri::async_runtime::spawn(async move {
-        let (remote_id, path) = key.clone();
-        let listed = tauri::async_runtime::spawn_blocking(move || {
-            list_rclone_folder(&rclone, &config, &remote_id, &provider, &path)
-        })
-        .await;
         let state = app.state::<AppState>();
-        if let Ok(Ok(entries)) = &listed {
-            let mut folders = state.folders.write().await;
-            folders.insert(key.clone(), entries.clone());
-            drop(folders);
-            if let Some(remote) = remote {
-                let (path, entries) = (request.path.clone(), entries.clone());
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    store_indexed_folder(&remote, &path, &entries)
-                })
-                .await;
+        let listed = loop {
+            let (remote_id, path) = key.clone();
+            let (rclone, config, provider) = (rclone.clone(), config.clone(), provider.clone());
+            let listed = tauri::async_runtime::spawn_blocking(move || {
+                list_rclone_folder(&rclone, &config, &remote_id, &provider, &path)
+            })
+            .await;
+            // A change can be missing in a listing that started before it.
+            let current = listed
+                .as_ref()
+                .ok()
+                .filter(|_| !changed_since(&state, &key));
+            if let Some(Ok(entries)) = current {
+                let mut folders = state.folders.write().await;
+                folders.insert(key.clone(), entries.clone());
+                drop(folders);
+                if let Some(remote) = remote.clone() {
+                    let (path, entries) = (request.path.clone(), entries.clone());
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        store_indexed_folder(&remote, &path, &entries)
+                    })
+                    .await;
+                }
             }
-        }
-        // In every case, or the folder would not be refreshed again.
-        if let Ok(mut pending) = state.folder_refreshes.lock() {
-            pending.remove(&key);
-        }
+            if end_refresh(&state, &key) {
+                break listed;
+            }
+        };
         match listed {
             Ok(Ok(entries)) => {
                 let _ = app.emit("folder-updated", &request);
@@ -171,6 +179,44 @@ fn start_refresh(
             Err(_) => {}
         }
     });
+}
+
+type Refreshes = HashMap<(String, String), bool>;
+
+/// False if the folder is being listed already.
+fn begin_refresh(pending: &mut Refreshes, key: &(String, String)) -> bool {
+    if pending.contains_key(key) {
+        return false;
+    }
+    pending.insert(key.clone(), false);
+    true
+}
+
+/// Has to follow every change in a folder, after it is complete.
+fn mark_changed(state: &AppState, key: &(String, String)) {
+    if let Ok(mut pending) = state.folder_refreshes.lock() {
+        if let Some(changed) = pending.get_mut(key) {
+            *changed = true;
+        }
+    }
+}
+
+fn changed_since(state: &AppState, key: &(String, String)) -> bool {
+    let pending = state.folder_refreshes.lock();
+    pending.is_ok_and(|pending| pending.get(key) == Some(&true))
+}
+
+/// False if the folder changed meanwhile and has to be listed again.
+fn end_refresh(state: &AppState, key: &(String, String)) -> bool {
+    let Ok(mut pending) = state.folder_refreshes.lock() else {
+        return true;
+    };
+    if let Some(changed) = pending.get_mut(key).filter(|changed| **changed) {
+        *changed = false;
+        return false;
+    }
+    pending.remove(key);
+    true
 }
 
 /// The date of a Google Photos folder such as `media/by-month/2024/2024-05`, as
@@ -274,6 +320,7 @@ pub(crate) async fn invalidate_folder(
         .await;
     }
     let key = (request.remote_id, request.path);
+    mark_changed(&state, &key);
     state.folders.write().await.remove(&key);
     Ok(())
 }
@@ -281,6 +328,24 @@ pub(crate) async fn invalidate_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_during_a_refresh_leads_to_another_one() {
+        let state = AppState::default();
+        let key = ("drive".to_string(), "docs".to_string());
+        let begin = || begin_refresh(&mut state.folder_refreshes.lock().unwrap(), &key);
+        // Without a refresh there is nothing to repeat.
+        mark_changed(&state, &key);
+        assert!(begin() && !begin());
+        assert!(!changed_since(&state, &key));
+        mark_changed(&state, &key);
+        assert!(changed_since(&state, &key));
+        assert!(!end_refresh(&state, &key));
+        // The second listing started after the change.
+        assert!(!changed_since(&state, &key) && !begin());
+        assert!(end_refresh(&state, &key));
+        assert!(begin());
+    }
 
     #[test]
     fn date_folders_of_google_photos_are_recognized() {

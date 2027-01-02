@@ -12,7 +12,9 @@
 use crate::app_state::AppState;
 use crate::google_accounts::google_account;
 use crate::provider_fields::SECRET_FIELD_MASK;
-use crate::rclone_config::{parse_rclone_config, read_rclone_section, RcloneSection};
+use crate::rclone_config::{
+    parse_rclone_config, read_rclone_section, write_rclone_section, RcloneSection,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
@@ -217,6 +219,33 @@ pub(crate) fn resolve_oauth_reuse(
     .into())
 }
 
+/// Updates the remotes that reuse the client of `old`, after that one got a new name or, with
+/// `None`, was deleted. They have a copy of the client, so a deleted source changes nothing
+/// except that the client is now their own.
+pub(crate) fn follow_oauth_source(
+    config: &Path,
+    old: &str,
+    new: Option<&str>,
+) -> Result<(), String> {
+    for (id, values) in parse_rclone_config(config)? {
+        let mut updates = HashMap::new();
+        for (key, prefix, own) in [
+            ("mountlet_oauth_reuse_from", "", ""),
+            ("mountlet_google_shared_client", "reuse:", "custom"),
+        ] {
+            let source = values.get(key).and_then(|value| value.strip_prefix(prefix));
+            if source == Some(old) {
+                let value = new.map_or(own.into(), |new| format!("{prefix}{new}"));
+                updates.insert(key.to_string(), value);
+            }
+        }
+        if !updates.is_empty() {
+            write_rclone_section(config, &id, &id, &updates)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_embedded_oauth_credentials(
     provider: &str,
     fields: &mut HashMap<String, String>,
@@ -304,7 +333,6 @@ pub(crate) fn google_oauth_sources(sections: &[RcloneSection]) -> Vec<DriveOauth
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rclone_config::write_rclone_section;
     use std::env;
     use std::fs;
 
@@ -376,6 +404,26 @@ mod tests {
         );
         assert!(fields["client_id"].is_empty());
         assert!(resolve_oauth_reuse("dropbox", "reuse:drive", &path, &mut fields).is_err());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reused_clients_follow_their_source() {
+        let path =
+            env::temp_dir().join(format!("mountlet-oauth-follow-{}.conf", std::process::id()));
+        let user = "[user]\ntype = drive\nclient_id = id\ntoken = t\nmountlet_oauth_reuse_from = Old\nmountlet_google_shared_client = reuse:Old\n";
+        let other = "[other]\ntype = drive\nmountlet_oauth_reuse_from = Older\nmountlet_google_shared_client = mountlet\n";
+        fs::write(&path, format!("{user}{other}")).unwrap();
+        follow_oauth_source(&path, "Old", Some("New")).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{}{other}", user.replace("Old", "New"))
+        );
+        follow_oauth_source(&path, "New", None).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("[user]\ntype = drive\nclient_id = id\ntoken = t\nmountlet_google_shared_client = custom\n{other}")
+        );
         fs::remove_file(path).unwrap();
     }
 

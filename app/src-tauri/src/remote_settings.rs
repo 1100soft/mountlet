@@ -3,9 +3,8 @@
 //! A secret that is already stored never goes to the page, which gets a mask
 //! instead.
 
-use crate::app_state::{append_rclone_log, AppState, Remote};
+use crate::app_state::{AppState, Remote};
 use crate::browser_memory;
-use crate::child_process::Command;
 use crate::google_accounts::sign_in_url;
 use crate::json_file::write_json;
 use crate::metadata_index;
@@ -17,12 +16,11 @@ use crate::paths::*;
 use crate::provider_fields::*;
 use crate::rclone_config::*;
 use crate::rclone_messages::Failure;
-use crate::rclone_process::{obscure_secret, output_text};
-use crate::redaction::redact_sensitive_text;
+use crate::rclone_process::obscure_secret;
 use crate::remote_paths::*;
 use crate::remotes::refresh_remote_state;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -155,13 +153,17 @@ pub(crate) fn save_remote_config(
         None => alias.into(),
     };
     let config = state.config_file()?;
-    if new_id != remote.id
-        && read_rclone_section(config, &new_id).is_ok_and(|values| !values.is_empty())
-    {
-        return Err(format!("{new_id} already exists in rclone.conf.").into());
+    if new_id != remote.id {
+        check_remote_name(&new_id)?;
+        if read_rclone_section(config, &new_id).is_ok_and(|values| !values.is_empty()) {
+            return Err(format!("{new_id} already exists in rclone.conf.").into());
+        }
     }
     let updates = changed_options(&remote, &request, config, state.rclone.as_deref())?;
     write_rclone_section(config, &remote.id, &new_id, &updates)?;
+    if new_id != remote.id {
+        follow_oauth_source(config, &remote.id, Some(&new_id))?;
+    }
     let previous_mount = mount_settings().remove(&remote.id).unwrap_or_default();
     let mount_path = request.mount_path.trim();
     update_mount_section(
@@ -268,6 +270,9 @@ fn changed_oauth_client(
 }
 
 /// Creates the remote without signing in, and returns its ID.
+///
+/// Writes the file without `rclone config create`. That gets passwords as arguments, which
+/// other users of the computer can read, and it starts a sign-in for some services.
 #[tauri::command]
 pub(crate) fn create_remote(
     request: CreateRemoteRequest,
@@ -280,29 +285,20 @@ pub(crate) fn create_remote(
     } else {
         format!("{alias}__{service}")
     };
+    check_remote_name(&remote_id)?;
     let config = state.config_file()?;
     create_rclone_config(config)?;
     if !read_rclone_section(config, &remote_id)?.is_empty() {
         return Err(format!("{remote_id} already exists in rclone.conf.").into());
     }
-    let rclone = state.rclone.as_deref().ok_or("rclone is unavailable")?;
-    let options = new_remote_options(&request, config)?;
-    let mut command = create_command(
-        rclone,
-        config,
-        &remote_id,
-        &request.provider,
-        &options.rclone,
-    );
-    let output = command.output().map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        let failure = Failure::from_rclone(output_text(&output));
-        append_rclone_log(&state, redact_sensitive_text(failure.log_text()));
-        return Err(failure);
+    let mut options = new_remote_options(&request, config)?;
+    for (key, value) in &mut options {
+        if password_rclone_key(key) {
+            let rclone = state.rclone.as_deref().ok_or("rclone is unavailable")?;
+            *value = obscure_secret(rclone, value)?;
+        }
     }
-    if !options.mountlet.is_empty() {
-        write_rclone_section(config, &remote_id, &remote_id, &options.mountlet)?;
-    }
+    append_remote_section(config, &remote_id, &options)?;
     update_mount_section(
         &remote_id,
         &remote_id,
@@ -315,43 +311,15 @@ pub(crate) fn create_remote(
     Ok(remote_id)
 }
 
-fn create_command(
-    rclone: &str,
-    config: &Path,
-    remote_id: &str,
-    provider: &str,
-    options: &BTreeMap<String, String>,
-) -> std::process::Command {
-    let mut command = Command::new(rclone);
-    // After `--`, a password that starts with a dash is not taken for a flag.
-    command.args(["--config"]).arg(config).args([
-        "config",
-        "create",
-        "--non-interactive",
-        "--",
-        remote_id,
-        provider,
-    ]);
-    for (key, value) in options {
-        command.args([key, value]);
-    }
-    command
-}
-
-struct NewRemoteOptions {
-    /// For `rclone config create`.
-    rclone: BTreeMap<String, String>,
-    /// Added afterwards, because rclone does not know them.
-    mountlet: HashMap<String, String>,
-}
-
+/// The section for `rclone.conf`. Passwords are not obscured yet.
 fn new_remote_options(
     request: &CreateRemoteRequest,
     config: &Path,
-) -> Result<NewRemoteOptions, String> {
+) -> Result<HashMap<String, String>, String> {
     let provider = request.provider.as_str();
     let mut fields = request.fields.clone();
-    let mut own_options = HashMap::new();
+    // An answer for the sign-in and not an option of the remote.
+    let local = fields.remove("config_is_local");
     let source = fields.remove("mountlet_oauth_client");
     if let Some(source) = source.filter(|_| is_oauth_provider(provider)) {
         let choice = resolve_oauth_reuse(provider, &source, config, &mut fields)?;
@@ -366,32 +334,23 @@ fn new_remote_options(
             embedded_oauth_credentials(provider),
         )?;
         fields.extend(updates);
-        fields.remove("mountlet_oauth_client");
         if let Some(reference) = source.strip_prefix("reuse:") {
-            own_options.insert("mountlet_oauth_reuse_from".into(), reference.into());
+            fields.insert("mountlet_oauth_reuse_from".into(), reference.into());
         }
-        own_options.insert("mountlet_oauth_client".into(), choice);
-        if let Some(local) = fields.get("config_is_local") {
-            own_options.insert("mountlet_oauth_local".into(), local.clone());
+        if let Some(local) = local {
+            fields.insert("mountlet_oauth_local".into(), local);
         }
     } else {
         apply_embedded_oauth_credentials(provider, &mut fields);
     }
-    if is_oauth_provider(provider) {
-        fields
-            .entry("config_is_local".into())
-            .or_insert_with(|| "true".into());
-    }
-    fields.retain(|_, value| !value.trim().is_empty());
     let account = request.google_account.trim();
     if !account.is_empty() && matches!(provider, "drive" | "gphotos") {
-        own_options.insert("mountlet_google_account".into(), account.into());
-        own_options.insert("auth_url".into(), sign_in_url(account));
+        fields.insert("mountlet_google_account".into(), account.into());
+        fields.insert("auth_url".into(), sign_in_url(account));
     }
-    Ok(NewRemoteOptions {
-        rclone: fields.into_iter().collect(),
-        mountlet: own_options,
-    })
+    fields.insert("type".into(), provider.into());
+    fields.retain(|_, value| !value.trim().is_empty());
+    Ok(fields)
 }
 
 /// Removes the remote from this computer. Files in the cloud stay.
@@ -414,6 +373,7 @@ pub(crate) fn delete_remote(
         offline_files::remove_all_copies(&remote_id)?;
     }
     remove_rclone_section(config, &remote_id)?;
+    follow_oauth_source(config, &remote_id, None)?;
     remove_mount_section(&remote_id)?;
     remove_persistent_remote(&remote_id)?;
     refresh_remote_state(&state)
@@ -461,6 +421,7 @@ fn remove_persistent_remote(remote_id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::env;
 
     // The account to copy from can use rclone's client, and then has none to copy.
@@ -485,10 +446,10 @@ mod tests {
                 remote_path: String::new(),
             };
             let options = new_remote_options(&request, &config).unwrap();
-            assert_eq!(options.mountlet["mountlet_oauth_reuse_from"], account);
+            assert_eq!(options["mountlet_oauth_reuse_from"], account);
             (
-                options.mountlet["mountlet_oauth_client"].clone(),
-                options.rclone.get("client_id").cloned(),
+                options["mountlet_oauth_client"].clone(),
+                options.get("client_id").cloned(),
             )
         };
         assert_eq!(stored("shared"), ("rclone".into(), None));
@@ -497,17 +458,46 @@ mod tests {
     }
 
     #[test]
-    fn option_values_cannot_become_rclone_flags() {
-        let options = BTreeMap::from([("pass".into(), "-secret".into())]);
-        let command = create_command("rclone", Path::new("c.conf"), "Dav", "webdav", &options);
-        let arguments: Vec<_> = command
-            .get_args()
-            .map(|part| part.to_str().unwrap())
-            .collect();
-        let end_of_flags = arguments.iter().position(|part| *part == "--").unwrap();
+    fn new_remote_gets_its_options_without_answers_for_the_sign_in() {
+        let request = |provider: &str, fields: &[(&str, &str)]| CreateRemoteRequest {
+            alias: "New".into(),
+            provider: provider.into(),
+            provider_label: String::new(),
+            fields: fields
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+            google_account: String::new(),
+            remote_path: String::new(),
+        };
+        let options = |provider, fields: &[(&str, &str)]| -> BTreeMap<String, String> {
+            let request = request(provider, fields);
+            let options = new_remote_options(&request, Path::new("unused")).unwrap();
+            options.into_iter().collect()
+        };
+        let expected = |fields: &[(&str, &str)]| -> BTreeMap<String, String> {
+            fields
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect()
+        };
         assert_eq!(
-            arguments[end_of_flags + 1..],
-            ["Dav", "webdav", "pass", "-secret"]
+            options("webdav", &[("pass", "-p x"), ("bearer_token", "")]),
+            expected(&[("type", "webdav"), ("pass", "-p x")])
+        );
+        assert_eq!(
+            options(
+                "box",
+                &[
+                    ("config_is_local", "false"),
+                    ("mountlet_oauth_client", "rclone")
+                ]
+            ),
+            expected(&[
+                ("type", "box"),
+                ("mountlet_oauth_client", "rclone"),
+                ("mountlet_oauth_local", "false")
+            ])
         );
     }
 }

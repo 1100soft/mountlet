@@ -5,7 +5,7 @@
 //! counts, see `trial.rs`.
 
 use crate::license_files::{clear, read_stored, store};
-use crate::machine::{default_device_label, machine_hint};
+use crate::machine::{default_device_label, machine_hint, previous_machine_hint};
 use crate::paths::{mountlet_config_dir, mountlet_state_dir};
 use crate::platform::system_name;
 use crate::trial::{current_trial, trial_paths};
@@ -231,16 +231,17 @@ fn activate(key: &str, label: &str) -> Result<Status, String> {
     let label = Some(label.trim())
         .filter(|label| !label.is_empty())
         .map_or_else(default_device_label, str::to_string);
-    let reply = post(
-        "activate",
-        json!({
-            "licenseKey": key,
-            "deviceLabel": label,
-            "deviceFingerprint": fingerprint(),
-            "platform": format!("{} {}", system_name(), env::consts::ARCH),
-            "appVersion": env!("CARGO_PKG_VERSION"),
-        }),
-    )?;
+    let mut body = json!({
+        "licenseKey": key,
+        "deviceLabel": label,
+        "deviceFingerprint": fingerprint(&machine_hint()),
+        "platform": format!("{} {}", system_name(), env::consts::ARCH),
+        "appVersion": env!("CARGO_PKG_VERSION"),
+    });
+    if let Some(previous) = previous_machine_hint() {
+        body["previousFingerprint"] = json!(fingerprint(&previous));
+    }
+    let reply = post("activate", body)?;
     let token = reply["token"]
         .as_str()
         .ok_or("The license server did not return a license token.")?;
@@ -284,9 +285,9 @@ fn deactivate(device_id: &str) -> Result<(), String> {
 }
 
 /// How the server recognizes this computer.
-fn fingerprint() -> String {
+fn fingerprint(machine_hint: &str) -> String {
     let install_id = current_trial().install_id;
-    let text = format!("{}|{install_id}", machine_hint());
+    let text = format!("{machine_hint}|{install_id}");
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 

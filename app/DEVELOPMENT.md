@@ -100,11 +100,21 @@ Refactoring is not a reason to weaken a behavior reproduced by the current app.
   terminal. The Windows package smoke test repeatedly runs prerequisite and
   desktop probes while watching for newly visible console windows.
 - Linux and macOS mounts stay `rclone mount --daemon` so the drive outlives
-  the app. Also pass a temporary `--log-file` at ERROR level. The daemon
-  parent reports only "daemon exited with error code 1" when the child dies;
-  the dialog must prefer the child log over that wrapper. Delete the log after
-  the parent returns. Never read the output of `rclone mount --daemon` through
-  a pipe: the daemon keeps it open, so the read ends only at the unmount.
+  the app. Also pass `--log-file` at ERROR level, in the private `mount-logs`
+  folder of the state directory. The daemon parent reports only "daemon exited
+  with error code 1" when the child dies; the dialog must prefer the child log
+  over that wrapper. Keep the log of a running daemon: a deleted one goes on
+  growing where nothing can empty it. Mountlet empties large logs, and deletes
+  a log when it releases the drive. Never read the output of `rclone mount
+  --daemon` through a pipe: the daemon keeps it open, so the read ends only at
+  the unmount.
+- Never pass a password, token or client secret to a program as an argument.
+  Other users of the computer can read those. Write new remotes to
+  `rclone.conf` directly, and give answers to rclone's setup in `RCLONE_STATE`
+  and `RCLONE_RESULT`.
+- Downloads arrive in `offline/.incoming` and move to their place at the end.
+  The baseline for the sync is the content that arrived, never the content of
+  the copy, which can have an edit by then.
 - The NSIS finish-page desktop-shortcut option is unchecked by default through
   `windows/hooks.nsh`. Silent installation tests also pass `/NS` and assert that
   no desktop shortcut was created.
@@ -160,7 +170,7 @@ CLI/TUI and Qt-only test harness remain in the archived source:
 - Startup checks rclone (required) and FUSE/WinFsp/macFUSE (optional) in a
   graphical wizard. Incomplete non-Google remotes stay out of the list; linked
   Google services remain visible before authentication.
-- Add Remote collects provider-specific fields before `rclone config create`,
+- Add Remote collects provider-specific fields before it writes `rclone.conf`,
   including Google-account client reuse without sending stored secrets into the WebView,
   local-or-paste OAuth, shared drives, S3/R2/MinIO/Wasabi, WebDAV/Nextcloud,
   iCloud, MEGA, Proton Drive, Google Photos limits, OAuth port 53682 conflict

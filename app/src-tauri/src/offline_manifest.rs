@@ -15,7 +15,7 @@ use crate::paths::{home_relative, mount_slug, offline_root};
 use crate::remote_paths::local_path;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -154,6 +154,11 @@ impl LocalFile {
     }
 }
 
+/// Size and time of a file. An edit changes them.
+pub(crate) fn file_stamp(metadata: &fs::Metadata) -> (u64, u64) {
+    (metadata.len(), modified_ns(metadata))
+}
+
 fn modified_ns(metadata: &fs::Metadata) -> u64 {
     metadata
         .modified()
@@ -233,15 +238,24 @@ pub(crate) fn has_complete_copy(remote_id: &str, path: &str) -> Result<bool, Str
             .all(|candidate| root.join(candidate).exists()))
 }
 
-/// Records a downloaded file, or a folder with everything in it. Its present content
-/// becomes the baseline, except for the files in `kept`, which were not downloaded.
+/// What a download did, by path in the remote.
+#[derive(Default)]
+pub(crate) struct Downloaded {
+    /// The files that arrived, as they were in the cloud.
+    pub(crate) files: HashMap<String, LocalFile>,
+    /// Files that it did not replace. Their records stay.
+    pub(crate) kept: HashSet<String>,
+}
+
+/// Records a downloaded file, or a folder with everything in it. The content from the
+/// cloud becomes the baseline, and not that of the copy, which can have an edit by now.
 /// `protect` false keeps the protection that a record has.
 pub(crate) fn record_download(
     remote_id: &str,
     path: &str,
     local: &Path,
     protect: bool,
-    kept: &HashSet<String>,
+    mut downloaded: Downloaded,
 ) -> Result<(), String> {
     // Hash before taking the lock, because that can take long.
     let mut found = Vec::new();
@@ -254,6 +268,8 @@ pub(crate) fn record_download(
                 modified: modified_ns(&metadata),
                 ..LocalFile::default()
             }
+        } else if let Some(state) = downloaded.files.remove(&path) {
+            state
         } else {
             LocalFile::read(&local).unwrap_or_default()
         };
@@ -279,7 +295,10 @@ pub(crate) fn record_download(
             .as_object_mut()
             .ok_or("Invalid remote manifest")?;
         for (path, is_dir, state) in found {
-            if let Some(record) = records.get_mut(&path).filter(|_| kept.contains(&path)) {
+            if let Some(record) = records
+                .get_mut(&path)
+                .filter(|_| downloaded.kept.contains(&path))
+            {
                 if protect {
                     record["protected"] = true.into();
                 }

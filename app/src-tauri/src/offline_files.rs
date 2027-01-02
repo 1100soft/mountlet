@@ -5,17 +5,19 @@
 //! edits. Until then the copy is the only place that has them.
 
 use crate::app_state::{append_rclone_log, AppState};
+use crate::child_process::Command;
 use crate::desktop_shell::open_local_path;
 use crate::folders::EntryRequest;
 use crate::offline_manifest::*;
 use crate::offline_sync::forget_snapshots;
+use crate::paths::offline_root;
 use crate::rclone_messages::Failure;
-use crate::rclone_process::run_rclone;
+use crate::rclone_process::run_to_end;
 use crate::remote_paths::checked_remote_path;
 use serde::Deserialize;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,31 +29,140 @@ pub(crate) struct ExportRequest {
     pub(crate) is_dir: bool,
 }
 
-/// Copies a file or a folder from a remote to this computer. `keep_existing` skips the
-/// files of a folder that are here already.
+/// Gets a file or a folder from a remote.
+///
+/// rclone writes beside the copies, and each file goes to its place at the end. A file that
+/// the person edited before or meanwhile stays as it is. `replace` false also leaves the
+/// other files that are here already.
 fn download(
     rclone: &str,
     config: &Path,
-    source: &str,
-    destination: &Path,
+    remote_id: &str,
+    path: &str,
     is_dir: bool,
-    keep_existing: bool,
-) -> Result<(), Failure> {
-    // rclone creates no folder for an empty one.
-    let folder = if is_dir {
-        Some(destination)
+    replace: bool,
+) -> Result<Downloaded, Failure> {
+    let source = checked_remote_path(remote_id, path)?;
+    let destination = offline_copy(remote_id, path)?;
+    // In this order, so that an edit is found by one of the two.
+    let before = file_stamps(&destination);
+    let edited = recorded_files(remote_id, path, has_edits)?;
+    let staging = new_staging_folder()?;
+    // The name matters, because rclone looks for it beside the copy.
+    let arrived = staging.join(destination.file_name().unwrap_or_default());
+    let operation = if is_dir { "copy" } else { "copyto" };
+    let mut arguments = vec![source.as_ref(), arrived.as_os_str()];
+    let present = if is_dir {
+        Some(destination.as_path())
     } else {
         destination.parent()
     };
-    if let Some(folder) = folder {
-        fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    if let Some(present) = present.filter(|_| destination.exists()) {
+        // Files that are the same here need no download.
+        arguments.extend(["--compare-dest".as_ref(), present.as_os_str()]);
     }
-    let operation = if is_dir { "copy" } else { "copyto" };
-    let mut arguments = vec![source.as_ref(), destination.as_os_str()];
-    if keep_existing {
-        arguments.insert(0, "--ignore-existing".as_ref());
+    let mut command = Command::new(rclone);
+    command
+        .arg("--config")
+        .arg(config)
+        .arg(operation)
+        .args(arguments)
+        // rclone creates no folder in which nothing is new, and would fail to set its time.
+        // Not an argument, because older versions do not know it.
+        .env("RCLONE_NO_UPDATE_DIR_MODTIME", "true");
+    let result = run_to_end(&mut command);
+    let mut downloaded = Downloaded::default();
+    let mut put_in_place = || -> std::io::Result<()> {
+        // rclone creates no folder for an empty one.
+        if let Some(folder) = present {
+            fs::create_dir_all(folder)?;
+        }
+        for (inside, _) in file_stamps(&arrived) {
+            if result.is_err() && inside.extension().is_some_and(|end| end == "partial") {
+                continue;
+            }
+            let names = inside.iter().map(|name| name.to_string_lossy());
+            let path = std::iter::once(path.trim_matches('/').into())
+                .chain(names)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("/");
+            let (from, to) = (below(&arrived, &inside), below(&destination, &inside));
+            let state = LocalFile::read(&from).map_err(std::io::Error::other)?;
+            if let Some(folder) = to.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            let now = to.metadata().ok().map(|file| file_stamp(&file));
+            let untouched = now.as_ref() == before.get(&inside);
+            if untouched && (now.is_none() || (replace && !edited.contains(&path))) {
+                fs::rename(from, to)?;
+            } else {
+                downloaded.kept.insert(path.clone());
+                if untouched {
+                    // Nobody edited it now. Without a record it can be an old version, which
+                    // must not look like an edit of the one in the cloud.
+                    continue;
+                }
+            }
+            downloaded.files.insert(path, state);
+        }
+        Ok(())
+    };
+    let placed = put_in_place();
+    let _ = fs::remove_dir_all(&staging);
+    // After a failure too, so that the next attempt needs only the other files.
+    result?;
+    placed.map_err(|error| error.to_string())?;
+    // What did not arrive is the same as in the cloud, or has an edit.
+    let recorded = recorded_files(remote_id, path, |record, _| is_complete_file(record))?;
+    let missing = recorded
+        .into_iter()
+        .filter(|path| !downloaded.files.contains_key(path));
+    downloaded.kept.extend(missing.collect::<Vec<_>>());
+    Ok(downloaded)
+}
+
+/// `path` itself if `inside` is empty, without a separator at its end.
+fn below(path: &Path, inside: &Path) -> PathBuf {
+    if inside.as_os_str().is_empty() {
+        path.into()
+    } else {
+        path.join(inside)
     }
-    run_rclone(rclone, config, operation, &arguments)
+}
+
+/// All files of a folder, by their path in it. The path of a single file is empty.
+fn file_stamps(path: &Path) -> HashMap<PathBuf, (u64, u64)> {
+    let mut found = HashMap::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(inside) = pending.pop() {
+        let here = below(path, &inside);
+        if here.is_dir() {
+            for entry in fs::read_dir(here).into_iter().flatten().flatten() {
+                pending.push(inside.join(entry.file_name()));
+            }
+        } else if let Ok(file) = here.metadata() {
+            found.insert(inside, file_stamp(&file));
+        }
+    }
+    found
+}
+
+/// On the same drive as the copies, so that a file moves to its place in one step.
+fn new_staging_folder() -> Result<PathBuf, String> {
+    let root = offline_root()
+        .ok_or("Could not resolve offline folder")?
+        .join(".incoming");
+    // One Mountlet runs at a time, so the others are from a run that was interrupted.
+    let own = format!("{}-", std::process::id());
+    for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(&own) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let folder = root.join(format!("{own}{:016x}", rand::random::<u64>()));
+    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    Ok(folder)
 }
 
 /// Saves a file or a folder for offline use.
@@ -77,18 +188,23 @@ pub(crate) fn save_offline(
     path: &str,
     is_dir: bool,
 ) -> Result<(), Failure> {
-    let source = checked_remote_path(remote_id, path)?;
     let destination = offline_copy(remote_id, path)?;
-    let mut kept = recorded_files(remote_id, path, has_edits)?;
-    if kept.is_empty() {
-        download(rclone, config, &source, &destination, is_dir, false)?;
-    } else if is_dir {
-        // A download would replace the edits. The next sync brings the other files up
-        // to date.
-        kept = recorded_files(remote_id, path, |_, _| true)?;
-        download(rclone, config, &source, &destination, is_dir, true)?;
-    }
-    Ok(record_download(remote_id, path, &destination, true, &kept)?)
+    let edited = recorded_files(remote_id, path, has_edits)?;
+    let downloaded = if is_dir || edited.is_empty() {
+        download(rclone, config, remote_id, path, is_dir, true)?
+    } else {
+        Downloaded {
+            kept: edited,
+            ..Downloaded::default()
+        }
+    };
+    Ok(record_download(
+        remote_id,
+        path,
+        &destination,
+        true,
+        downloaded,
+    )?)
 }
 
 /// Makes sure that entries are on this computer, and returns the paths of the copies
@@ -120,14 +236,17 @@ pub(crate) fn prepare_drag(
         path,
         is_dir,
     } = request;
-    let source = checked_remote_path(remote_id, path)?;
     let destination = offline_copy(remote_id, path)?;
     if !has_complete_copy(remote_id, path)? {
-        let kept = recorded_files(remote_id, path, |_, _| true)?;
-        if *is_dir || !destination.exists() {
-            download(rclone, config, &source, &destination, *is_dir, *is_dir)?;
-        }
-        record_download(remote_id, path, &destination, false, &kept)?;
+        let downloaded = if *is_dir || !destination.exists() {
+            download(rclone, config, remote_id, path, *is_dir, false)?
+        } else {
+            Downloaded {
+                kept: recorded_files(remote_id, path, |_, _| true)?,
+                ..Downloaded::default()
+            }
+        };
+        record_download(remote_id, path, &destination, false, downloaded)?;
     }
     Ok(destination.to_string_lossy().into_owned())
 }
@@ -147,10 +266,9 @@ pub(crate) async fn open_entry(
     let Ok((rclone, config)) = state.rclone_command() else {
         return Err("The file is neither mounted nor available locally.".into());
     };
-    let source = checked_remote_path(&remote_id, &path)?;
     tauri::async_runtime::spawn_blocking(move || {
-        download(&rclone, &config, &source, &local, false, false)?;
-        record_download(&remote_id, &path, &local, false, &HashSet::new())?;
+        let downloaded = download(&rclone, &config, &remote_id, &path, false, false)?;
+        record_download(&remote_id, &path, &local, false, downloaded)?;
         Ok(open_local_path(&local)?)
     })
     .await

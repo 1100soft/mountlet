@@ -225,14 +225,21 @@ fn new_companion(
             fields.insert(key.into(), value.unwrap_or_default().into());
         }
     }
+    let mut shared = shared;
     if let Some(reference) = shared
         .and_then(|value| value.strip_prefix("reuse:"))
         .or_else(|| source.get("mountlet_oauth_reuse_from").map(String::as_str))
     {
-        let choice =
-            resolve_oauth_reuse(provider, &format!("reuse:{reference}"), config, &mut fields)?;
-        fields.insert("mountlet_oauth_client".into(), choice);
-        fields.insert("mountlet_oauth_reuse_from".into(), reference.into());
+        let reused =
+            resolve_oauth_reuse(provider, &format!("reuse:{reference}"), config, &mut fields);
+        // The other remote can be gone, if something else than Mountlet edited the file. The
+        // card still gets its second service, with the client chosen above.
+        if let Ok(choice) = reused {
+            fields.insert("mountlet_oauth_client".into(), choice);
+            fields.insert("mountlet_oauth_reuse_from".into(), reference.into());
+        } else {
+            shared = None;
+        }
     }
     if let Some(shared) = shared {
         fields.insert("mountlet_google_shared_client".into(), shared.clone());
@@ -399,6 +406,20 @@ mod tests {
             read_rclone_section(&path, "same__Drive").unwrap()["mountlet_google_group"],
             read_rclone_section(&path, "same__Photos").unwrap()["mountlet_google_group"]
         );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_missing_client_source_does_not_stop_the_second_service() {
+        let path = env::temp_dir().join(format!("mountlet-google-gone-{}", std::process::id()));
+        fs::write(&path, "[A__Drive]\ntype = drive\nclient_id = id\ntoken = t\nmountlet_oauth_client = custom\nmountlet_oauth_reuse_from = Gone\nmountlet_google_shared_client = reuse:Gone\n").unwrap();
+        let (id, created) = ensure_google_pair_in_config(&path, "A__Drive", None, &[]).unwrap();
+        assert!(created);
+        let photos = read_rclone_section(&path, &id).unwrap();
+        assert_eq!(photos["type"], "gphotos");
+        assert_ne!(photos["mountlet_oauth_client"], "custom");
+        assert!(!photos.contains_key("mountlet_oauth_reuse_from"));
+        assert!(!photos.contains_key("mountlet_google_shared_client"));
         fs::remove_file(path).unwrap();
     }
 

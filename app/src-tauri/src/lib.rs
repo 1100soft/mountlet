@@ -91,6 +91,7 @@ pub fn run() {
             let cleanup_handle = app.handle().clone();
             std::thread::spawn(move || {
                 mounts::cleanup_stale_mounts(&cleanup_handle.state::<AppState>());
+                mounts::limit_log_sizes();
             });
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

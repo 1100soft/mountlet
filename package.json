@@ -12,6 +12,7 @@
     "web:deploy:check": "node web/tools/check-deployment.mjs",
     "web:release:check": "node web/tools/check-release-files.mjs",
     "web:release:test": "node web/tools/test-release-layout.mjs && node web/tools/test-release-api.mjs && node web/tools/test-release-r2.mjs",
+    "web:license:test": "node --disable-warning=ExperimentalWarning web/tools/test-licenses.mjs",
     "web:license:smoke": "node web/tools/test-license-flow.mjs",
     "web:notices": "node web/tools/manage-notices.mjs",
     "web:notices:test": "node web/tools/test-notice-audiences.mjs",

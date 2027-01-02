@@ -184,17 +184,8 @@ fn config_wizard_output(
     }
     // rclone asks one question per call. The limit only stops an endless loop.
     for _ in 0..16 {
-        let mut command = Command::new(rclone);
-        command.args(["--config"]).arg(config).args([
-            "config",
-            "update",
-            &remote_id,
-            "--non-interactive",
-        ]);
-        if !wizard_state.is_empty() {
-            command.args(["--continue", "--state", &wizard_state, "--result", &result]);
-        }
-        command.args(["config_is_local", if local { "true" } else { "false" }]);
+        let answer = (!wizard_state.is_empty()).then_some((&*wizard_state, &*result));
+        let command = wizard_command(rclone, config, &remote_id, answer, local);
         let output = capture_rclone(command, app.clone())?;
         if !output.status.success() || !is_oauth_provider(provider) {
             return Ok(output);
@@ -212,6 +203,33 @@ fn config_wizard_output(
         }
     }
     Err("OAuth setup did not advance. Review the selected client in settings.".into())
+}
+
+/// `answer` is rclone's state and the answer to its question. It can be a password or a
+/// token. Other users of the computer can read the arguments of a program, but not its
+/// environment, where rclone looks for its flags too.
+fn wizard_command(
+    rclone: &str,
+    config: &Path,
+    remote_id: &str,
+    answer: Option<(&str, &str)>,
+    local: bool,
+) -> std::process::Command {
+    let mut command = Command::new(rclone);
+    command.args(["--config"]).arg(config).args([
+        "config",
+        "update",
+        remote_id,
+        "--non-interactive",
+    ]);
+    if let Some((state, result)) = answer {
+        command
+            .arg("--continue")
+            .env("RCLONE_STATE", state)
+            .env("RCLONE_RESULT", result);
+    }
+    command.args(["config_is_local", if local { "true" } else { "false" }]);
+    command
 }
 
 /// `None` if only the person can answer.
@@ -420,6 +438,23 @@ mod tests {
             "fixture-secret"
         );
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn wizard_answers_are_not_arguments() {
+        let command = wizard_command(
+            "rclone",
+            Path::new("c.conf"),
+            "a",
+            Some(("step", "secret")),
+            true,
+        );
+        assert!(command
+            .get_args()
+            .all(|part| !part.to_string_lossy().contains("secret")));
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "RCLONE_RESULT" && value == Some("secret".as_ref())));
     }
 
     #[test]

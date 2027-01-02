@@ -31,7 +31,7 @@ rclone · Mountlet's own files · mounts · website API (functions/)
 | `app_settings.rs` ✓ | `config.toml`: defaults, reading and writing |
 | `mount_settings.rs` ✓ | `mounts.toml`: position, folders, flags and automatic mounting per remote |
 | `rclone_config.rs` ✓ | Finding, reading and editing `rclone.conf` |
-| `toml_text.rs` ✓ | The part of TOML that both settings files use, and replacing them safely |
+| `toml_text.rs` ✓ | The part of TOML that both settings files use, and saving without losing comments or unknown keys |
 | `start_at_login.rs` ✓ | The entry that starts Mountlet when the person signs in |
 | `rclone_process.rs` ✓ | Finding the rclone program, running it, reading its listings, obscuring passwords |
 | `remotes.rs` ✓ | The list of remotes, with order, storage use and mount status |

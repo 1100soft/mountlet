@@ -4,13 +4,13 @@
 // loaded again. The user may choose something else meanwhile, so each step after an
 // `await` first checks that its remote or folder is still wanted.
 
-import { detectRemoteCacheChanges, emitBrowserState, invalidateFolder, listFolder, rememberBrowserState, syncOffline } from "./backend.ts";
+import { detectRemoteCacheChanges, emitBrowserState, invalidateFolder, listFolder, rememberBrowserState } from "./backend.ts";
 import { persistBrowserFolder, persistBrowserPath, rememberedFolderPath, syncBrowserMemory } from "./browser_memory.ts";
 import { applyBrowserFolderView, setBrowserProblem } from "./browser_pane.ts";
 import { browserState, forgetFolder, isShown, rememberFolder, showFolder } from "./browser_state.ts";
 import { fileListHasFocus } from "./focus.ts";
 import { parentPath, type FolderSnapshot } from "./model.ts";
-import { resolveOfflineConflicts } from "./offline_files.ts";
+import { syncAndAsk } from "./offline_files.ts";
 import { updateRemoteCards } from "./remote_list.ts";
 import { remoteById, remoteState } from "./remote_state.ts";
 import { startSearch } from "./search.ts";
@@ -129,8 +129,7 @@ function scheduleCacheCheck(result: FolderSnapshot, generation: number): void {
     try {
       const changed = await detectRemoteCacheChanges(result.remoteId, result.entries);
       if (!changed.length || generation !== browserState.requestGeneration) return;
-      const conflicts = await syncOffline(result.remoteId);
-      if (generation === browserState.requestGeneration) await resolveOfflineConflicts(result.remoteId, conflicts);
+      await syncAndAsk(result.remoteId, () => generation === browserState.requestGeneration);
       await detectRemoteCacheChanges(result.remoteId, result.entries, true);
     } catch { /* Remote cache verification is retried by the next folder poll. */ }
   }, 500);

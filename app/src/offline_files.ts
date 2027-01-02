@@ -9,7 +9,15 @@ import { remoteById, remoteState } from "./remote_state.ts";
 import { nameList } from "./same_names.ts";
 import { isBrowserWindow } from "./settings_state.ts";
 
-const syncAndAsk = async (remoteId: string): Promise<void> => resolveOfflineConflicts(remoteId, await syncOffline(remoteId));
+/**
+ * Syncs a remote, asks about conflicts, and then throws if some files could not be synced.
+ * `mayAsk` is checked after the sync.
+ */
+export async function syncAndAsk(remoteId: string, mayAsk = () => true): Promise<void> {
+  const { conflicts, failure } = await syncOffline(remoteId);
+  if (mayAsk()) await resolveOfflineConflicts(remoteId, conflicts);
+  if (failure) throw failure;
+}
 
 export async function synchronizeOffline(remoteId = browserState.remoteId): Promise<void> {
   if (!remoteId) return;
@@ -20,7 +28,7 @@ export async function synchronizeOffline(remoteId = browserState.remoteId): Prom
 }
 
 /** Asks about each file. A file without an answer stays in conflict. */
-export async function resolveOfflineConflicts(remoteId: string, conflicts: readonly OfflineConflict[]): Promise<void> {
+async function resolveOfflineConflicts(remoteId: string, conflicts: readonly OfflineConflict[]): Promise<void> {
   const remote = remoteById(remoteId);
   for (const conflict of conflicts) {
     const choice = await promptWizardOption(
