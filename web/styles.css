@@ -2143,15 +2143,10 @@ h3 {
   box-shadow: var(--shadow);
 }
 
-.hero-screenshot img {
+.hero-screenshot video {
   display: block;
   width: 100%;
   height: auto;
-}
-
-.hero-screenshot figcaption {
-  padding: 10px 14px;
-  color: var(--muted);
 }
 
 .download-beta { margin-block: 16px; }
